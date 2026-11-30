@@ -2,10 +2,10 @@
 
 | | |
 | --- | --- |
-| RFC version | 0.3.1 |
-| Status | Draft: a plan, nothing implemented |
+| RFC version | 0.4.0 |
+| Status | Draft. Phase 1 is implemented as protocol 0.1 (one seat against computers: [protocol](../api/protocol.md)). Phase 0 is measured and written [below](#phase-0-results). Still open from phase 0, each moved to the phase that builds what it needs: the exchange for several seats (its route is compared with a two-process LAN match, the exchange is not built; phase 4), the checkpoint continuation test, and the budgets' targets with the measurements not yet possible (observation time, checkpoint save and load, memory per worker; phase 3) |
 | Created | 2026-11-30 |
-| APIs | `vera:api@0.1` (proposed) |
+| APIs | `vera:api@0.1` (preview) |
 | References | [s2client-proto](https://github.com/Blizzard/s2client-proto), [pysc2](https://github.com/google-deepmind/pysc2), [RFC 0001](0001-wasm-extension-modules.md) |
 
 ## Summary
@@ -130,7 +130,7 @@ flowchart LR
 
 | Deliverable | Counterpart | Location |
 | --- | --- | --- |
-| Protocol definition and documentation | `s2clientprotocol/*.proto`, `docs/protocol.md` | `api/proto/vera20k/api/*.proto`, `docs/api/protocol.md` |
+| Protocol definition and documentation | `s2clientprotocol/*.proto`, `docs/protocol.md` | `api/proto/vera20k_api/*.proto`, `docs/api/protocol.md`; generated Rust (`api/src/proto.rs`) and Python are committed and checked by `tools/api_proto.py` |
 | Protocol server library | SC2's in-game API | workspace crate `vera20k-api` in `api/`, depending on `vera20k-core` only |
 | Headless game server | SC2 Linux package | `vera20k-server`, a binary of `vera20k-api`, on Linux, macOS and Windows |
 | API in the windowed game | SC2 retail client with `-listen` | `vera20k --api-listen` |
@@ -149,7 +149,7 @@ The API crate depends on the engine, never the reverse. Because it depends on co
 
 **In-process.** A Python extension module links `vera20k-api` and exposes one function: request bytes in, response bytes out, with the same messages and state machine. It is a transport, never a second API, and it is built only once measurements show the socket matters ([section 25](#25-training-facilities)). The crate that builds it uses `pyo3` and sits outside `default-members`.
 
-**Wire format.** Each WebSocket binary message is one serialized `Request` or `Response`. Requests on a connection execute in arrival order; responses come in that order and echo the request `id`. Every response carries the connection's `status`. A request with no body or an unknown body is a protocol error (`Response.error`, status unchanged); a well-formed request that cannot be served returns its own typed error enum and `error_details`; warnings travel in `Response.error` beside a successful body. Enum numbers are pinned in the `.proto` files in phase 1 and never reused. Grids and layers travel as SC2's `ImageData{bits_per_pixel, size, data}`: row-major, 1, 8 or 32 bits per value.
+**Wire format.** Each WebSocket binary message is one serialized `Request` or `Response`. Requests on a connection execute in arrival order; responses come in that order and echo the request `id`. Every response carries the server's `status`: one server holds one match, so every connection reads the same one. A request with no body or an unknown body is a protocol error (`Response.error`, status unchanged); a well-formed request that cannot be served returns its own typed error enum and `error_details`; warnings travel in `Response.error` beside a successful body. Enum numbers are pinned in the `.proto` files in phase 1 and never reused. Grids and layers travel as SC2's `ImageData{bits_per_pixel, size, data}`: row-major, 1, 8 or 32 bits per value.
 
 **Endpoint and authority.** `ws://127.0.0.1:<port>/veraapi`, with exact `Host` and `Origin` checks. In `0.x` the listener binds loopback only; a remote actor runs the server beside itself or tunnels. Three roles, checked on every request:
 
@@ -706,7 +706,7 @@ Two different things, kept apart:
 - Loading requires the same build, map, rules, seats and interface options. It is atomic and starts a new timeline epoch: pending requests are cancelled, observation and action ids of the old timeline are invalid, the replay forks instead of appending rewound frames, and each seat reads a fresh observation before it may act.
 - It must continue exactly: a test saves, plays N frames, loads, replays the same actions, and compares every hash and every observation. The stock load path may reseed streams for a loaded game; the API uses a snapshot kind that keeps them, or adds one.
 
-Reset and checkpoint costs are unmeasured; phase 0 measures both.
+Phase 0 measured the reset ([results](#phase-0-results)): 0.27 to 0.32 s, nearly all of it rebuilding rules, theater and world. Checkpoint cost is measured with the checkpoint entry (phase 3).
 
 ### 19. Multi-agent, built-in AI and observers
 
@@ -903,7 +903,7 @@ Built in two stages, so that nothing is engineered before it is measured.
 - **Actions are commands.** Everything that changes the match enters as a command or a recorded service input. That is what makes API matches replay.
 - **Process faults.** A failed frame (`FrameAdvanceError`) ends the match with an error status and keeps the process and the replay.
 - **Threads.** A training process runs one match on one simulation thread. Two matches in one process are not relied on: nothing shows it works yet, and construction shares process-wide state ([finding 10](#findings)).
-- **Budgets, to measure.** Phase 0 records the baseline on the reference machine and sets targets for: frames a second headless in a two-house match; observation build time per seat for raw, spatial and interface; reset time warm and cold; checkpoint save and load; memory per worker. The 20,000-unit, 30-house match must still answer observations within a stated share of its frame time. These are benchmark runs, made when asked for.
+- **Budgets, to measure.** Phase 0 recorded the first baseline on the development machine: frames a second headless with one seat and one to seven computers, and reset time with the archives kept ([results](#phase-0-results)). Observation build time per seat for raw, spatial and interface, checkpoint save and load, memory per worker, and the targets for all of these are set as their code lands, starting with phase 3. The 20,000-unit, 30-house match must still answer observations within a stated share of its frame time. These are benchmark runs, made when asked for.
 - **Idle cost.** With no client attached the listener does nothing per frame and the simulation allocates nothing for it.
 - **Builds.** The API crate is not part of the browser build; a change beside it keeps the [wasm check](../wasm.md#checks).
 
@@ -1035,23 +1035,98 @@ Each phase ends with something that runs. Raw-mode training is possible from pha
 
 | Phase | Content | Accepted when |
 | --- | --- | --- |
-| 0. Foundations | The in-process lockstep exchange and its send policy, pinned against a two-process LAN match by hash; what a reset repeats, measured; baseline timings; checkpoint continuation; the remaining open questions | Results written into this RFC, including the lockstep timing table |
-| 1. Protocol and server | E1, E2, the start of E9; lifecycle requests; roles; one participant against computers; `game_info`, `ping`, maps; `remote_controller`, `server_process`, `run_configs` | A no-op agent plays a Skirmish against Easy AI to its result, headless, twice, with equal hashes |
+| 0. Foundations | The in-process lockstep exchange and its send policy, pinned against a two-process LAN match by hash; what a reset repeats, measured; baseline timings; checkpoint continuation; the remaining open questions | Results written into this RFC, including the lockstep timing table. [Written](#phase-0-results); the exchange with its comparison is carried to phase 4, and the checkpoint continuation test and the budget targets to phase 3, where their code is built |
+| 1. Protocol and server | E1, the start of E9; lifecycle requests; roles; one participant against computers; `game_info`, `ping`, maps; `remote_controller`, `server_process`, `run_configs` | A no-op agent plays a Skirmish against Easy AI to its result, headless, twice, with equal hashes. [Built](#phase-1-as-built) |
 | 2. Raw interface | E3 to E7; sections 6 to 9, 14, 15 without the click queries, `Plan` and `raw_affects_selection` | `timing_test`, `visibility_test`, `paired_world_test`, `gate_consistency_test`, `order_table_test` pass; a scripted raw bot builds a base and wins against Easy AI |
-| 3. Python environment (raw) | `VeraEnv`, specs, `RAW_FUNCTIONS`, agents, the `bin` tools that need no replay or renderer, score, debug with recorded service inputs, checkpoints, the seven mini-games in raw mode and their baselines; the first stage of section 25 | `pysc2`-style agents run; scripted mini-game scores published; a small learner improves on `MoveToBeacon` |
-| 4. Many seats and replays | The barrier, observers, chat; the rest of E8; `save_replay`, `start_replay`, `replay_info`; the raw label contract; replay tools | `multi_player_test`, `replay_obs_test`, `replay_verify` pass; replays convert to raw samples |
+| 3. Python environment (raw) | `VeraEnv`, specs, `RAW_FUNCTIONS`, agents, the `bin` tools that need no replay or renderer, score, debug with recorded service inputs, checkpoints, the seven mini-games in raw mode and their baselines; the first stage of section 25 | `pysc2`-style agents run; scripted mini-game scores published; a small learner improves on `MoveToBeacon`; a restored checkpoint continues to the same hash at every frame as the match it was taken from |
+| 4. Many seats and replays | E2; the barrier, observers, chat; the rest of E8; `save_replay`, `start_replay`, `replay_info`; the raw label contract; replay tools | `multi_player_test`, `replay_obs_test`, `replay_verify` pass; replays convert to raw samples; a two-process LAN match's replay driven through the exchange reaches its recorded hashes |
 | 5. Seat interface | E10 part by part; interface observations and actions; `Plan`; `abilities` and `cursor_action` queries; `raw_affects_selection`; the interface track | `seat_interface_parity` for every part; `keyboard_catalog_test`; the windowed game plays unchanged |
 | 6. Spatial interface | E11; layers, spatial actions, `FUNCTIONS`, human renderer; the camera variants of the mini-games | Every test of the QA plan for capabilities through this phase passes (converter, live-match and RGB cases run at their own phases); a person plays a match through `renderer_human` |
 | 7. Converter and training | Section 24 and the second stage of section 25; raw mode after phase 4, visual mode after phase 6 | Imitation pretraining from a scripted corpus and self-play fine-tuning run end to end; the evaluation ladder reports |
 | 8. The real game | E12; realtime | 8a, after phase 4: a raw agent plays an offline Skirmish in the windowed game. 8b, after phase 6: an agent under the `fair` profile plays a human over LAN in a room that allows automation, and a room that does not refuses with a message |
 | 9. Rendered interface | Section 21 | Optional |
 
+### Phase 1 as built
+
+Protocol 0.1 ([`docs/api/protocol.md`](../api/protocol.md)) is the part of sections 2 to 5 and 13 that one seat against computers needs: `ping`, `available_maps`, `save_map`, `create_game`, `join_game`, `restart_game`, `leave_game`, `quit`, `game_info`, `step`, `observation` (frame and results) and `debug.state_hash`. The numbers of every later request kind are reserved. A setup with more or fewer than one participant, or with an observer, is refused with `UNSUPPORTED_PLAYER_SETUP` until the lockstep topology lands (phase 4).
+
+| Part | Where | Note |
+| --- | --- | --- |
+| Protocol | `api/proto/vera20k_api/api.proto` | Generated Rust and Python are committed; `python -m tools.api_proto --check` |
+| Server library | `api/` (`vera20k-api`): `launch` (setup to the Skirmish screen's launch), `session` (the match and each request), `server` (listener and roles) | Depends on `vera20k-core`, `prost`, `tungstenite`, `getrandom`, `log` |
+| Headless server | `vera20k-server` | One match at a time; the session runs on its own thread with the game's stack size |
+| Engine seams | `headless_scenario::load_with_launch_in` (start of E9); `ScenarioSession::outcome_request` made public | The loader with a caller-held `AssetManager`, so a server opens the archives once; the current house's admitted result, which stays after the game clears the house's win flag |
+| Python | `sdk/python`: `vera20k_api`, `pyvera.lib.{protocol, remote_controller, server_process}`, `pyvera.run_configs`, `pyvera.bin.{noop_match, timing}`, tests under `pyvera/tests` | `portspicker` waits for the many-server runs that need it: a server takes port 0 and reports its port |
+
+Acceptance: `python -m pyvera.bin.noop_match --map XMP29U2.MAP --seed 1 --repeat 2` plays "The Alamo" against one Easy computer with a seat that only steps. The computer destroys it at frame 13,481 both times, with the same state hash; the same holds on two servers (`--new-server-each-time`).
+
+What implementing changed in the plan:
+
+- **`generate_map` and random-map setups wait for E9.** The generator is in core, but everything that prepares its inputs (`app::random_map_file`, the start staging in `app::loading`, the process asset owner) is in the client. The field numbers are reserved.
+- **E2 moves to phase 4.** Phase 1 was planned with E2 (lockstep sessions with an in-process exchange, launches with no local player). One seat against computers needs neither: the Skirmish launch has its local player. E2 is built with the many-seat work that uses it.
+- **A Skirmish stops at the seat's result.** Offline, the game decides the match for its one player (`MPlayer_Defeated`'s completion flags the current house only), so the computers left standing are reported `RESULT_UNDECIDED`. With one opponent a client may read that as the opponent's win; with several it is not decided.
+- **End reasons are coarse for now**: `END_REASON_GAME` and `END_REASON_LOOP_LIMIT`. Section 13's finer reasons (elimination, trigger, module, resignation) need a source the simulation does not record yet; they arrive as added enum values.
+- **Realtime pace.** The windowed game paces an offline Skirmish in its own client loop. The headless server uses the frame rate the Game Speed gives a network match (`net::lockstep::frame_rate_for_game_speed`).
+- **Status is the server's, not the connection's**: one server holds one match, and every connection reads the same status.
+- **Random rows** are resolved by the setup screen's own state machine (`skirmish_launch::ShellRandomAssignmentState`, the port of `ProcessRandomAssignments @ 0x0069B8C0`) from a stream seeded by the match seed and a constant, so the seed alone fixes them. Cooperative, which draws countries by campaign progress in the client, is not offered.
+- **Build identity** in `ping` and `game_info` is the game version and the protocol version. The network build hash is computed by the client crate's build script and is not known to the server; a replay header's build identity (E8) needs it moved or recomputed.
+
+### Phase 0 results
+
+Measured on an Apple M4 Pro (12 cores, 24 GB), macOS, retail Yuri's Revenge 1.001 files, with `python -m pyvera.bin.timing --map <map> --opponents <n> --frames 6000` against a `--release` server. One seat that does nothing; the first 6,000 frames of each match. These are single runs on one machine: a baseline to compare later work with, not a target.
+
+| Match | First `create_game` | `restart_game` (median of 5) | Frames/s, `step(1)` | Frames/s, `step(8)` | Frames/s, `step(64)` | State hash |
+| --- | --- | --- | --- | --- | --- | --- |
+| The Alamo (`XMP29U2.MAP`), 1 Easy computer | 0.31 s | 0.27 s | 8,981 | 13,182 | 14,868 | 0.7 ms |
+| Anytown, Amerika (`XMP03T4.MAP`), 3 Easy computers | 0.36 s | 0.30 s | 6,669 | 8,724 | 9,607 | 1.2 ms |
+| A Path Beyond II (`XMP27T8.MAP`), 7 Easy computers | 0.34 s | 0.32 s | 6,167 | 7,906 | 8,354 | 3.5 ms |
+
+A request that does no simulation work (an `observation` in protocol 0.1) takes about 40 µs there and back, which is what separates `step(1)` from `step(64)`. The server answers its first request 6 ms after it starts (0.5 s the first time a new binary runs).
+
+**What a reset repeats.** Everything but opening the archives. With the archive owner kept (`load_with_launch_in`), a restart still reads and resolves `rulesmd.ini`, `artmd.ini` and `aimd.ini` (the rules are built twice in one load), the mode's INI, the theater's INI and tile sets, the map, the resolved terrain and the world: 0.27 to 0.32 s, of which the first load's archive opening is only about 0.03 s. At 8-frame decisions and 10,000 frames an episode, that is about a quarter of an episode's wall time on the small map. The cut E9 plans is therefore the right one: keep the resolved rules, art and theater for an unchanged setup and rebuild only the world, and after that restore a frame-0 checkpoint instead of constructing.
+
+**Checkpoints.** Read from the code, plus one exploratory measurement:
+
+- A player save is not a checkpoint. For a stock-rules session, loading resets the Scenario random stream and restarts cloak and object timers, as gamemd's load does (`GameSnapshot::restore_player_world`, the stock branch); only sessions with a non-stock rule policy or custom control grants keep them (`retains_snapshot_continuation`). The existing continuation test (`sim::snapshot::tests::header_and_session_tests::round_trip_preserves_state_hash`) passes by first aligning the reference stream with that reset.
+- The headless loader keeps neither the processed rules nor a terrain template, which `SavedScenarioResourcesRef` and the restore need, and the restore's cache and map-authority steps are crate-private. So `save_state` and `load_state` cannot be built outside core today.
+- E9 ("checkpoints that keep RNG streams") therefore adds one core entry for each direction: a checkpoint writer that needs no client resources, and a restore that always takes the continuation branch (streams, timers and continuation payload kept) into a runtime that kept its resources. Its test is the one this phase could not write: step N, checkpoint, step M, restore, step M again, equal hashes at every frame.
+- Cost is not the obstacle. A scratch run of `GameSnapshot::save_validated_with_presentation` (no presentation, no resources) in an unoptimized test build wrote 1.3 MB in 7 ms for The Alamo and 2.2 MB in 12 ms for Anytown at frame 9,000. Exploratory: one run with a scratch harness, not kept.
+
+**Lockstep in one process.** Exploratory, with the same scratch harness (unoptimized test build, not kept): two human houses that do nothing and one Easy computer on Anytown, loaded by `load_with_launch_in(…, ScenarioGameMode::Lan)` with `install_network_timing(10)` and stepped by `advance_frame_for_tooling`.
+
+- The session is a lockstep one, every frame stores a multiplayer checksum, and two runs agree in all 3,000 checksums and in the state hash. The same rows under `ScenarioGameMode::Skirmish` load too, store no checksum and reach a different state: the topology changes the match, as section 4 says.
+- Results are per seat there: the computer defeated both idle humans by frame 31,701, each got its lose flag, and `Simulation::network_match_winners` answered `Some([])`. An offline match would have stopped at the first.
+- What is missing for seats is ingress, not the frame route. An ordinary `CommandEnvelope` names an owner house but no source; source grants are checked against a native record's `house_id`, and the local identity is one per process and not rebindable. The route that already feeds several sources into one simulation is the replay cursor (`take_due_replay_commands` with a boundary that answers Dispatch), which is crate-private and marks the session as a replay. E2's exchange is that route opened for live seats: per-seat records stamped by the send policy, dispatched in source order, journaled as the replay's frames.
+
+**Lockstep timing** (read from `net::lockstep::NetworkSendPolicy`; not yet exercised by seats). T is the frame whose command tail transfers a seat's records, E the frame stamped into them. A record is dispatched in frame E's tail, after that frame's object logic, and its object first acts in frame E + 1.
+
+| Send policy | Used by | Transfers | E |
+| --- | --- | --- | --- |
+| `Local` | An online match whose roster had one human from the start and no relay clock | every frame | `max(T, 1)`: the offline timing of [section 5](#5-time) |
+| `EveryFrame` | — | every frame | `T + MaxAhead` |
+| `FrameSendRate2 { r }` | Every other LAN and online match, a LAN match of one human included | only when T is a multiple of r | `T + MaxAhead` rounded up to a multiple of r |
+
+| Game Speed | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 8 (VERA, 90/s) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Frames a second | 60 | 45 | 30 | 20 | 15 | 12 | 10 | 90 |
+| MaxAhead, online start (`wol_start_timing`) | 40 | 40 | 30 | 20 | 20 | 20 | 10 | 60 |
+| Send rate r | 10 | 10 | 5 | 5 | 5 | 5 | 5 | 10 |
+
+A LAN match starts from its measured response time instead (`initial_multiplayer_max_ahead`, protocol 2): MaxAhead is that time rounded to 5 frames, 10 at least. So an order given at a transfer frame in a LAN match on one machine executes 10 frames later, and one given just after a transfer frame up to r − 1 frames later still. A server match in lockstep topology will take the timing as part of its setup: `Local` for the least delay, or a LAN or online row to train under the delay the agent will meet.
+
+**The two-process comparison.** Phase 0's gate asks that the in-process exchange be pinned by hash against a real two-process LAN match. Half of that is done: the route is pinned, the exchange is not built.
+
+- The match: two windowed clients on one machine over the ordinary LAN service (`--shell-capture lan-live-host` and `lan-live-guest`, `--lan-isolation-seed 73`, `--lan-map XMP03T4.MAP`; [Networking](../Networking.md)), two rounds, real Move and Stop input from both players. In each round the two processes agree in all 300 recorded native frame checksums and in the 20 recorded state hashes.
+- The comparison: each process wrote a replay of each round (431 frames, about 100 recorded commands of two houses, 29 recorded state hashes). `vera20k --replay-verify` re-simulated all four in one process, feeding both houses' commands through the replay cursor into the lockstep frame route, and every recorded hash matched; the host's and the guest's replay of a round end in the same state hash.
+- What this shows: one process, given the commands of several sources, reproduces a real LAN match frame for frame. What it does not show: that an exchange which takes those commands from API seats, stamps them by a send policy and journals them does the same, because that exchange (E2) is not written. Its acceptance in phase 4 is this same comparison, with the seats' match recorded and verified, and a LAN replay driven through the exchange.
+- One run on one machine, with a build of this branch; the captures and replays were not kept.
+
 ## Risks
 
 | Risk | Effect | Answer |
 | --- | --- | --- |
 | The seat-interface extraction touches the input code every player uses | A regression in the windowed game | Part-by-part chains, input-to-command parity tests, no behavior change allowed in those PRs |
-| The in-process lockstep exchange differs from a real LAN match | Multi-seat training diverges from the game | Hash parity with a two-process match is the phase 0 gate |
+| The in-process lockstep exchange differs from a real LAN match | Multi-seat training diverges from the game | Hash parity with a two-process match: phase 0 pinned the one-process frame route that way; the exchange itself is held to it in phase 4 |
 | Offline and lockstep matches differ in timing and rules | An agent trained in one is weaker in the other | The topology is explicit, forced on request, recorded, and matched in evaluation |
 | Reset reloads rules and map every episode | Training too slow to be useful | The process-assets owner and load cache (E9), measured in phase 0 |
 | Observation cost at scale | Frames slow down in big matches | Index-driven lists, opt-in expensive fields, a scale test with a budget |
@@ -1063,10 +1138,10 @@ Each phase ends with something that runs. Raw-mode training is possible from pha
 
 ## Open questions
 
-1. **The in-process exchange.** What the lockstep frame's command boundary needs when every source is local, which send policy and MaxAhead it uses, and whether `sim-bench --lan`'s arrangement extends to sources that issue commands. (Phase 0.)
-2. **A defeated seat.** What the game shows a defeated player in each mode, which sets what a defeated seat's observer connection may read.
-3. **Planning Mode through the API.** How the simulation hands each actor its next node; the records for a loop; whether a plan for N units and K nodes fits one frame's admission in lockstep.
-4. **Diplomacy's input gate.** Where the alliance input checks `ally_change_allowed` and the mode's `allies_allowed`, since the receiver does not.
+1. **The in-process exchange.** Partly answered in [phase 0](#phase-0-results): the lockstep frame route runs in one process and repeats itself checksum for checksum; one process re-simulates a real two-process LAN match to the same hashes; the send policies are tabled. Open: the per-source ingress for seats (E2) and its own comparison (phase 4).
+2. **A defeated seat.** Answered. `HouseClass::MPlayer_Defeated @ 0x004FC0B0` reveals the defeated house's own map (`reveal_entire_map`, the call at `0x004FC20F`) and turns its radar on; in a network match this holds for each defeated human house, and the player stays in the match until its result is decided. That reveal is the house's map plane, not other houses' sight. The separate LAN observer view (Observe in the abort dialog, offered only while two undefeated humans remain) sees the whole map. So a defeated seat keeps its connection and reads through its own house's planes, now revealed; it gets no spectator view. A Skirmish offers no Observe and stops at the seat's result. `ShortGame` changes when a house counts as defeated, not what it sees. Engine work this needs (E2): VERA's `reveal_entire_map` reveals for the current house only, and another defeated house gets only its map-clear flag; with several seats in one process only one house is current, so each seat's reveal must be kept for its own house.
+3. **Planning Mode through the API.** Answered in part. The plan is simulation state (`sim::world::planning`: shared nodes, a path of at most 16 nodes for each actor). Appends are MegaMission records (opcode `0x04`) with planning flag 1; connecting an actor to a node of its own path (`0x2a`) makes the loop; the commit (`0x2b`) is a bare header, starts each eligible actor and publishes flag-2 copies after the DoList pass, stamped for the next send boundary (`ScenarioSession::generated_event_frame`), not a fixed number of frames ahead. An append fans out over every live member of the tail it extends, selected or not. In a lockstep match a frame's local records pass through the 128-record OutList (`command_queue::OUT_LIST_CAPACITY`), so a plan of N units by K nodes is not sure to be admitted in one frame there: `Plan` must be staged over frames, and the action must express append, connect, delete and commit without the client's cursor and highlight state. Open: the action's exact shape (phase 5).
+4. **Diplomacy's input gate.** Answered. The gate is on the input side, in the client (`app::input::diplomacy::ally`, the port of gamemd's `Ally @ 0x00731840..0x00731877`, which checks before it queues `EVENT_ALLY`): the rule policy's manual alliances, the scenario's FixedAlliance, the rules' `AlliesAllowed` and `AllyChangeAllowed`, and the room's alliance-change option, before `Command::Ally` is queued. The mode's `must_ally` and Cooperative's shared victory act at setup and at the result, not here. The seat interface (E10) therefore moves this check into core, where the window and the API both call it.
 5. **Generated tables.** May unit and building id tables for stock Yuri's Revenge be committed, or do they stay in the user's cache? ([LEGAL](../../LEGAL.md).)
 6. **Where the Python packages live.** In this repository under `sdk/python`, beside the Rust and TypeScript SDKs, or in a repository of their own as `pysc2` is.
 7. **Fair-profile numbers.** Actions per minute, burst, reaction delay and the camera rule for matches against people.
@@ -1074,8 +1149,8 @@ Each phase ends with something that runs. Raw-mode training is possible from pha
 9. **Fog of War.** Whether objects on explored cells that the retail screen draws darkened become readable (the gate changes for client modules too), or the difference stays a recorded residual.
 10. **The listener in release builds.** Always compiled and off by default (this draft), or a feature excluded from the network build hash.
 11. **Protocol versioning.** `0.x` while the tables move; whether `1.0` freezes after the `fair` profile has played live matches (phase 8b) or as a named subset earlier, and whether the order and property tables freeze with RFC 0001's.
-12. **Effects.** Which area effects of section 7 have a producer in the simulation that the screen draws from, kind by kind.
-13. **Picking headless.** What the draw spans the pick ranks need beyond simulation state ([finding 6](#findings)).
+12. **Effects.** Answered in part. The simulation holds queryable state for the lightning storm (`sim::superweapon::lightning_storm`: active, deferment, duration, cell, owner), the Psychic Dominator (status, cell, owner), the nuclear missile (a projectile; its target on the silo's house), radiation sites (`sim::radiation`: cell, radius, level, frames left), gap cover (`sim::world::gap_generator`: per building and viewer) and timed invulnerability (per object). Psychic Reveal, the Genetic Mutator and the EMP pulse are operations with an animation, not fields with a lifetime: they appear as events. Only gap cover was found to be per viewer; for the others no per-player gate was found in the drawing code, which is not yet proof that there is none. Open: the screen's gate for each effect, by reading its draw path.
+13. **Picking headless.** Answered. The pick tests a screen anchor and a vertical span (`ScreenSpan`, from `RenderPose`), never sprite pixels. Position, height, locomotor state, facing, fog, occupancy and `PixelSelectionBracketDelta` are core state. The span itself is computed in the client (`app::presentation::render_pose` through `render::locomotor_visual`), so E10 moves that projection into core; exact SHP frame bounds and voxel geometry are not needed for the pick.
 
 ## Process
 
@@ -1093,3 +1168,4 @@ Each phase ends with something that runs. Raw-mode training is possible from pha
 | 0.2.0 | 2026-11-30 | After review against the code and the references. Added Findings. Lockstep topology for several seats. The decision barrier and the frame table. Roles and limits on the listener. The `screen` class and side-channel rules. Planning Mode, diplomacy, beacons, chat and resign taken out of the order table. Debug through recorded host actions. Results apart from score rows. Seeded reset apart from checkpoints. Replay labels and the interface track. Spatial conventions and bundles. Profiles enforced by the game. Converter contract. The listener in every desktop build. Corrected paths, visibilities and game-speed rows |
 | 0.3.0 | 2026-11-30 | Second review. Server match and live match defined, and privileged requests keyed on them. Topology explicit, forceable and recorded; the frame table limited to offline, the lockstep table left to phase 0. The barrier made total: staging, sealing, due seats, ended matches, admin-stepped matches. Replays of a running match kept from seats. Findings 1, 4, 6, 7 and 10 narrowed to what the code shows. Snapshots, mission slots and sensor fields corrected. `Plan`, `raw_affects_selection` and click queries moved to the seat interface phase. Results: time limits leave houses undecided, elimination apart from the final team result. Checkpoint eligibility. Object layers by anchor, clicks by the pick. Fair profile narrowed and its queries listed. `pyvera` keys, rewards, tools and function families corrected against `pysc2`. Training in two stages |
 | 0.3.1 | 2026-11-30 | Final pass. Command dispatch order stated as one rule. Build identity wording. The local operator's credential for the windowed seat. Batch validation apart from admission. Scope of the two visibility tests. One-house map reveal named. Phase gates for tools, tests and the raw camera |
+| 0.4.0 | 2026-12-01 | Phases 0 and 1. Protocol 0.1 implemented: the `vera20k-api` crate, `vera20k-server`, `sdk/python` (`vera20k_api`, `pyvera`). Phase 0 results added: timings, what a reset repeats, snapshot cost, the lockstep route in one process compared with a two-process LAN match, and the send-policy table. Open questions 2, 4 and 13 answered, 1, 3 and 12 in part. Phase gates moved: E2 and the exchange's LAN comparison to phase 4; the checkpoint continuation test and the budget targets to phase 3. Changes found by implementing: the protocol folder is `api/proto/vera20k_api`; `generate_map` and random-map setups wait for the process-assets owner (E9); a stopped match reports `END_REASON_GAME` or `END_REASON_LOOP_LIMIT` until the finer reasons have a source; realtime uses the network frame-rate rows; an uploaded map never replaces another map's name |

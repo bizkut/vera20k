@@ -13,9 +13,10 @@ publish = false
 # asset tools and the game binary). The core manifest sits in `src/`, so rustc
 # still names every source file `src/...`.
 [workspace]
-members = ["src", "gui", "services/relay-protocol", "services/relay", "android", "wasm-ext"]
-# Module SDK examples build for wasm32 in their own workspace.
-exclude = ["sdk"]
+members = ["src", "api", "gui", "services/relay-protocol", "services/relay", "android", "wasm-ext"]
+# Module SDK examples build for wasm32 in their own workspace; the machine
+# API's message generator is a tool with its own (tools/api_proto.py).
+exclude = ["sdk", "api/codegen"]
 # Plain `cargo build`/`cargo test --lib` cover both crates.
 default-members = [".", "src"]
 

@@ -546,6 +546,23 @@ other custom-profile builds (such as `shipping`) still support explicit
 paths/labels; they are not auto-run by host tooling. Conventional target paths
 are not a fallback.
 
+## Machine API messages
+
+```sh
+pip install -e "sdk/python[dev]"
+python -m tools.api_proto --write
+python -m tools.api_proto --check
+```
+
+`api/proto/vera20k_api/*.proto` is the machine API's protocol
+([docs/api/protocol.md](../docs/api/protocol.md)). Its generated Rust (`api/src/proto.rs`) and
+Python (`sdk/python/vera20k_api/*_pb2.py`, `.pyi`) are committed, so a game build needs no
+protobuf compiler and a Python install no generator. `--write` regenerates both after a `.proto`
+edit; `--check` fails when a committed copy is stale. The Rust half is made by `api/codegen`, a
+workspace of its own built with plain Cargo into its own `target/` (it shares nothing with the
+game's builds, and `cargo_run` owns the game workspace's manifest path); the Python half by
+`grpcio-tools` in the interpreter that runs the tool.
+
 ## Shell pitfalls
 
 These fail quietly, so a broken run can read as a clean one.

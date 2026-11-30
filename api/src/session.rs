@@ -1,0 +1,1397 @@
+//! The match a server holds, and what each request does to it.
+//!
+//! [`Session`] is the one owner of the simulation on the API's side: every
+//! request reaches it through [`Session::handle`], on one thread, and it
+//! answers from the simulation's own state. It holds no copy of that state.
+//! A match is built by the engine's headless loader
+//! (`vera20k_core::headless_scenario`) from the launch the Skirmish screen
+//! would build, and advanced one logic frame at a time through the runtime's
+//! frame transaction, so a match played here runs the code a windowed
+//! Skirmish runs.
+//!
+//! This version runs the Skirmish rules only: one seat and the computer
+//! houses (RFC 0002 phase 1).
+
+use std::num::NonZeroU64;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use vera20k_core::assets::asset_manager::{AssetManager, MediaArchiveMode};
+use vera20k_core::assets::csf_file::CsfFile;
+use vera20k_core::headless_scenario::{HeadlessScenario, SIM_TICK_MS, load_with_launch_in};
+use vera20k_core::map::scenario_sources::list_skirmish_scenario_records_with_assets;
+use vera20k_core::map::source::{
+    is_loose_map_name, keep_received_map_with_names, kept_map_file_name,
+    load_map_ini_by_name_or_path_with_assets, set_downloaded_maps_dir,
+};
+use vera20k_core::map::waypoints::{
+    multiplayer_start_waypoints_for_capacity, parse_waypoints, skirmish_player_capacity,
+};
+use vera20k_core::net::lockstep::frame_rate_for_game_speed;
+use vera20k_core::sim::house_state::{HouseDifficulty, HouseOutcomeKind, HouseState};
+use vera20k_core::sim::intern::InternedId;
+use vera20k_core::sim::scenario_bootstrap::MatchLaunchDescriptor;
+use vera20k_core::sim::scenario_session::ScenarioGameMode;
+use vera20k_core::skirmish_launch::SkirmishLaunchSession;
+use vera20k_core::skirmish_modes::skirmish_modes_from_assets;
+use vera20k_core::util::version::GAME_VERSION;
+
+use crate::launch::{launch_mode, launch_session};
+use crate::proto::{self, request, response};
+
+/// One WebSocket connection, as the listener numbers them.
+pub type ConnId = u64;
+
+/// A map file's largest size: the 32 MiB an upload may be (RFC 0002,
+/// "Transport").
+pub const MAX_MAP_BYTES: usize = 32 * 1024 * 1024;
+
+/// The most frames one `step` runs. The session answers one request at a
+/// time, so a step must stay short enough (seconds at the measured speeds)
+/// that the administrator's `leave_game` or `quit` is not kept waiting.
+pub const MAX_STEP_COUNT: u32 = 65_536;
+
+/// Yuri's Revenge's string table, which holds the official maps' titles.
+const STRING_TABLE: &str = "ra2md.csf";
+
+/// Where a server reads the game and keeps what clients send it.
+#[derive(Debug, Clone)]
+pub struct SessionConfig {
+    /// The game folder: the retail archives the match is built from.
+    pub data_dir: PathBuf,
+    /// The server's own map folder, which `save_map` and `map_data` write.
+    pub maps_dir: PathBuf,
+}
+
+impl SessionConfig {
+    /// The same folders as absolute paths. The map lookup searches a
+    /// relative map name under each game folder, so a relative folder here
+    /// would name files the lookup never finds.
+    fn absolute(self) -> Self {
+        let absolute = |path: PathBuf| std::path::absolute(&path).unwrap_or(path);
+        Self {
+            data_dir: absolute(self.data_dir),
+            maps_dir: absolute(self.maps_dir),
+        }
+    }
+}
+
+/// What [`Session::handle`] did with a request.
+pub enum Handled {
+    Reply(proto::Response),
+    /// A realtime observation of a frame the match has not reached: answer
+    /// it with [`Session::observation`] once [`Session::game_loop`] is there
+    /// or the match has stopped. `generation` is [`Session::generation`]
+    /// when it was parked: a match restarted or replaced since then is not
+    /// the one it waits for.
+    AwaitLoop {
+        id: u32,
+        game_loop: u64,
+        generation: u64,
+    },
+}
+
+/// The seat of a Skirmish match: the one house a client plays.
+struct Seat {
+    token: String,
+    house: InternedId,
+    player_id: u32,
+    /// The connection that holds the seat; `None` before it joins and after
+    /// that connection closes.
+    connection: Option<ConnId>,
+}
+
+/// Why and how a match stopped.
+struct End {
+    reason: proto::EndReason,
+    results: Vec<proto::PlayerResult>,
+}
+
+/// What `restart_game` needs to build the match again.
+struct Setup {
+    /// The name the client asked for, reported back by `game_info`.
+    map_label: String,
+    /// The name or path the loader finds the map by.
+    map_name: String,
+    /// The launch with every "Random" row resolved.
+    launch: SkirmishLaunchSession,
+    seed: u32,
+    realtime: bool,
+    max_game_loops: u64,
+    allow_debug: bool,
+}
+
+struct Game {
+    scenario: HeadlessScenario,
+    setup: Setup,
+    seat: Seat,
+    /// Set when the seat first joins: the match is being played from then on.
+    started: bool,
+    end: Option<End>,
+}
+
+pub struct Session {
+    config: SessionConfig,
+    /// The game's archives, opened at the first request that needs them and
+    /// kept for every later match.
+    assets: Option<AssetManager>,
+    game: Option<Game>,
+    /// Counts the matches this session has held, so a waiter can tell its
+    /// match from a later one. Changed only by [`Self::set_game`].
+    generation: u64,
+    quitting: bool,
+}
+
+impl Session {
+    pub fn new(config: SessionConfig) -> Self {
+        let config = config.absolute();
+        // The game's own "maps added to the game" folder
+        // (`map::source::downloaded_maps_dir`): Choose Map's scan and the
+        // loose lookup read it after the game folder, so a stored map is
+        // listed and found by name the way any added map is. The folder is
+        // one per process and the first to set it wins.
+        set_downloaded_maps_dir(config.maps_dir.clone());
+        Self {
+            config,
+            assets: None,
+            game: None,
+            generation: 0,
+            quitting: false,
+        }
+    }
+
+    /// Which match the session holds: a new number each time a match is
+    /// built, restarted or dropped.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// The one writer of `game`.
+    fn set_game(&mut self, game: Option<Game>) {
+        self.game = game;
+        self.generation += 1;
+    }
+
+    /// True once a `quit` was answered: the server stops after sending it.
+    pub fn quitting(&self) -> bool {
+        self.quitting
+    }
+
+    pub fn status(&self) -> proto::Status {
+        match &self.game {
+            _ if self.quitting => proto::Status::Quit,
+            None => proto::Status::Launched,
+            Some(game) if game.end.is_some() => proto::Status::Ended,
+            Some(game) if game.started => proto::Status::InGame,
+            Some(_) => proto::Status::InitGame,
+        }
+    }
+
+    /// The match's frame, `None` without a match.
+    pub fn game_loop(&self) -> Option<u64> {
+        self.game.as_ref().map(Game::game_loop)
+    }
+
+    /// How long one frame of a running realtime match lasts; `None` when
+    /// nothing advances by itself.
+    ///
+    /// The pace is the frame rate the match's Game Speed gives a network
+    /// match (`net::lockstep::frame_rate_for_game_speed`, gamemd's
+    /// PreCalcFrameRate row). The windowed game paces an offline Skirmish in
+    /// its own client loop, which the headless server does not have.
+    pub fn realtime_frame(&self) -> Option<Duration> {
+        let game = self.game.as_ref()?;
+        if !game.setup.realtime || !game.started || game.end.is_some() {
+            return None;
+        }
+        let speed = game.scenario.sim().session().game_options().game_speed;
+        let rate = u64::from(frame_rate_for_game_speed(speed).max(1));
+        Some(Duration::from_nanos(1_000_000_000 / rate))
+    }
+
+    /// Run one frame of a realtime match. Returns the failure of a frame the
+    /// simulation could not finish; the match is gone then.
+    pub fn advance_realtime_frame(&mut self) -> Result<(), String> {
+        if self.realtime_frame().is_none() {
+            return Ok(());
+        }
+        self.advance(1).map(|_| ())
+    }
+
+    /// A connection closed: its seat is free to be joined again.
+    pub fn connection_closed(&mut self, connection: ConnId) {
+        if let Some(game) = &mut self.game
+            && game.seat.connection == Some(connection)
+        {
+            game.seat.connection = None;
+        }
+    }
+
+    /// The answer to a request that could not be read at all.
+    pub fn unreadable(&self, reason: String) -> proto::Response {
+        self.refuse(0, reason)
+    }
+
+    pub fn handle(&mut self, connection: ConnId, admin: bool, request: proto::Request) -> Handled {
+        let id = request.id;
+        let Some(kind) = request.request else {
+            return Handled::Reply(self.refuse(
+                id,
+                "the request names no kind this version of the API knows",
+            ));
+        };
+        let reply = match kind {
+            request::Request::Ping(_) => self.reply(
+                id,
+                response::Response::Ping(proto::ResponsePing {
+                    build: Some(build_info()),
+                    admin,
+                }),
+            ),
+            request::Request::AvailableMaps(_) => self.available_maps(id),
+            request::Request::SaveMap(request) => {
+                if !admin {
+                    return Handled::Reply(self.needs_admin(id, "save_map"));
+                }
+                self.save_map(id, request)
+            }
+            request::Request::CreateGame(request) => {
+                if !admin {
+                    return Handled::Reply(self.needs_admin(id, "create_game"));
+                }
+                self.create_game(id, request)
+            }
+            request::Request::JoinGame(request) => self.join_game(id, connection, &request),
+            request::Request::RestartGame(request) => {
+                if !admin {
+                    return Handled::Reply(self.needs_admin(id, "restart_game"));
+                }
+                self.restart_game(id, &request)
+            }
+            request::Request::LeaveGame(_) => self.leave_game(id, connection, admin),
+            request::Request::Quit(_) => {
+                if !admin {
+                    return Handled::Reply(self.needs_admin(id, "quit"));
+                }
+                self.set_game(None);
+                self.quitting = true;
+                self.reply(id, response::Response::Quit(proto::ResponseQuit {}))
+            }
+            request::Request::GameInfo(_) => self.game_info(id, connection, admin),
+            request::Request::Observation(request) => {
+                return self.request_observation(id, connection, admin, &request);
+            }
+            request::Request::Step(request) => self.step(id, connection, &request),
+            request::Request::Debug(request) => {
+                if !admin {
+                    return Handled::Reply(self.needs_admin(id, "debug"));
+                }
+                self.debug(id, &request)
+            }
+        };
+        Handled::Reply(reply)
+    }
+
+    /// The current frame's observation, for a waiter [`Handled::AwaitLoop`]
+    /// parked in match `generation`; a waiter whose match is gone, or was
+    /// restarted, is told so.
+    pub fn observation(&self, id: u32, generation: u64) -> proto::Response {
+        match &self.game {
+            Some(game) if generation == self.generation => {
+                self.reply(id, response::Response::Observation(game.observation()))
+            }
+            _ => self.refuse(id, "the match ended before the frame was reached"),
+        }
+    }
+
+    // --- replies ---------------------------------------------------------
+
+    fn reply(&self, id: u32, response: response::Response) -> proto::Response {
+        proto::Response {
+            id,
+            error: Vec::new(),
+            status: self.status() as i32,
+            response: Some(response),
+        }
+    }
+
+    fn refuse(&self, id: u32, reason: impl Into<String>) -> proto::Response {
+        proto::Response {
+            id,
+            error: vec![reason.into()],
+            status: self.status() as i32,
+            response: None,
+        }
+    }
+
+    fn needs_admin(&self, id: u32, kind: &str) -> proto::Response {
+        self.refuse(id, format!("{kind} needs the administrator's connection"))
+    }
+
+    fn wrong_status(&self, id: u32, kind: &str) -> proto::Response {
+        self.refuse(
+            id,
+            format!(
+                "{kind} is not possible in status {}",
+                self.status().as_str_name()
+            ),
+        )
+    }
+
+    // --- maps ------------------------------------------------------------
+
+    /// The game's archives, opened once.
+    fn assets(&mut self) -> Result<&mut AssetManager, String> {
+        if self.assets.is_none() {
+            let assets = AssetManager::new(&self.config.data_dir, MediaArchiveMode::STOCK_DIGITAL)
+                .map_err(|error| {
+                    format!(
+                        "open the game's archives in {}: {error}",
+                        self.config.data_dir.display()
+                    )
+                })?;
+            self.assets = Some(assets);
+        }
+        Ok(self.assets.as_mut().expect("opened above"))
+    }
+
+    fn available_maps(&mut self, id: u32) -> proto::Response {
+        let data_dir = self.config.data_dir.clone();
+        let records = self.assets().and_then(|assets| {
+            // The game's own string table gives the list its titles; without
+            // one a title stays the label that names it.
+            let strings = assets
+                .get_with_source(STRING_TABLE)
+                .and_then(|(bytes, _)| CsfFile::from_bytes(&bytes).ok());
+            list_skirmish_scenario_records_with_assets(&data_dir, assets, strings.as_ref())
+                .map_err(|error| format!("list the game's maps: {error:#}"))
+        });
+        let records = match records {
+            Ok(records) => records,
+            Err(error) => return self.refuse(id, error),
+        };
+        let maps = records
+            .iter()
+            // A row without a file here (the online library's, the random-map
+            // entry) is not a map `installed_map` can name.
+            .filter(|record| !record.is_online() && !record.file_name.is_empty())
+            .filter(|record| {
+                record.kind
+                    == vera20k_core::map::skirmish_scenarios::SkirmishScenarioKind::ConcreteMap
+            })
+            .map(|record| proto::MapEntry {
+                file_name: record.file_name.clone(),
+                display_name: record.display_name.clone(),
+                start_positions: record.multiplayer_start_waypoints.len() as u32,
+                min_players: record.min_players.map(u32::from),
+                max_players: record.max_players.map(u32::from),
+                game_modes: record.game_modes.clone(),
+                official: record.official,
+            })
+            .collect();
+        self.reply(
+            id,
+            response::Response::AvailableMaps(proto::ResponseAvailableMaps { maps }),
+        )
+    }
+
+    /// Check an uploaded map and keep it in the server's map folder, under a
+    /// name no other map the game finds holds (`map::source::
+    /// keep_received_map_with_names`, the keeper of maps received in a
+    /// room). Returns the name `installed_map` then takes.
+    fn store_map(&mut self, map: &proto::MapData) -> Result<String, (StoreError, String)> {
+        let name = map.name.as_str();
+        let plain = Path::new(name)
+            .file_name()
+            .is_some_and(|file| file.to_str() == Some(name))
+            && !name.contains(['/', '\\', ':', '\0']);
+        if !plain || !is_loose_map_name(Path::new(name)) || kept_map_file_name(name).is_err() {
+            return Err((
+                StoreError::Name,
+                format!(
+                    "{name:?} is not a map file name: a name with a map extension, no folder, \
+                     and none of the characters or names a file system refuses"
+                ),
+            ));
+        }
+        if map.data.len() > MAX_MAP_BYTES {
+            return Err((
+                StoreError::Data,
+                format!("the map is larger than {MAX_MAP_BYTES} bytes"),
+            ));
+        }
+        if let Err(error) = vera20k_core::map::map_file::load_from_bytes(map.data.clone()) {
+            return Err((
+                StoreError::Data,
+                format!("the file does not read as a map: {error}"),
+            ));
+        }
+        let data_dir = self.config.data_dir.clone();
+        let maps_dir = self.config.maps_dir.clone();
+        let assets = self.assets().map_err(|error| (StoreError::Write, error))?;
+        // A name the archives hold is taken too: a loose file of that name
+        // would replace the game's own map for every later match.
+        keep_received_map_with_names(&maps_dir, &data_dir, name, &map.data, |taken| {
+            assets.contains(taken)
+        })
+        .map(|kept| kept.name)
+        .map_err(|error| (StoreError::Write, format!("keep {name}: {error:#}")))
+    }
+
+    fn save_map(&mut self, id: u32, request: proto::RequestSaveMap) -> proto::Response {
+        use proto::response_save_map::Error;
+        let stored = match &request.map {
+            Some(map) => self.store_map(map),
+            None => Err((StoreError::Name, "the request carries no map".to_owned())),
+        };
+        let (error, error_details, name) = match stored {
+            Ok(name) => (Error::Unspecified, String::new(), name),
+            Err((StoreError::Name, details)) => (Error::InvalidMapName, details, String::new()),
+            Err((StoreError::Data, details)) => (Error::InvalidMapData, details, String::new()),
+            Err((StoreError::Write, details)) => (Error::WriteFailed, details, String::new()),
+        };
+        self.reply(
+            id,
+            response::Response::SaveMap(proto::ResponseSaveMap {
+                error: error as i32,
+                error_details,
+                name,
+            }),
+        )
+    }
+
+    // --- match setup -----------------------------------------------------
+
+    fn create_game(&mut self, id: u32, request: proto::RequestCreateGame) -> proto::Response {
+        use proto::response_create_game::Error;
+        if !matches!(
+            self.status(),
+            proto::Status::Launched | proto::Status::Ended
+        ) {
+            return self.wrong_status(id, "create_game");
+        }
+        let created = self.build_game(&request);
+        let response = match created {
+            Ok(game) => {
+                let response = proto::ResponseCreateGame {
+                    error: Error::Unspecified as i32,
+                    error_details: String::new(),
+                    seat_tokens: vec![game.seat.token.clone()],
+                    topology: proto::Topology::Offline as i32,
+                    random_seed: game.setup.seed,
+                };
+                self.set_game(Some(game));
+                response
+            }
+            Err((error, error_details)) => proto::ResponseCreateGame {
+                error: error as i32,
+                error_details,
+                ..Default::default()
+            },
+        };
+        self.reply(id, response::Response::CreateGame(response))
+    }
+
+    fn build_game(
+        &mut self,
+        request: &proto::RequestCreateGame,
+    ) -> Result<Game, crate::launch::Refusal> {
+        use proto::request_create_game::Map;
+        use proto::response_create_game::Error;
+
+        let (map_label, map_name, unknown_map) = match &request.map {
+            None => return Err((Error::MissingMap, "the request names no map".to_owned())),
+            Some(Map::InstalledMap(name)) => {
+                if name.is_empty() || name.contains('\0') {
+                    return Err((Error::InvalidMapName, "installed_map is empty".to_owned()));
+                }
+                (name.clone(), name.clone(), Error::InvalidMapName)
+            }
+            Some(Map::LocalMapPath(path)) => {
+                // Absolute, so the loader reads this file and not one of the
+                // same relative name in a game folder.
+                let absolute = std::path::absolute(path)
+                    .ok()
+                    .filter(|absolute| absolute.is_file())
+                    .ok_or_else(|| (Error::InvalidMapPath, format!("{path} is not a file")))?;
+                (
+                    path.clone(),
+                    absolute.to_string_lossy().into_owned(),
+                    Error::InvalidMapPath,
+                )
+            }
+            Some(Map::MapData(map)) => {
+                let name = self.store_map(map).map_err(|(error, details)| {
+                    let error = match error {
+                        StoreError::Name => Error::InvalidMapName,
+                        StoreError::Data => Error::InvalidMapData,
+                        StoreError::Write => Error::LoadFailed,
+                    };
+                    (error, details)
+                })?;
+                (name.clone(), name, Error::InvalidMapData)
+            }
+        };
+        let seed = match request.random_seed {
+            Some(seed) => seed,
+            None => drawn_seed().map_err(|error| (Error::LoadFailed, error))?,
+        };
+
+        let data_dir = self.config.data_dir.clone();
+        let assets = self.assets().map_err(|error| (Error::LoadFailed, error))?;
+        let modes = skirmish_modes_from_assets(assets).map_err(|error| {
+            (
+                Error::LoadFailed,
+                format!("read the game's mode list: {error}"),
+            )
+        })?;
+        let mode = launch_mode(request, &modes)?;
+        // The map's own header says how many players it seats, as Choose Map
+        // reads it (`SessionClass::ParseMultiplayerMapHeader @ 0x006994F0`).
+        let header = load_map_ini_by_name_or_path_with_assets(&data_dir, &map_name, assets)
+            .map_err(|error| (unknown_map, format!("map {map_label}: {error:#}")))?;
+        let capacity = skirmish_player_capacity(&header.ini);
+        let start_count =
+            multiplayer_start_waypoints_for_capacity(&parse_waypoints(&header.ini), capacity).len();
+        let launch = launch_session(request, mode, &map_name, start_count, seed)?;
+
+        let setup = Setup {
+            map_label,
+            map_name,
+            launch,
+            seed,
+            realtime: request.realtime,
+            max_game_loops: request.max_game_loops,
+            allow_debug: request.allow_debug,
+        };
+        let token = seat_token().map_err(|error| (Error::LoadFailed, error))?;
+        self.load_game(setup, token, None)
+            .map_err(|error| (Error::LoadFailed, error))
+    }
+
+    /// Build the match of `setup` at frame 0. A load that fails or panics
+    /// leaves no match, and reopens the archives for the next one.
+    fn load_game(
+        &mut self,
+        setup: Setup,
+        token: String,
+        connection: Option<ConnId>,
+    ) -> Result<Game, String> {
+        let data_dir = self.config.data_dir.clone();
+        let launch = MatchLaunchDescriptor::from_resolved(setup.launch.clone())
+            .map_err(|error| format!("resolve the launch: {error}"))?;
+        let assets = self.assets()?;
+        let loaded = catch_unwind(AssertUnwindSafe(|| {
+            load_with_launch_in(
+                &data_dir,
+                &setup.map_name,
+                setup.seed,
+                &launch,
+                assets,
+                ScenarioGameMode::Skirmish,
+            )
+        }));
+        let mut scenario = match loaded {
+            Ok(Ok(scenario)) => scenario,
+            Ok(Err(error)) => return Err(error),
+            Err(panic) => {
+                // A load that stopped halfway may have left the archive
+                // owner mid-change.
+                self.assets = None;
+                return Err(format!("the map load failed: {}", panic_text(&panic)));
+            }
+        };
+        // The state is hashed on request (`debug.state_hash`), not after each frame.
+        scenario
+            .runtime
+            .simulation
+            .hash_state_every(NonZeroU64::MAX);
+        let sim = scenario.sim();
+        let Some(house) = sim.session().current_house() else {
+            return Err("the launch built no house for the seat".to_owned());
+        };
+        let Some(player_id) = sim.houses().index_of(house) else {
+            return Err("the seat's house is not in the house list".to_owned());
+        };
+        Ok(Game {
+            scenario,
+            setup,
+            seat: Seat {
+                token,
+                house,
+                player_id: player_id as u32,
+                connection,
+            },
+            started: connection.is_some(),
+            end: None,
+        })
+    }
+
+    fn join_game(
+        &mut self,
+        id: u32,
+        connection: ConnId,
+        request: &proto::RequestJoinGame,
+    ) -> proto::Response {
+        use proto::response_join_game::Error;
+        let Some(game) = &mut self.game else {
+            return self.wrong_status(id, "join_game");
+        };
+        let seat = &mut game.seat;
+        let (error, error_details) = if seat.connection == Some(connection) {
+            (
+                Error::AlreadyJoined,
+                "this connection already holds the seat".to_owned(),
+            )
+        } else if !same_bytes(seat.token.as_bytes(), request.seat_token.as_bytes()) {
+            (Error::InvalidSeatToken, "no seat has this token".to_owned())
+        } else if seat.connection.is_some() {
+            (
+                Error::SeatTaken,
+                "another connection holds the seat".to_owned(),
+            )
+        } else {
+            seat.connection = Some(connection);
+            game.started = true;
+            (Error::Unspecified, String::new())
+        };
+        let player_id = if error == Error::Unspecified {
+            game.seat.player_id
+        } else {
+            0
+        };
+        self.reply(
+            id,
+            response::Response::JoinGame(proto::ResponseJoinGame {
+                error: error as i32,
+                error_details,
+                player_id,
+            }),
+        )
+    }
+
+    fn restart_game(&mut self, id: u32, request: &proto::RequestRestartGame) -> proto::Response {
+        use proto::response_restart_game::Error;
+        if !matches!(self.status(), proto::Status::InGame | proto::Status::Ended) {
+            return self.wrong_status(id, "restart_game");
+        }
+        let Some(Game {
+            mut setup, seat, ..
+        }) = self.game.take()
+        else {
+            return self.wrong_status(id, "restart_game");
+        };
+        if let Some(seed) = request.random_seed {
+            setup.seed = seed;
+        }
+        let seed = setup.seed;
+        let response = match self.load_game(setup, seat.token, seat.connection) {
+            Ok(mut game) => {
+                // The match is the same match again: it stays started even
+                // while its seat's connection is away.
+                game.started = true;
+                self.set_game(Some(game));
+                proto::ResponseRestartGame {
+                    error: Error::Unspecified as i32,
+                    error_details: String::new(),
+                    random_seed: seed,
+                }
+            }
+            Err(error_details) => {
+                // The old match was taken apart for the new one: none is left.
+                self.set_game(None);
+                proto::ResponseRestartGame {
+                    error: Error::LoadFailed as i32,
+                    error_details,
+                    random_seed: seed,
+                }
+            }
+        };
+        self.reply(id, response::Response::RestartGame(response))
+    }
+
+    fn leave_game(&mut self, id: u32, connection: ConnId, admin: bool) -> proto::Response {
+        let Some(game) = &self.game else {
+            return self.wrong_status(id, "leave_game");
+        };
+        if !admin && game.seat.connection != Some(connection) {
+            return self.refuse(
+                id,
+                "leave_game needs a seat's connection or the administrator's",
+            );
+        }
+        self.set_game(None);
+        self.reply(
+            id,
+            response::Response::LeaveGame(proto::ResponseLeaveGame {}),
+        )
+    }
+
+    // --- reading and advancing ---------------------------------------------
+
+    /// The match, for a connection that may read it: its seat's or the
+    /// administrator's.
+    fn readable_game(
+        &self,
+        id: u32,
+        connection: ConnId,
+        admin: bool,
+        kind: &str,
+    ) -> Result<&Game, proto::Response> {
+        let Some(game) = &self.game else {
+            return Err(self.wrong_status(id, kind));
+        };
+        if !admin && game.seat.connection != Some(connection) {
+            return Err(self.refuse(
+                id,
+                format!("{kind} needs a seat's connection or the administrator's"),
+            ));
+        }
+        Ok(game)
+    }
+
+    fn game_info(&self, id: u32, connection: ConnId, admin: bool) -> proto::Response {
+        match self.readable_game(id, connection, admin, "game_info") {
+            Ok(game) => self.reply(id, response::Response::GameInfo(game.info())),
+            Err(refusal) => refusal,
+        }
+    }
+
+    fn request_observation(
+        &self,
+        id: u32,
+        connection: ConnId,
+        admin: bool,
+        request: &proto::RequestObservation,
+    ) -> Handled {
+        let game = match self.readable_game(id, connection, admin, "observation") {
+            Ok(game) => game,
+            Err(refusal) => return Handled::Reply(refusal),
+        };
+        if !game.started {
+            return Handled::Reply(self.wrong_status(id, "observation"));
+        }
+        match request.game_loop {
+            Some(game_loop) if self.realtime_frame().is_some() && game_loop > game.game_loop() => {
+                Handled::AwaitLoop {
+                    id,
+                    game_loop,
+                    generation: self.generation,
+                }
+            }
+            _ => {
+                Handled::Reply(self.reply(id, response::Response::Observation(game.observation())))
+            }
+        }
+    }
+
+    fn step(
+        &mut self,
+        id: u32,
+        connection: ConnId,
+        request: &proto::RequestStep,
+    ) -> proto::Response {
+        if self.status() != proto::Status::InGame {
+            return self.wrong_status(id, "step");
+        }
+        let game = self.game.as_ref().expect("a match in this status");
+        if game.seat.connection != Some(connection) {
+            return self.refuse(id, "step needs a seat's connection");
+        }
+        if game.setup.realtime {
+            return self.refuse(
+                id,
+                "a realtime match advances by itself; step is for a stepped one",
+            );
+        }
+        if request.count > MAX_STEP_COUNT {
+            return self.refuse(
+                id,
+                format!("step runs at most {MAX_STEP_COUNT} frames a request"),
+            );
+        }
+        match self.advance(u64::from(request.count.max(1))) {
+            Ok(game_loop) => self.reply(
+                id,
+                response::Response::Step(proto::ResponseStep { game_loop }),
+            ),
+            Err(error) => self.refuse(id, error),
+        }
+    }
+
+    /// Run up to `frames` frames, stopping at the match's end. Returns the
+    /// frame reached. A frame the simulation cannot finish ends the match
+    /// for good: its state is no longer one the game would reach.
+    fn advance(&mut self, frames: u64) -> Result<u64, String> {
+        let game = self.game.as_mut().expect("advance needs a match");
+        let ran = catch_unwind(AssertUnwindSafe(|| {
+            for _ in 0..frames {
+                if game.end.is_some() {
+                    break;
+                }
+                game.scenario
+                    .runtime
+                    .advance_frame_for_tooling(&[], SIM_TICK_MS)
+                    .map_err(|error| {
+                        format!(
+                            "frame {} could not be finished: {}",
+                            error.tick, error.cause
+                        )
+                    })?;
+                game.end = game.ended();
+            }
+            Ok::<u64, String>(game.game_loop())
+        }));
+        match ran {
+            Ok(Ok(game_loop)) => Ok(game_loop),
+            Ok(Err(error)) => {
+                self.set_game(None);
+                Err(format!("{error}; the match was dropped"))
+            }
+            Err(panic) => {
+                self.set_game(None);
+                self.assets = None;
+                Err(format!(
+                    "the simulation failed: {}; the match was dropped",
+                    panic_text(&panic)
+                ))
+            }
+        }
+    }
+
+    fn debug(&mut self, id: u32, request: &proto::RequestDebug) -> proto::Response {
+        use proto::{debug_command::Command, debug_result};
+        let Some(game) = &self.game else {
+            return self.wrong_status(id, "debug");
+        };
+        if !game.setup.allow_debug {
+            return self.refuse(id, "this match was not created with allow_debug");
+        }
+        let sim = game.scenario.sim();
+        let mut result = Vec::with_capacity(request.debug.len());
+        for command in &request.debug {
+            match &command.command {
+                Some(Command::StateHash(command)) => {
+                    let owners = if command.owners {
+                        sim.state_hash_owners()
+                            .iter()
+                            .map(|&(name, hash)| proto::OwnerHash {
+                                name: name.to_owned(),
+                                hash,
+                            })
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
+                    result.push(proto::DebugResult {
+                        result: Some(debug_result::Result::StateHash(proto::StateHash {
+                            game_loop: game.game_loop(),
+                            hash: sim.state_hash(),
+                            owners,
+                        })),
+                    });
+                }
+                None => {
+                    return self.refuse(
+                        id,
+                        "a debug command names no kind this version of the API knows",
+                    );
+                }
+            }
+        }
+        self.reply(
+            id,
+            response::Response::Debug(proto::ResponseDebug { result }),
+        )
+    }
+}
+
+/// Why an uploaded map was not stored.
+enum StoreError {
+    Name,
+    Data,
+    Write,
+}
+
+impl Game {
+    fn game_loop(&self) -> u64 {
+        self.scenario.sim().session().tick()
+    }
+
+    /// Whether the match has stopped after the frame just run.
+    ///
+    /// A Skirmish is decided when the game decides the seat's house: it is
+    /// defeated (`HouseClass::MPlayer_Defeated @ 0x004FC0B0`), or flagged to
+    /// win or lose by the same function's completion or by a map's script,
+    /// or the game has admitted the result for it (`HouseClass::AI
+    /// @ 0x004F8440`, after the announcement's wait). The seat is the
+    /// session's current house, so the admitted result is the seat's.
+    fn ended(&self) -> Option<End> {
+        let sim = self.scenario.sim();
+        let seat = sim.houses().get(&self.seat.house)?;
+        let admitted = sim.session().outcome_request();
+        let reason = if result_of(seat) != proto::Result::Undecided || admitted.is_some() {
+            proto::EndReason::Game
+        } else if self.setup.max_game_loops != 0 && self.game_loop() >= self.setup.max_game_loops {
+            proto::EndReason::LoopLimit
+        } else {
+            return None;
+        };
+        let results = sim
+            .houses()
+            .in_order()
+            .enumerate()
+            .filter(|(_, house)| !house.multiplay_passive())
+            .map(|(index, house)| {
+                // The win flag is cleared once the result is admitted; the
+                // admitted result stays.
+                let result = match admitted {
+                    Some(HouseOutcomeKind::Victory) if house.name() == self.seat.house => {
+                        proto::Result::Victory
+                    }
+                    Some(HouseOutcomeKind::Defeat) if house.name() == self.seat.house => {
+                        proto::Result::Defeat
+                    }
+                    _ => result_of(house),
+                };
+                proto::PlayerResult {
+                    player_id: index as u32,
+                    result: result as i32,
+                }
+            })
+            .collect();
+        Some(End { reason, results })
+    }
+
+    fn observation(&self) -> proto::ResponseObservation {
+        let (player_result, end_reason) = match &self.end {
+            Some(end) => (end.results.clone(), end.reason),
+            None => (Vec::new(), proto::EndReason::Unspecified),
+        };
+        proto::ResponseObservation {
+            observation: Some(proto::Observation {
+                game_loop: self.game_loop(),
+            }),
+            player_result,
+            end_reason: end_reason as i32,
+        }
+    }
+
+    fn info(&self) -> proto::ResponseGameInfo {
+        let sim = self.scenario.sim();
+        let session = sim.session();
+        let header = &self.scenario.map.header;
+        let (byte_length, sha256) = self
+            .scenario
+            .source
+            .physical_identity()
+            .map_or((0, String::new()), |(length, sha256)| {
+                (length as u64, sha256.to_owned())
+            });
+        let player_info = sim
+            .houses()
+            .in_order()
+            .enumerate()
+            .map(|(index, house)| {
+                let seat = house.name() == self.seat.house;
+                let kind = if seat || house.is_human() {
+                    proto::PlayerType::Participant
+                } else if house.multiplay_passive() {
+                    proto::PlayerType::MapHouse
+                } else {
+                    proto::PlayerType::Computer
+                };
+                let difficulty = match house.difficulty() {
+                    _ if kind != proto::PlayerType::Computer => proto::Difficulty::Unspecified,
+                    HouseDifficulty::Easy => proto::Difficulty::Easy,
+                    HouseDifficulty::Normal => proto::Difficulty::Normal,
+                    HouseDifficulty::Hard => proto::Difficulty::Hard,
+                };
+                let name_of = |id: InternedId| {
+                    sim.interner()
+                        .try_resolve(id)
+                        .unwrap_or_default()
+                        .to_owned()
+                };
+                proto::PlayerInfo {
+                    player_id: index as u32,
+                    r#type: kind as i32,
+                    name: name_of(house.name()),
+                    country: house.country().map(name_of).unwrap_or_default(),
+                    difficulty: difficulty as i32,
+                    passive: house.multiplay_passive(),
+                }
+            })
+            .collect();
+        let options = session.game_options();
+        proto::ResponseGameInfo {
+            map: Some(proto::MapInfo {
+                name: self.setup.map_label.clone(),
+                sha256,
+                byte_length,
+                theater: header.theater.clone(),
+                width: header.width,
+                height: header.height,
+                local_left: header.local_left,
+                local_top: header.local_top,
+                local_width: header.local_width,
+                local_height: header.local_height,
+            }),
+            game_mode: self.setup.launch.mode.id,
+            topology: proto::Topology::Offline as i32,
+            realtime: self.setup.realtime,
+            random_seed: self.setup.seed,
+            player_info,
+            options: Some(proto::GameOptions {
+                starting_credits: Some(options.starting_credits),
+                unit_count: Some(options.unit_count),
+                tech_level: Some(options.tech_level),
+                game_speed: Some(options.game_speed),
+                short_game: Some(options.short_game),
+                bases: Some(options.bases),
+                bridges_destroyable: Some(options.bridges_destroyable),
+                super_weapons: Some(options.super_weapons),
+                build_off_ally: Some(options.build_off_ally),
+                crates: Some(options.crates),
+                mcv_redeploy: Some(options.mcv_redeploy),
+                fog_of_war: Some(options.fog_of_war),
+                shroud: Some(options.shroud),
+                tiberium_grows: Some(options.tiberium_grows),
+                multi_engineer: Some(options.multi_engineer),
+                harvester_truce: Some(options.harvester_truce),
+                ally_change_allowed: Some(options.ally_change_allowed),
+            }),
+            rules_hash: self
+                .scenario
+                .runtime
+                .resources
+                .rules
+                .simulation_config_hash(),
+            build: Some(build_info()),
+            debug_allowed: self.setup.allow_debug,
+            max_game_loops: self.setup.max_game_loops,
+        }
+    }
+}
+
+/// A house's result as the game holds it: the win and lose flags
+/// (`HouseClass::Flag_To_Win @ 0x004FC9E0`, `Flag_To_Lose @ 0x004FCBD0`) and
+/// the Defeated flag (`MPlayer_Defeated @ 0x004FC0B0`).
+fn result_of(house: &HouseState) -> proto::Result {
+    if house.has_won() {
+        proto::Result::Victory
+    } else if house.has_lost() || house.is_defeated() {
+        proto::Result::Defeat
+    } else {
+        proto::Result::Undecided
+    }
+}
+
+fn build_info() -> proto::BuildInfo {
+    proto::BuildInfo {
+        game_version: GAME_VERSION.to_owned(),
+        api_version: crate::API_VERSION.to_owned(),
+    }
+}
+
+/// Equality that takes the same time wherever two equal-length inputs differ.
+pub(crate) fn same_bytes(left: &[u8], right: &[u8]) -> bool {
+    left.len() == right.len()
+        && left
+            .iter()
+            .zip(right)
+            .fold(0u8, |difference, (a, b)| difference | (a ^ b))
+            == 0
+}
+
+fn random_bytes<const N: usize>() -> Result<[u8; N], String> {
+    let mut bytes = [0u8; N];
+    getrandom::fill(&mut bytes)
+        .map_err(|error| format!("the system gave no random bytes: {error}"))?;
+    Ok(bytes)
+}
+
+/// 128 random bits as lowercase hex: a seat's token, or the administrator's.
+pub fn seat_token() -> Result<String, String> {
+    let bytes = random_bytes::<16>()?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+fn drawn_seed() -> Result<u32, String> {
+    random_bytes::<4>().map(u32::from_le_bytes)
+}
+
+fn panic_text(panic: &Box<dyn std::any::Any + Send>) -> String {
+    panic
+        .downcast_ref::<&str>()
+        .map(|text| (*text).to_owned())
+        .or_else(|| panic.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "no message".to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::proto::{PlayerSetup, PlayerType, RequestCreateGame, request_create_game};
+
+    const ADMIN: ConnId = 1;
+
+    fn session(data_dir: &Path) -> Session {
+        Session::new(SessionConfig {
+            data_dir: data_dir.to_owned(),
+            // One folder for the test process: the game's map folder is set
+            // once per process.
+            maps_dir: std::env::temp_dir()
+                .join(format!("vera20k-api-tests-maps-{}", std::process::id())),
+        })
+    }
+
+    fn send(session: &mut Session, admin: bool, kind: request::Request) -> proto::Response {
+        let request = proto::Request {
+            id: 7,
+            request: Some(kind),
+        };
+        match session.handle(ADMIN, admin, request) {
+            Handled::Reply(response) => response,
+            Handled::AwaitLoop { .. } => panic!("a stepped match parks no observation"),
+        }
+    }
+
+    /// The game folder, for the tests that play a retail map.
+    fn retail_dir() -> PathBuf {
+        PathBuf::from(std::env::var_os("RA2_DIR").expect("set RA2_DIR to the game folder"))
+    }
+
+    /// Run a test body on the stack the server gives its session thread.
+    fn on_game_stack(body: impl FnOnce() + Send + 'static) {
+        let thread = std::thread::Builder::new()
+            .stack_size(vera20k_core::util::GAME_STACK_BYTES)
+            .spawn(body)
+            .expect("start the test's thread");
+        if let Err(panic) = thread.join() {
+            std::panic::resume_unwind(panic);
+        }
+    }
+
+    fn skirmish(seed: u32) -> request::Request {
+        let row = |kind: PlayerType, difficulty: proto::Difficulty| PlayerSetup {
+            r#type: kind as i32,
+            difficulty: difficulty as i32,
+            ..Default::default()
+        };
+        request::Request::CreateGame(RequestCreateGame {
+            map: Some(request_create_game::Map::InstalledMap(
+                "XMP29U2.MAP".to_owned(),
+            )),
+            player_setup: vec![
+                row(PlayerType::Participant, proto::Difficulty::Unspecified),
+                row(PlayerType::Computer, proto::Difficulty::Easy),
+            ],
+            random_seed: Some(seed),
+            allow_debug: true,
+            ..Default::default()
+        })
+    }
+
+    /// Create and join a match; returns the seat's player id.
+    fn start(session: &mut Session, seed: u32) -> u32 {
+        let Some(response::Response::CreateGame(created)) =
+            send(session, true, skirmish(seed)).response
+        else {
+            panic!("create_game was refused");
+        };
+        assert_eq!(created.error_details, "");
+        assert_eq!(session.status(), proto::Status::InitGame);
+        let join = request::Request::JoinGame(proto::RequestJoinGame {
+            seat_token: created.seat_tokens[0].clone(),
+        });
+        let Some(response::Response::JoinGame(joined)) = send(session, false, join).response else {
+            panic!("join_game was refused");
+        };
+        assert_eq!(joined.error_details, "");
+        assert_eq!(session.status(), proto::Status::InGame);
+        joined.player_id
+    }
+
+    fn step(session: &mut Session, count: u32) -> u64 {
+        let step = request::Request::Step(proto::RequestStep { count });
+        match send(session, false, step).response {
+            Some(response::Response::Step(step)) => step.game_loop,
+            other => panic!("step was answered with {other:?}"),
+        }
+    }
+
+    fn state_hash(session: &mut Session) -> u64 {
+        let debug = request::Request::Debug(proto::RequestDebug {
+            debug: vec![proto::DebugCommand {
+                command: Some(proto::debug_command::Command::StateHash(
+                    proto::DebugStateHash { owners: false },
+                )),
+            }],
+        });
+        match send(session, true, debug).response {
+            Some(response::Response::Debug(debug)) => match &debug.result[0].result {
+                Some(proto::debug_result::Result::StateHash(hash)) => hash.hash,
+                None => panic!("no state hash"),
+            },
+            other => panic!("debug was answered with {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_request_without_its_role_or_status_is_refused_and_changes_nothing() {
+        // No game folder is opened: every one of these stops before a load.
+        let mut session = session(Path::new("/nonexistent"));
+        let create = send(&mut session, false, skirmish(1));
+        assert!(create.response.is_none());
+        assert!(
+            create.error[0].contains("administrator"),
+            "{:?}",
+            create.error
+        );
+        let step = send(
+            &mut session,
+            false,
+            request::Request::Step(proto::RequestStep { count: 1 }),
+        );
+        assert!(
+            step.error[0].contains("STATUS_LAUNCHED"),
+            "{:?}",
+            step.error
+        );
+        // A kind this version does not know (a later phase's field number)
+        // decodes as no kind at all.
+        let unknown = session.handle(ADMIN, true, proto::Request::default());
+        let Handled::Reply(unknown) = unknown else {
+            panic!("an unknown request is answered at once");
+        };
+        assert_eq!(unknown.error.len(), 1);
+        assert_eq!(session.status(), proto::Status::Launched);
+    }
+
+    #[test]
+    #[ignore = "requires the retail install: plays the first frames of a stock map"]
+    fn the_same_seed_plays_the_same_match_on_restart_and_on_a_new_session() {
+        on_game_stack(|| {
+            const FRAMES: u32 = 600;
+            let mut first = session(&retail_dir());
+            start(&mut first, 11);
+            assert_eq!(step(&mut first, FRAMES), u64::from(FRAMES));
+            let played = state_hash(&mut first);
+
+            // The same archives, a second match: nothing of the first stays.
+            let restart = request::Request::RestartGame(proto::RequestRestartGame::default());
+            assert!(send(&mut first, true, restart).error.is_empty());
+            assert_eq!(first.game_loop(), Some(0));
+            step(&mut first, FRAMES);
+            assert_eq!(state_hash(&mut first), played);
+
+            let mut second = session(&retail_dir());
+            start(&mut second, 11);
+            step(&mut second, FRAMES);
+            assert_eq!(state_hash(&mut second), played);
+
+            // Another seed is another match.
+            let restart = request::Request::RestartGame(proto::RequestRestartGame {
+                random_seed: Some(12),
+            });
+            assert!(send(&mut second, true, restart).error.is_empty());
+            step(&mut second, FRAMES);
+            assert_ne!(state_hash(&mut second), played);
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the retail install: plays a stock map to its loop limit"]
+    fn a_match_stops_at_its_loop_limit_and_names_every_playing_house() {
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            let request::Request::CreateGame(mut create) = skirmish(3) else {
+                unreachable!()
+            };
+            create.max_game_loops = 40;
+            let Some(response::Response::CreateGame(created)) =
+                send(&mut session, true, request::Request::CreateGame(create)).response
+            else {
+                panic!("create_game was refused");
+            };
+            let join = request::Request::JoinGame(proto::RequestJoinGame {
+                seat_token: created.seat_tokens[0].clone(),
+            });
+            send(&mut session, false, join);
+            // The step asks for more frames than the limit leaves.
+            assert_eq!(step(&mut session, 100), 40);
+            assert_eq!(session.status(), proto::Status::Ended);
+            let observe = request::Request::Observation(proto::RequestObservation::default());
+            let Some(response::Response::Observation(observation)) =
+                send(&mut session, false, observe).response
+            else {
+                panic!("observation was refused");
+            };
+            assert_eq!(observation.end_reason(), proto::EndReason::LoopLimit);
+            // The seat and its opponent, not the map's neutral houses.
+            assert_eq!(observation.player_result.len(), 2);
+            assert!(
+                observation
+                    .player_result
+                    .iter()
+                    .all(|result| result.result() == proto::Result::Undecided)
+            );
+            // An ended match takes no more steps.
+            let step = request::Request::Step(proto::RequestStep { count: 1 });
+            assert!(!send(&mut session, false, step).error.is_empty());
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the retail install: keeps a copy of a stock map's file"]
+    fn an_upload_never_takes_the_name_of_a_map_the_game_ships() {
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            let (bytes, _) = session
+                .assets()
+                .unwrap()
+                .get_with_source("XMP29U2.MAP")
+                .expect("the stock map is in the archives");
+            let save = |session: &mut Session| {
+                let kind = request::Request::SaveMap(proto::RequestSaveMap {
+                    map: Some(proto::MapData {
+                        name: "xmp29u2.map".to_owned(),
+                        data: bytes.to_vec(),
+                    }),
+                });
+                match send(session, true, kind).response {
+                    Some(response::Response::SaveMap(saved)) => saved,
+                    other => panic!("save_map was answered with {other:?}"),
+                }
+            };
+            let first = save(&mut session);
+            assert_eq!(first.error_details, "");
+            // A file named like the archive's map would replace it in every
+            // later lookup, so the upload is kept under a name of its own.
+            assert!(
+                !first.name.eq_ignore_ascii_case("XMP29U2.MAP"),
+                "{}",
+                first.name
+            );
+            // The same bytes again are the same kept file, not a third name.
+            assert_eq!(save(&mut session).name, first.name);
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the retail install: steps a stock map"]
+    fn a_step_longer_than_the_limit_is_refused_and_runs_nothing() {
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            start(&mut session, 5);
+            let step = request::Request::Step(proto::RequestStep {
+                count: MAX_STEP_COUNT + 1,
+            });
+            let refused = send(&mut session, false, step);
+            assert!(refused.response.is_none() && !refused.error.is_empty());
+            assert_eq!(session.game_loop(), Some(0));
+        });
+    }
+}

@@ -231,6 +231,32 @@ pub fn load_with_launch_and_ini(
     .map_err(|error| error.to_string())
 }
 
+/// [`load_with_launch`] through an asset manager the caller holds, so a
+/// process that plays match after match (the machine API server, RFC 0002)
+/// opens the game's archives once. Each call still resolves its own rules
+/// and builds its own world: only the opened archives pass from one match
+/// to the next, as they do between the windowed game's matches.
+pub fn load_with_launch_in(
+    retail_dir: &Path,
+    map_file_name: &str,
+    seed: u32,
+    launch: &crate::sim::scenario_bootstrap::MatchLaunchDescriptor,
+    assets: &mut AssetManager,
+    game_mode: crate::sim::scenario_session::ScenarioGameMode,
+) -> Result<HeadlessScenario, String> {
+    load_with_assets(
+        retail_dir,
+        map_file_name,
+        seed,
+        HeadlessLaunch::Slots(launch),
+        assets,
+        game_mode,
+        None,
+        None,
+    )
+    .map_err(|error| error.to_string())
+}
+
 /// Rebuild an authored map from the values recorded at frame zero.
 pub(crate) fn load_replay_start(
     retail_dir: &Path,
