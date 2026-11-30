@@ -14,9 +14,83 @@ import websocket
 
 from pyvera.lib import protocol
 from vera20k_api import api_pb2 as pb
+from vera20k_api import raw_pb2
 
 Status = pb.Status
 PATH = '/veraapi'
+
+# The game's command table (RFC 0001 appendix 8.3), by the row names
+# `raw.proto` gives. An order carries the number in
+# `ActionRawOrder.command`.
+RAW_COMMANDS: dict[str, int] = {
+    'Move': 0,
+    'MoveToObject': 1,
+    'Stop': 2,
+    'Attack': 3,
+    'AttackMove': 4,
+    'Guard': 5,
+    'DeployMcv': 6,
+    'UndeployBuilding': 7,
+    'SetRally': 8,
+    'QueueProduction': 9,
+    'SuspendProduction': 10,
+    'CancelProductionByType': 11,
+    'PlaceReadyBuilding': 12,
+    'SellBuilding': 13,
+    'ToggleRepair': 14,
+    'EjectBunker': 15,
+    'UnloadPassengers': 16,
+    'CaptureBuilding': 17,
+    'PlantC4': 18,
+    'LaunchSuperWeapon': 19,
+    'ToggleInfantryDeploy': 20,
+    'ForceAttackCell': 21,
+    'SellWallAtCell': 22,
+    'Scatter': 23,
+    'TogglePrimaryFactory': 24,
+    'Enter': 25,
+    'Harvest': 26,
+    'TakeProduct': 27,
+}
+
+
+def raw_order(command: str | int, *,
+              cell: tuple[int, int] | raw_pb2.CellPoint | None = None,
+              unit_tag: int | None = None, type: str | None = None,
+              factory_kind: int | None = None,
+              unit_tags: Iterable[int] = ()) -> raw_pb2.ActionRawOrder:
+    """One `ActionRawOrder` for a command row, by name or number.
+
+    `cell` and `unit_tag` are the row's target; `type` and `factory_kind`
+    its value. A row takes at most one of each, and only the ones the
+    table lists; the server checks the rest.
+    """
+    if isinstance(command, str):
+        try:
+            number = RAW_COMMANDS[command]
+        except KeyError:
+            raise ValueError(f'unknown command row {command!r}') from None
+    else:
+        number = command
+        if number not in RAW_COMMANDS.values():
+            raise ValueError(f'unknown command row {command!r}')
+    if cell is not None and unit_tag is not None:
+        raise ValueError('an order targets a cell or a unit, not both')
+    if type is not None and factory_kind is not None:
+        raise ValueError('an order takes a type or a factory kind, not both')
+    order = raw_pb2.ActionRawOrder(command=number, unit_tags=list(unit_tags))
+    if cell is not None:
+        if isinstance(cell, raw_pb2.CellPoint):
+            order.cell.CopyFrom(cell)
+        else:
+            order.cell.x, order.cell.y = cell
+    elif unit_tag is not None:
+        order.unit_tag = unit_tag
+    if type is not None:
+        order.type = type
+    elif factory_kind is not None:
+        order.factory_kind = factory_kind
+    return order
 
 
 class ConnectError(Exception):
@@ -171,18 +245,59 @@ class RemoteController:
         return self._client.send(game_info=pb.RequestGameInfo())
 
     @valid_status(pb.STATUS_IN_GAME, pb.STATUS_ENDED)
-    def observe(self, target_game_loop: int | None = None) -> pb.ResponseObservation:
+    def observe(self, target_game_loop: int | None = None,
+                disable_fog: bool = False) -> pb.ResponseObservation:
         """Read the match. In a realtime match `target_game_loop` waits for
-        that frame."""
+        that frame. `disable_fog` asks for the spectator's whole map, in a
+        match created with `allow_whole_map_view`."""
         request = pb.RequestObservation()
         if target_game_loop is not None:
             request.game_loop = target_game_loop
+        request.disable_fog = disable_fog
         return self._client.send(observation=request)
 
     @valid_status(pb.STATUS_IN_GAME)
     def step(self, count: int = 1) -> pb.ResponseStep:
         """Advance a stepped match by `count` frames, or fewer if it ends."""
         return self._client.send(step=pb.RequestStep(count=count))
+
+    @valid_status(pb.STATUS_IN_GAME)
+    def actions(self, actions: list[raw_pb2.Action]) -> raw_pb2.ResponseAction:
+        """Stage a batch of actions; the seat's next `step` seals it.
+
+        Each action answers at issue time by its `action_id`; what executes
+        or is refused appears in a later observation's `actions` and
+        `action_errors`."""
+        request = raw_pb2.RequestAction(actions=list(actions))
+        return self._client.send(action=request)
+
+    def act(self, orders: raw_pb2.ActionRawOrder | Iterable[raw_pb2.ActionRawOrder], *,
+            first_action_id: int = 0) -> raw_pb2.ResponseAction:
+        """Stage a batch of command rows, numbering them from
+        `first_action_id`."""
+        if isinstance(orders, raw_pb2.ActionRawOrder):
+            orders = [orders]
+        actions = [raw_pb2.Action(action_id=first_action_id + index, order=order)
+                   for index, order in enumerate(orders)]
+        return self.actions(actions)
+
+    @valid_status(pb.STATUS_INIT_GAME, pb.STATUS_IN_GAME, pb.STATUS_ENDED)
+    def data(self, *, unit_types: bool = True, weapons: bool = False,
+             warheads: bool = False, superweapons: bool = False,
+             names: bool = False) -> raw_pb2.ResponseData:
+        """The match's rules as static tables (RFC 0002 section 14)."""
+        request = raw_pb2.RequestData(
+            unit_types=unit_types, weapons=weapons, warheads=warheads,
+            superweapons=superweapons, names=names)
+        return self._client.send(data=request)
+
+    @valid_status(pb.STATUS_IN_GAME, pb.STATUS_ENDED)
+    def query(self, queries: raw_pb2.Query | Iterable[raw_pb2.Query]) -> raw_pb2.ResponseQuery:
+        """Ask read-only questions; answers come in request order."""
+        if isinstance(queries, raw_pb2.Query):
+            queries = [queries]
+        request = raw_pb2.RequestQuery(queries=list(queries))
+        return self._client.send(query=request)
 
     def debug(self, commands: Iterable[pb.DebugCommand]) -> pb.ResponseDebug:
         return self._client.send(debug=pb.RequestDebug(debug=list(commands)))
@@ -209,12 +324,16 @@ def player_setup(kind: int, *, name: str = '', country: int | None = None,
 def create_request(map_name: str, players: Sequence[pb.PlayerSetup], *,
                    random_seed: int | None = None, realtime: bool = False,
                    max_game_loops: int = 0, allow_debug: bool = False,
+                   allow_whole_map_view: bool = False,
+                   action_delay_frames: int = 0,
                    game_mode: int | None = None,
                    options: pb.GameOptions | None = None) -> pb.RequestCreateGame:
     """A `create_game` request for a map the game finds by file name."""
     request = pb.RequestCreateGame(
         installed_map=map_name, player_setup=list(players), realtime=realtime,
-        max_game_loops=max_game_loops, allow_debug=allow_debug)
+        max_game_loops=max_game_loops, allow_debug=allow_debug,
+        allow_whole_map_view=allow_whole_map_view,
+        action_delay_frames=action_delay_frames)
     if random_seed is not None:
         request.random_seed = random_seed
     if game_mode is not None:

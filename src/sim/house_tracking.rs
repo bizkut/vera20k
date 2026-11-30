@@ -864,7 +864,12 @@ impl HouseTracking {
         self.factories
     }
 
-    pub(crate) fn owned_count(&self, category: EntityCategory, type_id: InternedId) -> i32 {
+    /// The tracked count of one type of `category` (`0x0049FAE0` on
+    /// `+0x5500`, `+0x5514`, `+0x5528` or `+0x553C`, the per-type counters of
+    /// `HouseTracking`; native owner `HouseClass`). This is the one owner a
+    /// house's counts by type read: the raw API reports them as `TypeCount`
+    /// (RFC 0002 section 7), never from a scan of the live objects.
+    pub fn owned_count(&self, category: EntityCategory, type_id: InternedId) -> i32 {
         let counts = match category {
             EntityCategory::Unit => &self.unit_types,
             EntityCategory::Structure => &self.building_types,

@@ -88,6 +88,8 @@ struct Waiter {
     id: u32,
     game_loop: u64,
     generation: u64,
+    disable_fog: bool,
+    seat: bool,
     reply: Sender<proto::Response>,
 }
 
@@ -196,10 +198,14 @@ fn serve_session(mut session: Session, inbox: Receiver<Event>) -> bool {
                     id,
                     game_loop,
                     generation,
+                    disable_fog,
+                    seat,
                 } => waiters.push(Waiter {
                     id,
                     game_loop,
                     generation,
+                    disable_fog,
+                    seat,
                     reply,
                 }),
             },
@@ -230,9 +236,12 @@ fn serve_session(mut session: Session, inbox: Receiver<Event>) -> bool {
                 || waiter.generation != generation
                 || reached.is_none_or(|frame| frame >= waiter.game_loop);
             if ready {
-                let _ = waiter
-                    .reply
-                    .send(session.observation(waiter.id, waiter.generation));
+                let _ = waiter.reply.send(session.observation(
+                    waiter.id,
+                    waiter.generation,
+                    waiter.disable_fog,
+                    waiter.seat,
+                ));
             }
             !ready
         });

@@ -3807,6 +3807,7 @@ dependencies = [
  "prost",
  "tungstenite",
  "vera20k-core",
+ "vera20k-wasm-ext",
 ]
 
 [[package]]

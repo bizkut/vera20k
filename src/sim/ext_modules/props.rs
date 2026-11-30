@@ -31,7 +31,7 @@
 //! | `ImageOverride` | the TechnoType a module draws the object as (`held::ActionHeld`), 0 for itself |
 //! | `ControlGroup` | `Unsupported`: client only, the local player's groups (reading it in the simulation would desync) |
 //! | `Visible` | `Simulation::object_seen_by` for the viewpoint house: fog (`FogState::shows_objects_to`, current sight under FogOfWar) and the screen GetVisualState (`0x00703860`) for cloaking and sensors |
-//! | `Engage` | `Simulation::engage_check` for the viewpoint object: GetFireError without range (vt+0x3BC) of the weapon SelectWeapon picks, that Warhead's Verses against the target's armor, and CanFireAt's InRange (`0x006F77B0`) |
+//! | `Engage` | `Simulation::engage_check_for` for the viewpoint object: GetFireError without range (vt+0x3BC) of the weapon SelectWeapon picks, that Warhead's Verses against the target's armor, and CanFireAt's InRange (`0x006F77B0`) |
 //! | House `Factory.<Kind>.*` | `FactoryRegistry::owner_view`: the House slot, else the first building-held factory of the category |
 //! | TechnoType `Buildable` | `production::buildable_by_player` for the viewpoint house: HouseClass::CanBuild with the human arm's requirements and prerequisites (`0x004F7BF1..0x004F7F52`) |
 //! | Type `Name`, global `GameMode` | string IDs of the engine's string table (`IniNames`, the one `ini_register` and the parameter texts use): a type's rules ID, the session's multiplayer mode class (its `mpmodes` section, 0 without one) |
@@ -84,8 +84,8 @@
 //!   a value the simulation computes with.
 
 use vera20k_wasm_ext::{
-    Area, ENGAGE_ILLEGAL, ENGAGE_NO_DAMAGE, ENGAGE_OK, ENGAGE_OUT_OF_RANGE, FindPage, Invalid,
-    NAME_TECHNO_TYPE, NAME_WARHEAD, NAME_WEAPON, Query, SCOPE_CELLS, Status,
+    Area, FindPage, Invalid, NAME_TECHNO_TYPE, NAME_WARHEAD, NAME_WEAPON, Query, SCOPE_CELLS,
+    Status,
 };
 
 use super::{Reader, Ref, cell_ref, decode_ref, house_ref, techno_type, type_ref};
@@ -93,12 +93,10 @@ use crate::map::entities::EntityCategory;
 use crate::rules::object_type::ObjectCategory;
 use crate::rules::ruleset::RuleSet;
 use crate::sim::combat::TargetKind;
-use crate::sim::combat::fire_error::FireError;
 use crate::sim::components::NavTargetRef;
 use crate::sim::ext_modules::held::ext_module_image;
 use crate::sim::game_entity::GameEntity;
 use crate::sim::intern::InternedId;
-use crate::sim::world::engage_check;
 use crate::sim::world::entity_display_layer;
 use crate::sim::world::entity_object_type;
 use crate::sim::world::object_seen_by;
@@ -588,12 +586,13 @@ impl Reader<'_> {
     }
 
     /// `Engage` (`EngageResult`) of the viewpoint object as the shooter
-    /// against object `target` (`Simulation::engage_check`): GetFireError's
-    /// Illegal and Cant are `Illegal`; a Warhead with Verses 0 against the
-    /// target's armor is `NoDamage`; out of InRange is `OutOfRange`; else
-    /// `Ok` (the other GetFireError answers, rearming, facing, moving, busy
-    /// and the like, pass with time). `Unsupported` without a viewpoint
-    /// object, `Gone` once the shooter is gone.
+    /// against object `target` (`Simulation::engage_check_for`, the one
+    /// mapping this property and the machine API's query share):
+    /// GetFireError's Illegal and Cant are `Illegal`; a Warhead with Verses 0
+    /// against the target's armor is `NoDamage`; out of InRange is
+    /// `OutOfRange`; else `Ok` (the other GetFireError answers, rearming,
+    /// facing, moving, busy and the like, pass with time). `Unsupported`
+    /// without a viewpoint object, `Gone` once the shooter is gone.
     pub(super) fn engage(&self, target: u64, view: View) -> (i64, Status) {
         let Some(shooter) = view.object else {
             return (0, Status::Unsupported);
@@ -601,31 +600,10 @@ impl Reader<'_> {
         if self.sim.entities().get(shooter).is_none() {
             return (0, Status::Gone);
         }
-        let (error, no_damage, in_range) = engage_check(
-            &self.sim.substrate.occupancy,
-            &self.sim.substrate.entities,
-            &self.sim.substrate.voxel_anims,
-            &self.sim.interner,
-            &self.sim.terrain_objects,
-            &self.sim.session,
-            &self.sim.fog,
-            &self.sim.house_alliances,
-            &self.sim.active_wave_links,
-            &self.sim.houses,
-            self.sim.resolved_terrain.as_ref(),
-            self.sim.overlay_grid.as_ref(),
-            &self.sim.power_states,
-            self.rules,
-            shooter,
-            target,
-        );
-        let value = match error {
-            FireError::Illegal | FireError::Cant => ENGAGE_ILLEGAL,
-            _ if no_damage => ENGAGE_NO_DAMAGE,
-            _ if !in_range => ENGAGE_OUT_OF_RANGE,
-            _ => ENGAGE_OK,
-        };
-        (value, Status::Ok)
+        (
+            self.sim.engage_check_for(self.rules, shooter, target),
+            Status::Ok,
+        )
     }
 
     /// A house's `Factory.<Kind>.*` property (appendix 7.5) from the factory

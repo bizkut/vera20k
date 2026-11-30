@@ -869,8 +869,11 @@ const REF_GLOBAL: i64 = 4;
 /// References are below 2^53.
 const REF_LIMIT: i64 = 1 << 53;
 
-/// A type reference: name kind and ID.
-pub(crate) const fn type_ref(kind: i32, id: u32) -> i64 {
+/// A type reference (RFC 0001 appendix "References"): kind 1 in bits
+/// 48..52, the name kind in bits 32..47 and the ID in the low 32 bits; its
+/// reader is `decode_ref`. The machine API's action encoding
+/// (`api::raw::act`) uses this owner rather than a second encoder.
+pub const fn type_ref(kind: i32, id: u32) -> i64 {
     (REF_TYPE << REF_KIND_SHIFT) | ((kind as i64) << 32) | id as i64
 }
 
@@ -969,6 +972,19 @@ pub fn client_object(reference: i64) -> Result<u64, Invalid> {
 /// A cell's reference, for a client read (the camera's `Cell`).
 pub const fn client_cell_ref(x: u16, y: u16) -> i64 {
     cell_ref(x, y)
+}
+
+/// The TechnoType handle a reference names when it is one
+/// (`type_ref(NAME_TECHNO_TYPE, handle)`), as an object's `Type` property
+/// answers it: the position of the type in `RuleSet::all_objects()`.
+pub fn client_techno_type_index(reference: i64) -> Option<u32> {
+    match decode_ref(reference).ok().flatten() {
+        Some(Ref::Type {
+            kind: NAME_TECHNO_TYPE,
+            id,
+        }) => Some(id),
+        _ => None,
+    }
 }
 
 /// Object categories (appendix 8.3 `Category`).

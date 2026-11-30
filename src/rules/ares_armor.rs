@@ -122,6 +122,12 @@ impl ArmorCatalog {
         self.armors.len()
     }
 
+    /// The catalog's names in `ArmorId` order: retail's eleven first, then
+    /// the Ares `[ArmorTypes]` entries this catalog appended.
+    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
+        self.armors.iter().map(|armor| armor.name.as_str())
+    }
+
     pub(crate) fn contains(&self, armor: ArmorId) -> bool {
         armor.index() < self.armors.len()
     }

@@ -19,6 +19,7 @@ pub mod server;
 pub mod session;
 
 mod launch;
+mod raw;
 
 /// This protocol's version, reported by `ping` and `game_info`. The first
 /// number changes when a client written for the old one would misread the

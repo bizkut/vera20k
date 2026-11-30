@@ -58,6 +58,7 @@ mod network_commands;
 mod object_entry;
 mod queued_command;
 mod quiet_units;
+mod read_queries;
 #[cfg(all(test, tests_sim_world_p_s))]
 mod quiet_units_tests;
 mod sinking;
@@ -76,8 +77,9 @@ pub(crate) use voxel_anim_effects::BounceContactDamage;
 mod unit_repair_seek;
 pub(crate) use frame_channel::FrameChannel;
 pub use frame_effects::{
-    ClientWorld, FrameClient, FrameEffects, LocalPlanningBoundary, NetworkCommandBoundary,
-    NetworkCommandError, OutcomeWaitBoundary, SoundBoundary, TacticalRadarBoundary,
+    ClientWorld, CommandOutcomeObserver, FrameClient, FrameEffects, LocalPlanningBoundary,
+    NetworkCommandBoundary, NetworkCommandError, OutcomeWaitBoundary, SoundBoundary,
+    TacticalRadarBoundary,
 };
 pub use network_commands::{
     NetworkCommandQueues, NetworkInterruption, NetworkQueueContext, NetworkQueueError,

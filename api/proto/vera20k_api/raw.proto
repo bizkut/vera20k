@@ -1,0 +1,630 @@
+// VERA20k machine API, raw interface (RFC 0002 sections 6 to 9, 14 and 15):
+// what a seat sees of the match in the game's own terms, the orders it gives,
+// what became of them, the rules' static data and read-only queries.
+//
+// Coordinates are cells (`rx`, `ry`, 256 leptons a cell) and leptons. Grids
+// are in the cell frame: row `ry - origin.y`, column `rx - origin.x`, over the
+// bounding box of the map's playable area. A value a seat may not read is
+// absent, never guessed: the game's read gate (`sim::ext_modules::
+// client_reads`, RFC 0001's) decides every object, house and cell value.
+//
+// Every field number and enum value is fixed once shipped; see api.proto.
+
+syntax = "proto3";
+
+package vera20k.api;
+
+// ---------------------------------------------------------------------------
+// Common
+// ---------------------------------------------------------------------------
+
+message Size2D {
+  uint32 x = 1;
+  uint32 y = 2;
+}
+
+// A cell.
+message CellPoint {
+  uint32 x = 1;
+  uint32 y = 2;
+}
+
+// A point in leptons: 256 to a cell; `z` is height.
+message Point {
+  int32 x = 1;
+  int32 y = 2;
+  int32 z = 3;
+}
+
+// A grid in the cell frame, row-major: `size.x` columns, `size.y` rows. Each
+// value takes `bits_per_pixel` bits (8 or 32, little endian for 32).
+message ImageData {
+  uint32 bits_per_pixel = 1;
+  Size2D size = 2;
+  bytes data = 3;
+}
+
+// The seat's relation to a house, as the game decides it.
+enum Alliance {
+  ALLIANCE_UNSPECIFIED = 0;
+  ALLIANCE_SELF = 1;
+  ALLIANCE_ALLY = 2;
+  ALLIANCE_NEUTRAL = 3;
+  ALLIANCE_ENEMY = 4;
+}
+
+// What kind of object (RFC 0001 enum `Category`).
+enum UnitCategory {
+  UNIT_CATEGORY_UNSPECIFIED = 0;
+  UNIT_CATEGORY_INFANTRY = 1;
+  UNIT_CATEGORY_VEHICLE = 2;
+  UNIT_CATEGORY_AIRCRAFT = 3;
+  UNIT_CATEGORY_BUILDING = 4;
+}
+
+// ---------------------------------------------------------------------------
+// Static map data (`ResponseGameInfo.start_raw`)
+// ---------------------------------------------------------------------------
+
+message StartRaw {
+  // Full map size in cells (`[Map] Size`).
+  Size2D map_size = 1;
+  // The grids' first cell: the bounding box of the playable area.
+  CellPoint origin = 2;
+  // The grids' size.
+  Size2D grid_size = 3;
+  // 8 bits: 1 for a cell inside the map's playable diamond.
+  ImageData in_map = 4;
+  // 8 bits: the cell's terrain level (height in steps).
+  ImageData terrain_height = 5;
+  // 8 bits: the land type's index (`land_types` in `ResponseData`).
+  ImageData land_type = 6;
+  // 8 bits: 1 where the terrain itself admits buildings, before objects and
+  // build area.
+  ImageData buildable = 7;
+  // One grid for each speed type, in the rules' order: 1 where the terrain
+  // lets that speed type move at frame 0.
+  repeated SpeedTypeGrid passable = 8;
+  // One grid for each movement zone, in the game's order: the connected-area
+  // number of each cell at frame 0 (32 bits).
+  repeated ZoneGrid zones = 9;
+  // The map's start positions, by index.
+  repeated CellPoint start_locations = 10;
+  repeated Waypoint waypoints = 11;
+  // Trees, ore mines and the other terrain objects at frame 0.
+  repeated TerrainObject terrain_objects = 12;
+  // The theater ("TEMPERATE", "SNOW", "URBAN", ...).
+  string theater = 13;
+}
+
+message SpeedTypeGrid {
+  string speed_type = 1;
+  ImageData grid = 2;
+}
+
+message ZoneGrid {
+  string movement_zone = 1;
+  ImageData grid = 2;
+}
+
+message Waypoint {
+  uint32 index = 1;
+  CellPoint cell = 2;
+}
+
+message TerrainObject {
+  string type = 1;
+  CellPoint cell = 2;
+}
+
+// ---------------------------------------------------------------------------
+// Observations (`Observation.player_common`, `Observation.raw_data`)
+// ---------------------------------------------------------------------------
+
+// The seat's house: what its sidebar and score show.
+message PlayerCommon {
+  uint32 player_id = 1;
+  int32 credits = 2;
+  int32 power_output = 3;
+  int32 power_drain = 4;
+  bool low_power = 5;
+  int32 tech_level = 6;
+  int32 kills = 7;
+  int32 losses = 8;
+  string country = 9;
+  string side = 10;
+}
+
+message ObservationRaw {
+  PlayerRaw player = 1;
+  // Every object the seat can read, by tag.
+  repeated Unit units = 2;
+  MapState map_state = 3;
+  // Under Fog of War: buildings the seat saw and no longer sees, as it
+  // remembers them.
+  repeated Snapshot snapshots = 4;
+}
+
+message PlayerRaw {
+  // Each factory kind's production, in the game's kind order.
+  repeated Production production = 1;
+  // What the seat's sidebar offers, as the sidebar decides it.
+  repeated BuildOption build_options = 2;
+  // Finished buildings waiting to be placed.
+  repeated string ready_buildings = 3;
+  repeated SuperWeaponState superweapons = 4;
+  // The on-screen superweapon timers the seat sees.
+  repeated SuperWeaponTimer superweapon_timers = 5;
+  // The seat's stance toward each other house.
+  repeated Relation relations = 6;
+  // The seat's objects by type, as the game counts them.
+  repeated TypeCount type_counts = 7;
+}
+
+message Production {
+  // "Building", "Defense", "Infantry", "Vehicle", "Naval", "Aircraft".
+  string factory_kind = 1;
+  // The type in production; empty when idle.
+  string type = 2;
+  // 0 to 100.
+  int32 progress_percent = 3;
+  bool ready = 4;
+  // The queue after the one in production, in order.
+  repeated string queued = 5;
+}
+
+message BuildOption {
+  string type = 1;
+  bool enabled = 2;
+  int32 cost = 3;
+  bool at_build_limit = 4;
+  // Why it is disabled, when it is.
+  string reason = 5;
+  string factory_kind = 6;
+}
+
+message SuperWeaponState {
+  string type = 1;
+  bool ready = 2;
+  int32 charge_percent = 3;
+  // Frames left until ready.
+  int32 recharge_frames = 4;
+  bool suspended = 5;
+}
+
+message SuperWeaponTimer {
+  uint32 player_id = 1;
+  string type = 2;
+  int32 frames_left = 3;
+}
+
+message Relation {
+  uint32 player_id = 1;
+  Alliance alliance = 2;
+}
+
+message TypeCount {
+  string type = 1;
+  int32 count = 2;
+}
+
+// What an order points at: an object, a cell, or something the seat cannot
+// read now (present, but no tag and no position).
+message Target {
+  oneof target {
+    uint64 tag = 1;
+    CellPoint cell = 2;
+    bool unreadable = 3;
+  }
+}
+
+// One object the seat can read. An own object carries every field the game
+// has for it; another house's carries what the seat's screen shows of it,
+// and the fields it does not are absent.
+message Unit {
+  // The object's tag: its creation serial, never reused.
+  uint64 tag = 1;
+  // Its type's rules ID (for another house's disguised object, the type it
+  // wears).
+  string unit_type = 2;
+  uint32 owner = 3;
+  UnitCategory category = 4;
+  Alliance alliance = 5;
+  Point pos = 6;
+  CellPoint cell = 7;
+  optional int32 health = 8;
+  optional int32 health_max = 9;
+  optional int32 health_percent = 10;
+  optional bool under_construction = 11;
+  optional bool door_open = 12;
+  optional bool animating = 13;
+  // Own objects only from here.
+  // 0 to 255.
+  optional int32 facing = 14;
+  optional int32 turret_facing = 15;
+  // 0 rookie, 1 veteran, 2 elite.
+  optional int32 rank = 16;
+  optional int32 experience = 17;
+  // The native mission number (`missions` in `ResponseData`).
+  optional int32 mission = 18;
+  Target target = 19;
+  Target destination = 20;
+  optional bool weapon_ready = 21;
+  optional int32 ammo = 22;
+  // Ore carried.
+  optional int32 storage = 23;
+  // The transport carrying it.
+  optional uint64 transport = 24;
+  optional int32 passenger_count = 25;
+  optional int32 transport_space_left = 26;
+  optional bool cloaked = 27;
+  optional bool moving = 28;
+  optional bool deployed = 29;
+  optional bool online = 30;
+  optional uint64 parasite = 31;
+  optional string disguise_type = 32;
+  optional uint32 disguise_owner = 33;
+  // Ground, bridge deck, air, underground (RFC 0001 enum `Layer`).
+  optional int32 layer = 34;
+  optional string armor = 35;
+}
+
+// The map as the seat sees it now, in the cell frame of `StartRaw`.
+message MapState {
+  // 8 bits: 0 shrouded, 1 explored, 2 in sight.
+  ImageData visibility = 1;
+  // 32 bits: ore and gem amount on cells in sight, 0 elsewhere.
+  ImageData ore = 2;
+  // 32 bits: overlay type index + 1 on cells in sight, 0 for none or unseen.
+  ImageData overlay = 3;
+  // 8 bits: 1 where a building, wall or impassable overlay stands, on cells
+  // in sight.
+  ImageData obstructed = 4;
+}
+
+// A building remembered under Fog of War: no tag, no health, not a target.
+message Snapshot {
+  string unit_type = 1;
+  uint32 owner = 2;
+  CellPoint cell = 3;
+}
+
+// ---------------------------------------------------------------------------
+// Actions (RFC 0002 sections 8 and 9)
+// ---------------------------------------------------------------------------
+
+// A batch of actions, admitted whole or not at all. They are sealed by the
+// seat's next `step`.
+message RequestAction {
+  repeated Action actions = 1;
+}
+
+message Action {
+  // Chosen by the client and echoed in every result.
+  uint32 action_id = 1;
+  oneof action {
+    ActionRawOrder order = 2;
+    ActionCheer cheer = 3;
+    ActionResign resign = 4;
+  }
+  // diplomacy 5, chat 6, beacon 7, camera_move 8, plan 9.
+  reserved 5, 6, 7, 8, 9;
+}
+
+// One row of the game's command table (RFC 0001 appendix 8.3).
+message ActionRawOrder {
+  // The row number: 0 Move, 1 MoveToObject, 2 Stop, 3 Attack, 4 AttackMove,
+  // 5 Guard, 6 DeployMcv, 7 UndeployBuilding, 8 SetRally, 9 QueueProduction,
+  // 10 SuspendProduction, 11 CancelProductionByType, 12 PlaceReadyBuilding,
+  // 13 SellBuilding, 14 ToggleRepair, 15 EjectBunker (not supported),
+  // 16 UnloadPassengers, 17 CaptureBuilding, 18 PlantC4,
+  // 19 LaunchSuperWeapon, 20 ToggleInfantryDeploy, 21 ForceAttackCell,
+  // 22 SellWallAtCell, 23 Scatter, 24 TogglePrimaryFactory, 25 Enter,
+  // 26 Harvest, 27 TakeProduct.
+  uint32 command = 1;
+  oneof target {
+    CellPoint cell = 2;
+    uint64 unit_tag = 3;
+  }
+  oneof value {
+    // The rules ID of the type or superweapon the row takes.
+    string type = 4;
+    // Row 27: factory kind 2 Infantry, 3 Vehicle, 4 Naval, 5 Aircraft.
+    uint32 factory_kind = 5;
+  }
+  // The seat's objects, where the row takes a unit list.
+  repeated uint64 unit_tags = 6;
+}
+
+// The game's cheer (`Command::Cheer`).
+message ActionCheer {}
+
+// The seat's house leaves the match as a player who aborts
+// (`Command::Destruct`).
+message ActionResign {}
+
+message ResponseAction {
+  // One for each action, in order.
+  repeated ActionResult result = 1;
+}
+
+message ActionResult {
+  uint32 action_id = 1;
+  ActionResultCode code = 2;
+  string details = 3;
+}
+
+enum ActionResultCode {
+  ACTION_RESULT_UNSPECIFIED = 0;
+  ACTION_RESULT_SUCCESS = 1;
+  // The protocol's own reasons, at issue.
+  ACTION_RESULT_INVALID_ARGUMENT = 2;
+  // The target is not one the seat can read now, whether hidden, dead or
+  // never there.
+  ACTION_RESULT_INVALID_TARGET = 3;
+  ACTION_RESULT_NOT_SUPPORTED = 4;
+  ACTION_RESULT_NOT_PARTICIPANT = 5;
+  ACTION_RESULT_STEP_PENDING = 6;
+  ACTION_RESULT_RATE_LIMITED = 7;
+  ACTION_RESULT_NOT_PERMITTED = 8;
+  // Valid, but another action of the batch was not.
+  ACTION_RESULT_BATCH_REJECTED = 9;
+  // The receiver's reasons, at execution (`sim::command::CommandRefusal`).
+  ACTION_RESULT_OTHER = 10;
+  ACTION_RESULT_GONE = 11;
+  ACTION_RESULT_ILLEGAL_TARGET = 12;
+  ACTION_RESULT_PREREQUISITE = 13;
+  ACTION_RESULT_QUEUE_FULL = 14;
+  ACTION_RESULT_CANNOT_PLACE = 15;
+  ACTION_RESULT_NOT_READY = 16;
+  ACTION_RESULT_VETOED = 17;
+}
+
+// An action that executed: what was sent, the frame, and the units it
+// applied to.
+message ExecutedAction {
+  uint32 action_id = 1;
+  uint64 game_loop = 2;
+  Action action = 3;
+  repeated uint64 unit_tags = 4;
+}
+
+// An action the game refused when it executed it.
+message ActionError {
+  uint32 action_id = 1;
+  uint64 game_loop = 2;
+  ActionResultCode result = 3;
+  // The unit the refused command was for, when it was for one.
+  optional uint64 unit_tag = 4;
+  uint32 command = 5;
+}
+
+// ---------------------------------------------------------------------------
+// Static data (RFC 0002 section 14)
+// ---------------------------------------------------------------------------
+
+message RequestData {
+  bool unit_types = 1;
+  bool weapons = 2;
+  bool warheads = 3;
+  bool superweapons = 4;
+  // The name tables: armors, countries, sides, speed types, movement zones,
+  // land types, missions, factory kinds, overlays.
+  bool names = 5;
+}
+
+message ResponseData {
+  // The rules these tables describe; dense ids hold for this hash only.
+  uint64 rules_hash = 1;
+  repeated UnitTypeData unit_types = 2;
+  repeated WeaponData weapons = 3;
+  repeated WarheadData warheads = 4;
+  repeated SuperWeaponData superweapons = 5;
+  repeated NameTable names = 6;
+}
+
+message UnitTypeData {
+  // Index in the rules' type list: fixed for `rules_hash` only.
+  uint32 type_id = 1;
+  string name = 2;
+  string ui_name = 3;
+  UnitCategory category = 4;
+  int32 cost = 5;
+  int32 strength = 6;
+  string armor = 7;
+  int32 speed = 8;
+  string speed_type = 9;
+  string movement_zone = 10;
+  int32 sight = 11;
+  int32 tech_level = 12;
+  repeated string owners = 13;
+  repeated string required_houses = 14;
+  repeated string forbidden_houses = 15;
+  // Each entry is one prerequisite group; any of its types satisfies it.
+  repeated PrerequisiteGroup prerequisites = 16;
+  int32 build_limit = 17;
+  // The factory kind that builds it ("Building", "Infantry", ...).
+  string factory_kind = 18;
+  int32 power = 19;
+  // A building's occupied cells from its anchor.
+  repeated CellPoint foundation = 20;
+  int32 ammo = 21;
+  int32 passengers = 22;
+  int32 size = 23;
+  string primary_weapon = 24;
+  string secondary_weapon = 25;
+  bool cloakable = 26;
+  bool sensors = 27;
+  // What it deploys into (an MCV's construction yard), when it does.
+  string deploys_into = 28;
+  bool harvester = 29;
+  bool engineer = 30;
+  bool naval = 31;
+  bool construction_yard = 32;
+  bool refinery = 33;
+}
+
+message PrerequisiteGroup {
+  repeated string types = 1;
+}
+
+message WeaponData {
+  uint32 weapon_id = 1;
+  string name = 2;
+  int32 damage = 3;
+  int32 rate_of_fire = 4;
+  // Leptons.
+  int32 range = 5;
+  int32 minimum_range = 6;
+  int32 burst = 7;
+  string projectile = 8;
+  string warhead = 9;
+  bool targets_ground = 10;
+  bool targets_air = 11;
+}
+
+message WarheadData {
+  uint32 warhead_id = 1;
+  string name = 2;
+  // Damage multiplier for each armor, in the `armors` name table's order,
+  // in percent.
+  repeated int32 verses_percent = 3;
+  // Leptons.
+  int32 cell_spread = 4;
+  int32 percent_at_max = 5;
+}
+
+message SuperWeaponData {
+  uint32 superweapon_id = 1;
+  string name = 2;
+  string kind = 3;
+  // Frames.
+  int32 recharge_time = 4;
+  bool is_powered = 5;
+  bool shows_timer = 6;
+}
+
+message NameTable {
+  string table = 1;
+  repeated string names = 2;
+}
+
+// ---------------------------------------------------------------------------
+// Queries (RFC 0002 section 15)
+// ---------------------------------------------------------------------------
+
+message RequestQuery {
+  repeated Query queries = 1;
+}
+
+message Query {
+  oneof query {
+    QueryPathing pathing = 1;
+    QueryPlacement placement = 2;
+    QueryBuildable buildable = 3;
+    QueryEngage engage = 4;
+    QuerySuperWeaponTarget superweapon_target = 5;
+  }
+  // abilities 6, cursor_action 7 (the seat interface, RFC 0002 phase 5).
+  reserved 6, 7;
+}
+
+// Whether a unit (or a movement zone from a cell) can reach a cell, by the
+// live map's connected areas.
+message QueryPathing {
+  oneof from {
+    uint64 unit_tag = 1;
+    CellPoint cell = 2;
+  }
+  CellPoint to = 3;
+  // With `cell`: the movement zone, as named in `movement_zones`.
+  string movement_zone = 4;
+  // Also find the path the unit's own pathfinder would take and report its
+  // length. Needs `unit_tag`.
+  bool path_length = 5;
+}
+
+message QueryPlacement {
+  // The building's rules ID.
+  string type = 1;
+  // Anchor cells to test.
+  repeated CellPoint cells = 2;
+}
+
+message QueryBuildable {}
+
+message QueryEngage {
+  uint64 shooter_tag = 1;
+  uint64 target_tag = 2;
+}
+
+message QuerySuperWeaponTarget {
+  string type = 1;
+  CellPoint cell = 2;
+}
+
+message ResponseQuery {
+  // One for each query, in order.
+  repeated QueryResult results = 1;
+}
+
+message QueryResult {
+  oneof result {
+    PathingResult pathing = 1;
+    PlacementResult placement = 2;
+    BuildableResult buildable = 3;
+    EngageResult engage = 4;
+    SuperWeaponTargetResult superweapon_target = 5;
+    // The query names an object or cell contents the seat cannot read, or
+    // something unknown: nothing more is said.
+    string unknown = 6;
+  }
+}
+
+message PathingResult {
+  bool reachable = 1;
+  // With `path_length`: the path's length in cells; absent when no path was
+  // found within the pathfinder's own limits.
+  optional uint32 path_length_cells = 2;
+}
+
+message PlacementResult {
+  repeated PlacementCell cells = 1;
+}
+
+message PlacementCell {
+  CellPoint anchor = 1;
+  bool valid = 2;
+  bool in_build_area = 3;
+  // Why it is invalid, when it is.
+  string reason = 4;
+  // Each foundation cell's own validity.
+  repeated FoundationCell foundation = 5;
+}
+
+message FoundationCell {
+  CellPoint cell = 1;
+  bool valid = 2;
+}
+
+message BuildableResult {
+  repeated BuildOption options = 1;
+}
+
+enum EngageCode {
+  ENGAGE_CODE_UNSPECIFIED = 0;
+  ENGAGE_CODE_OK = 1;
+  ENGAGE_CODE_ILLEGAL = 2;
+  ENGAGE_CODE_OUT_OF_RANGE = 3;
+  ENGAGE_CODE_NO_DAMAGE = 4;
+}
+
+message EngageResult {
+  EngageCode code = 1;
+}
+
+message SuperWeaponTargetResult {
+  bool legal = 1;
+  // Why not, when it is not.
+  string reason = 2;
+}

@@ -1575,6 +1575,7 @@ impl Simulation {
                     .get(id)
                     .is_some_and(|entity| entity.on_bridge() != before)
             });
+        frame_effects.command_outcome(cmd, matches!(sender, CommandSender::Player(_)), outcome);
         self.raise_module_command_outcome(rules, frame_effects, cmd, outcome);
         (applied, spawned_entity)
     }

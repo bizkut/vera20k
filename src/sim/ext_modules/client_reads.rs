@@ -415,6 +415,14 @@ pub fn sees_object(view: &ClientView<'_>, handle: i64) -> bool {
     }
 }
 
+/// Whether this player's screen shows objects at cell (`x`, `y`) now: the
+/// gate's own cell sight (`FogState::shows_objects_to`, current sight under
+/// Fog of War, not under a hostile gap). RFC 0002 section 15 gives an
+/// object-dependent answer only for cells in sight.
+pub fn cell_in_sight(view: &ClientView<'_>, x: u16, y: u16) -> bool {
+    view.cell_in_sight(x, y)
+}
+
 /// `client_get` for simulation references (kinds 0..4).
 pub fn get(view: &ClientView<'_>, reference: i64, prop: i32) -> Result<(i64, Status), Invalid> {
     read_gated(view, reference, prop, view.own_view())

@@ -16,6 +16,9 @@ path = "src/bin/vera20k-server.rs"
 [dependencies]
 # The engine only: this crate never links the client (render, ui, audio).
 vera20k-core = { path = "../src" }
+# The read gate's and order table's own types (RFC 0001): references,
+# property names, `Order`, `Status`.
+vera20k-wasm-ext = { path = "../wasm-ext" }
 # Runtime for the committed generated messages (src/proto.rs); the generator
 # lives in api/codegen, outside this workspace.
 prost = { version = "0.14", default-features = false, features = ["std", "derive"] }

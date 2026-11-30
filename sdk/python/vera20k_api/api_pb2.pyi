@@ -1,3 +1,4 @@
+from vera20k_api import raw_pb2 as _raw_pb2
 from google.protobuf.internal import containers as _containers
 from google.protobuf.internal import enum_type_wrapper as _enum_type_wrapper
 from google.protobuf import descriptor as _descriptor
@@ -78,7 +79,7 @@ END_REASON_GAME: EndReason
 END_REASON_LOOP_LIMIT: EndReason
 
 class Request(_message.Message):
-    __slots__ = ("create_game", "join_game", "restart_game", "leave_game", "quit", "game_info", "observation", "step", "available_maps", "save_map", "ping", "debug", "id")
+    __slots__ = ("create_game", "join_game", "restart_game", "leave_game", "quit", "game_info", "observation", "action", "step", "data", "query", "available_maps", "save_map", "ping", "debug", "id")
     CREATE_GAME_FIELD_NUMBER: _ClassVar[int]
     JOIN_GAME_FIELD_NUMBER: _ClassVar[int]
     RESTART_GAME_FIELD_NUMBER: _ClassVar[int]
@@ -86,7 +87,10 @@ class Request(_message.Message):
     QUIT_FIELD_NUMBER: _ClassVar[int]
     GAME_INFO_FIELD_NUMBER: _ClassVar[int]
     OBSERVATION_FIELD_NUMBER: _ClassVar[int]
+    ACTION_FIELD_NUMBER: _ClassVar[int]
     STEP_FIELD_NUMBER: _ClassVar[int]
+    DATA_FIELD_NUMBER: _ClassVar[int]
+    QUERY_FIELD_NUMBER: _ClassVar[int]
     AVAILABLE_MAPS_FIELD_NUMBER: _ClassVar[int]
     SAVE_MAP_FIELD_NUMBER: _ClassVar[int]
     PING_FIELD_NUMBER: _ClassVar[int]
@@ -99,16 +103,19 @@ class Request(_message.Message):
     quit: RequestQuit
     game_info: RequestGameInfo
     observation: RequestObservation
+    action: _raw_pb2.RequestAction
     step: RequestStep
+    data: _raw_pb2.RequestData
+    query: _raw_pb2.RequestQuery
     available_maps: RequestAvailableMaps
     save_map: RequestSaveMap
     ping: RequestPing
     debug: RequestDebug
     id: int
-    def __init__(self, create_game: _Optional[_Union[RequestCreateGame, _Mapping]] = ..., join_game: _Optional[_Union[RequestJoinGame, _Mapping]] = ..., restart_game: _Optional[_Union[RequestRestartGame, _Mapping]] = ..., leave_game: _Optional[_Union[RequestLeaveGame, _Mapping]] = ..., quit: _Optional[_Union[RequestQuit, _Mapping]] = ..., game_info: _Optional[_Union[RequestGameInfo, _Mapping]] = ..., observation: _Optional[_Union[RequestObservation, _Mapping]] = ..., step: _Optional[_Union[RequestStep, _Mapping]] = ..., available_maps: _Optional[_Union[RequestAvailableMaps, _Mapping]] = ..., save_map: _Optional[_Union[RequestSaveMap, _Mapping]] = ..., ping: _Optional[_Union[RequestPing, _Mapping]] = ..., debug: _Optional[_Union[RequestDebug, _Mapping]] = ..., id: _Optional[int] = ...) -> None: ...
+    def __init__(self, create_game: _Optional[_Union[RequestCreateGame, _Mapping]] = ..., join_game: _Optional[_Union[RequestJoinGame, _Mapping]] = ..., restart_game: _Optional[_Union[RequestRestartGame, _Mapping]] = ..., leave_game: _Optional[_Union[RequestLeaveGame, _Mapping]] = ..., quit: _Optional[_Union[RequestQuit, _Mapping]] = ..., game_info: _Optional[_Union[RequestGameInfo, _Mapping]] = ..., observation: _Optional[_Union[RequestObservation, _Mapping]] = ..., action: _Optional[_Union[_raw_pb2.RequestAction, _Mapping]] = ..., step: _Optional[_Union[RequestStep, _Mapping]] = ..., data: _Optional[_Union[_raw_pb2.RequestData, _Mapping]] = ..., query: _Optional[_Union[_raw_pb2.RequestQuery, _Mapping]] = ..., available_maps: _Optional[_Union[RequestAvailableMaps, _Mapping]] = ..., save_map: _Optional[_Union[RequestSaveMap, _Mapping]] = ..., ping: _Optional[_Union[RequestPing, _Mapping]] = ..., debug: _Optional[_Union[RequestDebug, _Mapping]] = ..., id: _Optional[int] = ...) -> None: ...
 
 class Response(_message.Message):
-    __slots__ = ("create_game", "join_game", "restart_game", "leave_game", "quit", "game_info", "observation", "step", "available_maps", "save_map", "ping", "debug", "id", "error", "status")
+    __slots__ = ("create_game", "join_game", "restart_game", "leave_game", "quit", "game_info", "observation", "action", "step", "data", "query", "available_maps", "save_map", "ping", "debug", "id", "error", "status")
     CREATE_GAME_FIELD_NUMBER: _ClassVar[int]
     JOIN_GAME_FIELD_NUMBER: _ClassVar[int]
     RESTART_GAME_FIELD_NUMBER: _ClassVar[int]
@@ -116,7 +123,10 @@ class Response(_message.Message):
     QUIT_FIELD_NUMBER: _ClassVar[int]
     GAME_INFO_FIELD_NUMBER: _ClassVar[int]
     OBSERVATION_FIELD_NUMBER: _ClassVar[int]
+    ACTION_FIELD_NUMBER: _ClassVar[int]
     STEP_FIELD_NUMBER: _ClassVar[int]
+    DATA_FIELD_NUMBER: _ClassVar[int]
+    QUERY_FIELD_NUMBER: _ClassVar[int]
     AVAILABLE_MAPS_FIELD_NUMBER: _ClassVar[int]
     SAVE_MAP_FIELD_NUMBER: _ClassVar[int]
     PING_FIELD_NUMBER: _ClassVar[int]
@@ -131,7 +141,10 @@ class Response(_message.Message):
     quit: ResponseQuit
     game_info: ResponseGameInfo
     observation: ResponseObservation
+    action: _raw_pb2.ResponseAction
     step: ResponseStep
+    data: _raw_pb2.ResponseData
+    query: _raw_pb2.ResponseQuery
     available_maps: ResponseAvailableMaps
     save_map: ResponseSaveMap
     ping: ResponsePing
@@ -139,7 +152,7 @@ class Response(_message.Message):
     id: int
     error: _containers.RepeatedScalarFieldContainer[str]
     status: Status
-    def __init__(self, create_game: _Optional[_Union[ResponseCreateGame, _Mapping]] = ..., join_game: _Optional[_Union[ResponseJoinGame, _Mapping]] = ..., restart_game: _Optional[_Union[ResponseRestartGame, _Mapping]] = ..., leave_game: _Optional[_Union[ResponseLeaveGame, _Mapping]] = ..., quit: _Optional[_Union[ResponseQuit, _Mapping]] = ..., game_info: _Optional[_Union[ResponseGameInfo, _Mapping]] = ..., observation: _Optional[_Union[ResponseObservation, _Mapping]] = ..., step: _Optional[_Union[ResponseStep, _Mapping]] = ..., available_maps: _Optional[_Union[ResponseAvailableMaps, _Mapping]] = ..., save_map: _Optional[_Union[ResponseSaveMap, _Mapping]] = ..., ping: _Optional[_Union[ResponsePing, _Mapping]] = ..., debug: _Optional[_Union[ResponseDebug, _Mapping]] = ..., id: _Optional[int] = ..., error: _Optional[_Iterable[str]] = ..., status: _Optional[_Union[Status, str]] = ...) -> None: ...
+    def __init__(self, create_game: _Optional[_Union[ResponseCreateGame, _Mapping]] = ..., join_game: _Optional[_Union[ResponseJoinGame, _Mapping]] = ..., restart_game: _Optional[_Union[ResponseRestartGame, _Mapping]] = ..., leave_game: _Optional[_Union[ResponseLeaveGame, _Mapping]] = ..., quit: _Optional[_Union[ResponseQuit, _Mapping]] = ..., game_info: _Optional[_Union[ResponseGameInfo, _Mapping]] = ..., observation: _Optional[_Union[ResponseObservation, _Mapping]] = ..., action: _Optional[_Union[_raw_pb2.ResponseAction, _Mapping]] = ..., step: _Optional[_Union[ResponseStep, _Mapping]] = ..., data: _Optional[_Union[_raw_pb2.ResponseData, _Mapping]] = ..., query: _Optional[_Union[_raw_pb2.ResponseQuery, _Mapping]] = ..., available_maps: _Optional[_Union[ResponseAvailableMaps, _Mapping]] = ..., save_map: _Optional[_Union[ResponseSaveMap, _Mapping]] = ..., ping: _Optional[_Union[ResponsePing, _Mapping]] = ..., debug: _Optional[_Union[ResponseDebug, _Mapping]] = ..., id: _Optional[int] = ..., error: _Optional[_Iterable[str]] = ..., status: _Optional[_Union[Status, str]] = ...) -> None: ...
 
 class PlayerSetup(_message.Message):
     __slots__ = ("type", "name", "country", "color", "start_position", "team", "difficulty")
@@ -206,7 +219,7 @@ class MapData(_message.Message):
     def __init__(self, name: _Optional[str] = ..., data: _Optional[bytes] = ...) -> None: ...
 
 class RequestCreateGame(_message.Message):
-    __slots__ = ("installed_map", "local_map_path", "map_data", "game_mode", "player_setup", "options", "random_seed", "realtime", "max_game_loops", "allow_debug")
+    __slots__ = ("installed_map", "local_map_path", "map_data", "game_mode", "player_setup", "options", "random_seed", "realtime", "max_game_loops", "allow_debug", "allow_whole_map_view", "action_delay_frames")
     INSTALLED_MAP_FIELD_NUMBER: _ClassVar[int]
     LOCAL_MAP_PATH_FIELD_NUMBER: _ClassVar[int]
     MAP_DATA_FIELD_NUMBER: _ClassVar[int]
@@ -217,6 +230,8 @@ class RequestCreateGame(_message.Message):
     REALTIME_FIELD_NUMBER: _ClassVar[int]
     MAX_GAME_LOOPS_FIELD_NUMBER: _ClassVar[int]
     ALLOW_DEBUG_FIELD_NUMBER: _ClassVar[int]
+    ALLOW_WHOLE_MAP_VIEW_FIELD_NUMBER: _ClassVar[int]
+    ACTION_DELAY_FRAMES_FIELD_NUMBER: _ClassVar[int]
     installed_map: str
     local_map_path: str
     map_data: MapData
@@ -227,7 +242,9 @@ class RequestCreateGame(_message.Message):
     realtime: bool
     max_game_loops: int
     allow_debug: bool
-    def __init__(self, installed_map: _Optional[str] = ..., local_map_path: _Optional[str] = ..., map_data: _Optional[_Union[MapData, _Mapping]] = ..., game_mode: _Optional[int] = ..., player_setup: _Optional[_Iterable[_Union[PlayerSetup, _Mapping]]] = ..., options: _Optional[_Union[GameOptions, _Mapping]] = ..., random_seed: _Optional[int] = ..., realtime: _Optional[bool] = ..., max_game_loops: _Optional[int] = ..., allow_debug: _Optional[bool] = ...) -> None: ...
+    allow_whole_map_view: bool
+    action_delay_frames: int
+    def __init__(self, installed_map: _Optional[str] = ..., local_map_path: _Optional[str] = ..., map_data: _Optional[_Union[MapData, _Mapping]] = ..., game_mode: _Optional[int] = ..., player_setup: _Optional[_Iterable[_Union[PlayerSetup, _Mapping]]] = ..., options: _Optional[_Union[GameOptions, _Mapping]] = ..., random_seed: _Optional[int] = ..., realtime: _Optional[bool] = ..., max_game_loops: _Optional[int] = ..., allow_debug: _Optional[bool] = ..., allow_whole_map_view: _Optional[bool] = ..., action_delay_frames: _Optional[int] = ...) -> None: ...
 
 class ResponseCreateGame(_message.Message):
     __slots__ = ("error", "error_details", "seat_tokens", "topology", "random_seed")
@@ -384,7 +401,7 @@ class BuildInfo(_message.Message):
     def __init__(self, game_version: _Optional[str] = ..., api_version: _Optional[str] = ...) -> None: ...
 
 class ResponseGameInfo(_message.Message):
-    __slots__ = ("map", "game_mode", "topology", "realtime", "random_seed", "player_info", "options", "rules_hash", "build", "debug_allowed", "max_game_loops")
+    __slots__ = ("map", "game_mode", "topology", "realtime", "random_seed", "player_info", "options", "rules_hash", "build", "debug_allowed", "max_game_loops", "start_raw", "whole_map_view_allowed", "action_delay_frames")
     MAP_FIELD_NUMBER: _ClassVar[int]
     GAME_MODE_FIELD_NUMBER: _ClassVar[int]
     TOPOLOGY_FIELD_NUMBER: _ClassVar[int]
@@ -396,6 +413,9 @@ class ResponseGameInfo(_message.Message):
     BUILD_FIELD_NUMBER: _ClassVar[int]
     DEBUG_ALLOWED_FIELD_NUMBER: _ClassVar[int]
     MAX_GAME_LOOPS_FIELD_NUMBER: _ClassVar[int]
+    START_RAW_FIELD_NUMBER: _ClassVar[int]
+    WHOLE_MAP_VIEW_ALLOWED_FIELD_NUMBER: _ClassVar[int]
+    ACTION_DELAY_FRAMES_FIELD_NUMBER: _ClassVar[int]
     map: MapInfo
     game_mode: int
     topology: Topology
@@ -407,7 +427,10 @@ class ResponseGameInfo(_message.Message):
     build: BuildInfo
     debug_allowed: bool
     max_game_loops: int
-    def __init__(self, map: _Optional[_Union[MapInfo, _Mapping]] = ..., game_mode: _Optional[int] = ..., topology: _Optional[_Union[Topology, str]] = ..., realtime: _Optional[bool] = ..., random_seed: _Optional[int] = ..., player_info: _Optional[_Iterable[_Union[PlayerInfo, _Mapping]]] = ..., options: _Optional[_Union[GameOptions, _Mapping]] = ..., rules_hash: _Optional[int] = ..., build: _Optional[_Union[BuildInfo, _Mapping]] = ..., debug_allowed: _Optional[bool] = ..., max_game_loops: _Optional[int] = ...) -> None: ...
+    start_raw: _raw_pb2.StartRaw
+    whole_map_view_allowed: bool
+    action_delay_frames: int
+    def __init__(self, map: _Optional[_Union[MapInfo, _Mapping]] = ..., game_mode: _Optional[int] = ..., topology: _Optional[_Union[Topology, str]] = ..., realtime: _Optional[bool] = ..., random_seed: _Optional[int] = ..., player_info: _Optional[_Iterable[_Union[PlayerInfo, _Mapping]]] = ..., options: _Optional[_Union[GameOptions, _Mapping]] = ..., rules_hash: _Optional[int] = ..., build: _Optional[_Union[BuildInfo, _Mapping]] = ..., debug_allowed: _Optional[bool] = ..., max_game_loops: _Optional[int] = ..., start_raw: _Optional[_Union[_raw_pb2.StartRaw, _Mapping]] = ..., whole_map_view_allowed: _Optional[bool] = ..., action_delay_frames: _Optional[int] = ...) -> None: ...
 
 class RequestStep(_message.Message):
     __slots__ = ("count",)
@@ -422,10 +445,12 @@ class ResponseStep(_message.Message):
     def __init__(self, game_loop: _Optional[int] = ...) -> None: ...
 
 class RequestObservation(_message.Message):
-    __slots__ = ("game_loop",)
+    __slots__ = ("game_loop", "disable_fog")
     GAME_LOOP_FIELD_NUMBER: _ClassVar[int]
+    DISABLE_FOG_FIELD_NUMBER: _ClassVar[int]
     game_loop: int
-    def __init__(self, game_loop: _Optional[int] = ...) -> None: ...
+    disable_fog: bool
+    def __init__(self, game_loop: _Optional[int] = ..., disable_fog: _Optional[bool] = ...) -> None: ...
 
 class PlayerResult(_message.Message):
     __slots__ = ("player_id", "result")
@@ -436,20 +461,28 @@ class PlayerResult(_message.Message):
     def __init__(self, player_id: _Optional[int] = ..., result: _Optional[_Union[Result, str]] = ...) -> None: ...
 
 class Observation(_message.Message):
-    __slots__ = ("game_loop",)
+    __slots__ = ("game_loop", "player_common", "raw_data")
     GAME_LOOP_FIELD_NUMBER: _ClassVar[int]
+    PLAYER_COMMON_FIELD_NUMBER: _ClassVar[int]
+    RAW_DATA_FIELD_NUMBER: _ClassVar[int]
     game_loop: int
-    def __init__(self, game_loop: _Optional[int] = ...) -> None: ...
+    player_common: _raw_pb2.PlayerCommon
+    raw_data: _raw_pb2.ObservationRaw
+    def __init__(self, game_loop: _Optional[int] = ..., player_common: _Optional[_Union[_raw_pb2.PlayerCommon, _Mapping]] = ..., raw_data: _Optional[_Union[_raw_pb2.ObservationRaw, _Mapping]] = ...) -> None: ...
 
 class ResponseObservation(_message.Message):
-    __slots__ = ("observation", "player_result", "end_reason")
+    __slots__ = ("observation", "player_result", "end_reason", "actions", "action_errors")
     OBSERVATION_FIELD_NUMBER: _ClassVar[int]
     PLAYER_RESULT_FIELD_NUMBER: _ClassVar[int]
     END_REASON_FIELD_NUMBER: _ClassVar[int]
+    ACTIONS_FIELD_NUMBER: _ClassVar[int]
+    ACTION_ERRORS_FIELD_NUMBER: _ClassVar[int]
     observation: Observation
     player_result: _containers.RepeatedCompositeFieldContainer[PlayerResult]
     end_reason: EndReason
-    def __init__(self, observation: _Optional[_Union[Observation, _Mapping]] = ..., player_result: _Optional[_Iterable[_Union[PlayerResult, _Mapping]]] = ..., end_reason: _Optional[_Union[EndReason, str]] = ...) -> None: ...
+    actions: _containers.RepeatedCompositeFieldContainer[_raw_pb2.ExecutedAction]
+    action_errors: _containers.RepeatedCompositeFieldContainer[_raw_pb2.ActionError]
+    def __init__(self, observation: _Optional[_Union[Observation, _Mapping]] = ..., player_result: _Optional[_Iterable[_Union[PlayerResult, _Mapping]]] = ..., end_reason: _Optional[_Union[EndReason, str]] = ..., actions: _Optional[_Iterable[_Union[_raw_pb2.ExecutedAction, _Mapping]]] = ..., action_errors: _Optional[_Iterable[_Union[_raw_pb2.ActionError, _Mapping]]] = ...) -> None: ...
 
 class RequestAvailableMaps(_message.Message):
     __slots__ = ()

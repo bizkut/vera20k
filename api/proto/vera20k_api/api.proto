@@ -16,6 +16,9 @@ syntax = "proto3";
 
 package vera20k.api;
 
+// The raw interface (RFC 0002 sections 7 to 9, 14 and 15).
+import "vera20k_api/raw.proto";
+
 // ---------------------------------------------------------------------------
 // Envelope
 // ---------------------------------------------------------------------------
@@ -32,7 +35,10 @@ message Request {
     // During a match
     RequestGameInfo game_info = 9;
     RequestObservation observation = 10;
+    RequestAction action = 11;
     RequestStep step = 12;
+    RequestData data = 13;
+    RequestQuery query = 14;
 
     // Any time
     RequestAvailableMaps available_maps = 17;
@@ -40,10 +46,10 @@ message Request {
     RequestPing ping = 19;
     RequestDebug debug = 20;
   }
-  // start_replay 4, quick_save 6, quick_load 7, action 11, data 13, query 14,
-  // save_replay 15, replay_info 16, obs_action 21, map_command 22,
-  // save_state 23, load_state 24, generate_map 25.
-  reserved 4, 6, 7, 11, 13, 14, 15, 16, 21, 22, 23, 24, 25;
+  // start_replay 4, quick_save 6, quick_load 7, save_replay 15,
+  // replay_info 16, obs_action 21, map_command 22, save_state 23,
+  // load_state 24, generate_map 25.
+  reserved 4, 6, 7, 15, 16, 21, 22, 23, 24, 25;
 
   // Echoed in the Response, so a client can check which request it answers.
   uint32 id = 97;
@@ -58,13 +64,16 @@ message Response {
     ResponseQuit quit = 8;
     ResponseGameInfo game_info = 9;
     ResponseObservation observation = 10;
+    ResponseAction action = 11;
     ResponseStep step = 12;
+    ResponseData data = 13;
+    ResponseQuery query = 14;
     ResponseAvailableMaps available_maps = 17;
     ResponseSaveMap save_map = 18;
     ResponsePing ping = 19;
     ResponseDebug debug = 20;
   }
-  reserved 4, 6, 7, 11, 13, 14, 15, 16, 21, 22, 23, 24, 25;
+  reserved 4, 6, 7, 15, 16, 21, 22, 23, 24, 25;
 
   uint32 id = 97;
   // Why the request has no response: it could not be read, it is not allowed
@@ -214,6 +223,13 @@ message RequestCreateGame {
   // Lets the administrator send `debug` requests during this match. A match
   // created with it is marked so in `game_info`.
   bool allow_debug = 11;
+  // Lets `observation` ask for the whole map (`disable_fog`): the
+  // spectator's view, for value functions and debugging. It changes nothing
+  // in the match. A match created with it is marked so in `game_info`.
+  bool allow_whole_map_view = 12;
+  // Frames between the frame an action is sealed for and the frame it is
+  // admitted (RFC 0002 section 5, "D"). 0: the next frame.
+  uint32 action_delay_frames = 13;
 }
 
 message ResponseCreateGame {
@@ -356,13 +372,19 @@ message ResponseGameInfo {
   BuildInfo build = 9;
   bool debug_allowed = 10;
   uint64 max_game_loops = 11;
+  // The map as it is at frame 0, in the cell frame.
+  StartRaw start_raw = 12;
+  bool whole_map_view_allowed = 13;
+  uint32 action_delay_frames = 14;
 }
 
 // ---------------------------------------------------------------------------
 // Advancing and reading
 // ---------------------------------------------------------------------------
 
-// Advance a stepped match. From a seat's connection.
+// Advance a stepped match. From a seat's connection. The actions sent since
+// the last step are sealed by it: they are admitted on the first frame it
+// runs (plus `action_delay_frames`).
 message RequestStep {
   // Frames to run, at most 65,536; 0 counts as 1. The step stops early when
   // the match ends.
@@ -378,6 +400,9 @@ message RequestObservation {
   // Realtime only: answer once the match has reached this frame (or ended).
   // Left out, or in a stepped match, the answer is the current frame's.
   optional uint64 game_loop = 1;
+  // Read the whole map as a spectator, not as the seat. Only in a match
+  // created with `allow_whole_map_view`; never part of a seat's policy input.
+  bool disable_fog = 2;
 }
 
 enum Result {
@@ -407,6 +432,9 @@ enum EndReason {
 message Observation {
   // The frame this observation describes: the frames the match has run.
   uint64 game_loop = 1;
+  // The seat's house. Absent in a whole-map view.
+  PlayerCommon player_common = 2;
+  ObservationRaw raw_data = 3;
 }
 
 message ResponseObservation {
@@ -414,6 +442,10 @@ message ResponseObservation {
   // Empty while the match runs; every non-passive house once it has stopped.
   repeated PlayerResult player_result = 2;
   EndReason end_reason = 3;
+  // The seat's actions that executed since the last observation.
+  repeated ExecutedAction actions = 4;
+  // The seat's actions the game refused when it executed them.
+  repeated ActionError action_errors = 5;
 }
 
 // ---------------------------------------------------------------------------

@@ -280,6 +280,20 @@ impl SpeedType {
         section.read_speed_type("SpeedType", default)
     }
 
+    /// Every `SpeedType=` value in the native enum's order, including
+    /// `Winged`: the order of RFC 0001 appendix 7.6's `Passable.<SpeedType>`
+    /// tables and of `ReadSpeedType @ 0x00476FC0`'s parser.
+    pub const ALL: [SpeedType; 8] = [
+        SpeedType::Foot,
+        SpeedType::Track,
+        SpeedType::Wheel,
+        SpeedType::Hover,
+        SpeedType::Winged,
+        SpeedType::Float,
+        SpeedType::Amphibious,
+        SpeedType::FloatBeach,
+    ];
+
     /// All SpeedTypes with a land row (excludes Winged, which ignores terrain).
     /// Order matches the binary enum table.
     pub const ALL_WITH_LAND_ROWS: &[SpeedType] = &[
@@ -393,6 +407,29 @@ pub enum MovementZone {
 }
 
 impl MovementZone {
+    /// The `Zone.<MovementZone>` suffix of RFC 0001 appendix 7.6 for this
+    /// row, in `MapClass::GetZoneID @ 0x0056D230`'s row order, spelled as
+    /// `CCINIClass::ReadMovementZone @ 0x00474E40` matches it (row 6 keeps the
+    /// native file's `Subterrannean`).
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Normal => "Normal",
+            Self::Crusher => "Crusher",
+            Self::Destroyer => "Destroyer",
+            Self::AmphibiousDestroyer => "AmphibiousDestroyer",
+            Self::AmphibiousCrusher => "AmphibiousCrusher",
+            Self::Amphibious => "Amphibious",
+            Self::Subterranean => "Subterrannean",
+            Self::Infantry => "Infantry",
+            Self::InfantryDestroyer => "InfantryDestroyer",
+            Self::Fly => "Fly",
+            Self::Water => "Water",
+            Self::WaterBeach => "WaterBeach",
+            Self::CrusherAll => "CrusherAll",
+            Self::Invalid => "Invalid",
+        }
+    }
+
     /// Parse from a rules.ini MovementZone= value string (case-insensitive).
     pub fn from_ini(value: &str) -> Self {
         match value.trim().to_ascii_lowercase().as_str() {

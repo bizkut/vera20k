@@ -29,16 +29,20 @@ use vera20k_core::map::waypoints::{
     multiplayer_start_waypoints_for_capacity, parse_waypoints, skirmish_player_capacity,
 };
 use vera20k_core::net::lockstep::frame_rate_for_game_speed;
+use vera20k_core::sim::command::{CommandEnvelope, CommandRefusal};
 use vera20k_core::sim::house_state::{HouseDifficulty, HouseOutcomeKind, HouseState};
 use vera20k_core::sim::intern::InternedId;
 use vera20k_core::sim::scenario_bootstrap::MatchLaunchDescriptor;
 use vera20k_core::sim::scenario_session::ScenarioGameMode;
+use vera20k_core::sim::world::{FrameEffects, TickLane};
 use vera20k_core::skirmish_launch::SkirmishLaunchSession;
 use vera20k_core::skirmish_modes::skirmish_modes_from_assets;
 use vera20k_core::util::version::GAME_VERSION;
 
 use crate::launch::{launch_mode, launch_session};
 use crate::proto::{self, request, response};
+use crate::raw::ledger::ActionLedger;
+use crate::raw::{self, CellFrame, Reader};
 
 /// One WebSocket connection, as the listener numbers them.
 pub type ConnId = u64;
@@ -51,6 +55,10 @@ pub const MAX_MAP_BYTES: usize = 32 * 1024 * 1024;
 /// time, so a step must stay short enough (seconds at the measured speeds)
 /// that the administrator's `leave_game` or `quit` is not kept waiting.
 pub const MAX_STEP_COUNT: u32 = 65_536;
+
+/// The longest action delay a match accepts, in frames: about 17 seconds at
+/// the game's top speed; a longer one is not a latency anyone plays at.
+pub const MAX_ACTION_DELAY_FRAMES: u32 = 1024;
 
 /// Yuri's Revenge's string table, which holds the official maps' titles.
 const STRING_TABLE: &str = "ra2md.csf";
@@ -89,6 +97,10 @@ pub enum Handled {
         id: u32,
         game_loop: u64,
         generation: u64,
+        /// The whole map's view (`RequestObservation.disable_fog`).
+        disable_fog: bool,
+        /// The seat asked: the answer takes the seat's action report.
+        seat: bool,
     },
 }
 
@@ -120,6 +132,10 @@ struct Setup {
     realtime: bool,
     max_game_loops: u64,
     allow_debug: bool,
+    allow_whole_map_view: bool,
+    /// D of RFC 0002 section 5: frames between the frame a step seals the
+    /// seat's actions for and the frame they are admitted.
+    action_delay_frames: u32,
 }
 
 struct Game {
@@ -129,6 +145,11 @@ struct Game {
     /// Set when the seat first joins: the match is being played from then on.
     started: bool,
     end: Option<End>,
+    /// The cell frame of every grid, and the map at frame 0 in it.
+    frame: CellFrame,
+    start_raw: proto::StartRaw,
+    /// The seat's actions from issue to report.
+    ledger: ActionLedger,
 }
 
 pub struct Session {
@@ -282,7 +303,10 @@ impl Session {
             request::Request::Observation(request) => {
                 return self.request_observation(id, connection, admin, &request);
             }
+            request::Request::Action(request) => self.action(id, connection, &request),
             request::Request::Step(request) => self.step(id, connection, &request),
+            request::Request::Data(request) => self.data(id, connection, admin, &request),
+            request::Request::Query(request) => self.query(id, connection, &request),
             request::Request::Debug(request) => {
                 if !admin {
                     return Handled::Reply(self.needs_admin(id, "debug"));
@@ -295,11 +319,20 @@ impl Session {
 
     /// The current frame's observation, for a waiter [`Handled::AwaitLoop`]
     /// parked in match `generation`; a waiter whose match is gone, or was
-    /// restarted, is told so.
-    pub fn observation(&self, id: u32, generation: u64) -> proto::Response {
-        match &self.game {
-            Some(game) if generation == self.generation => {
-                self.reply(id, response::Response::Observation(game.observation()))
+    /// restarted, is told so. `disable_fog` asks for the whole map;
+    /// `seat` says whether the seat asked, whose report the answer takes.
+    pub fn observation(
+        &mut self,
+        id: u32,
+        generation: u64,
+        disable_fog: bool,
+        seat: bool,
+    ) -> proto::Response {
+        let current = generation == self.generation;
+        match &mut self.game {
+            Some(game) if current => {
+                let observation = game.observation(disable_fog, seat);
+                self.reply(id, response::Response::Observation(observation))
             }
             _ => self.refuse(id, "the match ended before the frame was reached"),
         }
@@ -564,7 +597,15 @@ impl Session {
             realtime: request.realtime,
             max_game_loops: request.max_game_loops,
             allow_debug: request.allow_debug,
+            allow_whole_map_view: request.allow_whole_map_view,
+            action_delay_frames: request.action_delay_frames,
         };
+        if setup.action_delay_frames > MAX_ACTION_DELAY_FRAMES {
+            return Err((
+                Error::InvalidOptions,
+                format!("action_delay_frames is at most {MAX_ACTION_DELAY_FRAMES}"),
+            ));
+        }
         let token = seat_token().map_err(|error| (Error::LoadFailed, error))?;
         self.load_game(setup, token, None)
             .map_err(|error| (Error::LoadFailed, error))
@@ -614,6 +655,8 @@ impl Session {
         let Some(player_id) = sim.houses().index_of(house) else {
             return Err("the seat's house is not in the house list".to_owned());
         };
+        let frame = raw::start::cell_frame(&scenario);
+        let start_raw = raw::start::start_raw(&scenario, frame);
         Ok(Game {
             scenario,
             setup,
@@ -625,6 +668,9 @@ impl Session {
             },
             started: connection.is_some(),
             end: None,
+            frame,
+            start_raw,
+            ledger: ActionLedger::default(),
         })
     }
 
@@ -759,7 +805,7 @@ impl Session {
     }
 
     fn request_observation(
-        &self,
+        &mut self,
         id: u32,
         connection: ConnId,
         admin: bool,
@@ -772,18 +818,97 @@ impl Session {
         if !game.started {
             return Handled::Reply(self.wrong_status(id, "observation"));
         }
+        if request.disable_fog && !game.setup.allow_whole_map_view {
+            return Handled::Reply(self.refuse(
+                id,
+                "disable_fog needs a match created with allow_whole_map_view",
+            ));
+        }
+        let seat = game.seat.connection == Some(connection);
         match request.game_loop {
             Some(game_loop) if self.realtime_frame().is_some() && game_loop > game.game_loop() => {
                 Handled::AwaitLoop {
                     id,
                     game_loop,
                     generation: self.generation,
+                    disable_fog: request.disable_fog,
+                    seat,
                 }
             }
-            _ => {
-                Handled::Reply(self.reply(id, response::Response::Observation(game.observation())))
-            }
+            _ => Handled::Reply(self.observation(id, self.generation, request.disable_fog, seat)),
         }
+    }
+
+    /// The game's command table and house actions for the seat (RFC 0002
+    /// section 8): checked now, sealed by the seat's next step.
+    fn action(
+        &mut self,
+        id: u32,
+        connection: ConnId,
+        request: &proto::RequestAction,
+    ) -> proto::Response {
+        if self.status() != proto::Status::InGame {
+            return self.wrong_status(id, "action");
+        }
+        let Some(game) = &mut self.game else {
+            return self.wrong_status(id, "action");
+        };
+        if game.seat.connection != Some(connection) {
+            return self.refuse(id, "action needs a seat's connection");
+        }
+        let result =
+            match raw::act::check_actions(&game.scenario, game.seat.player_id, &request.actions) {
+                Ok(checked) => {
+                    let result = checked
+                        .iter()
+                        .map(|checked| proto::ActionResult {
+                            action_id: checked.action.action_id,
+                            code: proto::ActionResultCode::ActionResultSuccess as i32,
+                            details: String::new(),
+                        })
+                        .collect();
+                    game.ledger.stage(checked);
+                    result
+                }
+                Err(result) => result,
+            };
+        self.reply(
+            id,
+            response::Response::Action(proto::ResponseAction { result }),
+        )
+    }
+
+    /// The rules' static tables (RFC 0002 section 14), for the match's rules.
+    fn data(
+        &self,
+        id: u32,
+        connection: ConnId,
+        admin: bool,
+        request: &proto::RequestData,
+    ) -> proto::Response {
+        match self.readable_game(id, connection, admin, "data") {
+            Ok(game) => {
+                let rules = &game.scenario.runtime.resources.rules;
+                let data = raw::data::data(rules, request);
+                self.reply(id, response::Response::Data(data))
+            }
+            Err(refusal) => refusal,
+        }
+    }
+
+    /// Read-only questions for the seat (RFC 0002 section 15).
+    fn query(&self, id: u32, connection: ConnId, request: &proto::RequestQuery) -> proto::Response {
+        let Some(game) = &self.game else {
+            return self.wrong_status(id, "query");
+        };
+        if !game.started {
+            return self.wrong_status(id, "query");
+        }
+        if game.seat.connection != Some(connection) {
+            return self.refuse(id, "query needs a seat's connection");
+        }
+        let answer = raw::query::query(&game.scenario, game.seat.player_id, request);
+        self.reply(id, response::Response::Query(answer))
     }
 
     fn step(
@@ -826,19 +951,41 @@ impl Session {
     fn advance(&mut self, frames: u64) -> Result<u64, String> {
         let game = self.game.as_mut().expect("advance needs a match");
         let ran = catch_unwind(AssertUnwindSafe(|| {
-            for _ in 0..frames {
+            for frame in 0..frames {
                 if game.end.is_some() {
                     break;
                 }
+                let game_loop = game.game_loop();
+                // The first frame seals what the seat sent since its last
+                // step: due on the next frame, plus the match's delay.
+                let commands = if frame == 0 {
+                    let due = game_loop + 1 + u64::from(game.setup.action_delay_frames);
+                    game.ledger.seal(game.seat.house, due)
+                } else {
+                    Vec::new()
+                };
+                let ledger = &mut game.ledger;
+                let mut observe_outcome =
+                    |command: &CommandEnvelope,
+                     from_player: bool,
+                     outcome: Result<(), CommandRefusal>| {
+                        ledger.outcome(command, from_player, outcome, game_loop + 1);
+                    };
                 game.scenario
                     .runtime
-                    .advance_frame_for_tooling(&[], SIM_TICK_MS)
+                    .advance_frame(
+                        &commands,
+                        SIM_TICK_MS,
+                        TickLane::Ordinary,
+                        &mut FrameEffects::default().with_command_outcome(&mut observe_outcome),
+                    )
                     .map_err(|error| {
                         format!(
                             "frame {} could not be finished: {}",
                             error.tick, error.cause
                         )
                     })?;
+                game.ledger.after_frame(game.game_loop());
                 game.end = game.ended();
             }
             Ok::<u64, String>(game.game_loop())
@@ -964,17 +1111,35 @@ impl Game {
         Some(End { reason, results })
     }
 
-    fn observation(&self) -> proto::ResponseObservation {
+    /// The observation of the current frame: the seat's view, or the whole
+    /// map's. `seat` drains the seat's action report into it; anyone else
+    /// reads the match without taking the seat's report.
+    fn observation(&mut self, disable_fog: bool, seat: bool) -> proto::ResponseObservation {
         let (player_result, end_reason) = match &self.end {
             Some(end) => (end.results.clone(), end.reason),
             None => (Vec::new(), proto::EndReason::Unspecified),
         };
+        let reader = if disable_fog {
+            Reader::WholeMap
+        } else {
+            Reader::Seat(self.seat.player_id)
+        };
+        let (player_common, raw_data) = raw::observe::observe(&self.scenario, reader, self.frame);
+        let (actions, action_errors) = if seat {
+            self.ledger.take_report()
+        } else {
+            (Vec::new(), Vec::new())
+        };
         proto::ResponseObservation {
             observation: Some(proto::Observation {
                 game_loop: self.game_loop(),
+                player_common,
+                raw_data: Some(raw_data),
             }),
             player_result,
             end_reason: end_reason as i32,
+            actions,
+            action_errors,
         }
     }
 
@@ -1071,6 +1236,9 @@ impl Game {
             build: Some(build_info()),
             debug_allowed: self.setup.allow_debug,
             max_game_loops: self.setup.max_game_loops,
+            start_raw: Some(self.start_raw.clone()),
+            whole_map_view_allowed: self.setup.allow_whole_map_view,
+            action_delay_frames: self.setup.action_delay_frames,
         }
     }
 }
@@ -1392,6 +1560,88 @@ mod tests {
             let refused = send(&mut session, false, step);
             assert!(refused.response.is_none() && !refused.error.is_empty());
             assert_eq!(session.game_loop(), Some(0));
+        });
+    }
+
+    fn observe(session: &mut Session) -> proto::ResponseObservation {
+        let observe = request::Request::Observation(proto::RequestObservation::default());
+        match send(session, false, observe).response {
+            Some(response::Response::Observation(observation)) => observation,
+            other => panic!("observation was answered with {other:?}"),
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the retail install: deploys the seat's MCV on a stock map"]
+    fn a_stepped_action_executes_on_the_frame_its_delay_names_and_is_echoed_once() {
+        on_game_stack(|| {
+            const DELAY: u32 = 3;
+            let mut session = session(&retail_dir());
+            let request::Request::CreateGame(mut create) = skirmish(9) else {
+                unreachable!()
+            };
+            create.action_delay_frames = DELAY;
+            let Some(response::Response::CreateGame(created)) =
+                send(&mut session, true, request::Request::CreateGame(create)).response
+            else {
+                panic!("create_game was refused");
+            };
+            let join = request::Request::JoinGame(proto::RequestJoinGame {
+                seat_token: created.seat_tokens[0].clone(),
+            });
+            send(&mut session, false, join);
+            let sealed_at = step(&mut session, 10);
+            let observation = observe(&mut session);
+            let raw = observation.observation.unwrap().raw_data.unwrap();
+            // The seat's country is drawn from the seed: either side's MCV.
+            let mcv = raw
+                .units
+                .iter()
+                .find(|unit| matches!(unit.unit_type.as_str(), "AMCV" | "SMCV" | "PCV"))
+                .unwrap_or_else(|| panic!("the seat starts with its MCV: {:?}", raw.units))
+                .tag;
+            let deploy = proto::Action {
+                action_id: 41,
+                action: Some(proto::action::Action::Order(proto::ActionRawOrder {
+                    command: 6,
+                    unit_tags: vec![mcv],
+                    ..Default::default()
+                })),
+            };
+            let act = request::Request::Action(proto::RequestAction {
+                actions: vec![deploy],
+            });
+            let Some(response::Response::Action(answer)) = send(&mut session, false, act).response
+            else {
+                panic!("action was refused");
+            };
+            assert_eq!(
+                answer.result[0].code(),
+                proto::ActionResultCode::ActionResultSuccess
+            );
+
+            // Sealed by the next step, for frame F + 1 + D: not before.
+            for _ in 0..DELAY {
+                step(&mut session, 1);
+                let early = observe(&mut session);
+                assert!(early.actions.is_empty(), "{:?}", early.actions);
+            }
+            assert_eq!(step(&mut session, 1), sealed_at + 1 + u64::from(DELAY));
+            let executed = observe(&mut session);
+            assert!(
+                executed.action_errors.is_empty(),
+                "{:?}",
+                executed.action_errors
+            );
+            assert_eq!(executed.actions.len(), 1);
+            assert_eq!(executed.actions[0].action_id, 41);
+            assert_eq!(
+                executed.actions[0].game_loop,
+                sealed_at + 1 + u64::from(DELAY)
+            );
+            assert_eq!(executed.actions[0].unit_tags, vec![mcv]);
+            // Reported once.
+            assert!(observe(&mut session).actions.is_empty());
         });
     }
 }
