@@ -200,14 +200,15 @@ pub struct ZoneGrid {
     native_bridge_source_size: Option<(i32, i32)>,
     /// The topology of the map as a match starts it, kept for readers that
     /// compare the live map against frame 0 (RFC 0002 section 7,
-    /// `StartRaw.zones` against the current cell). The load-time build
-    /// (`MapClass::Resize @ 0x00565C10`) takes it first; a headless load
-    /// retakes it after its post-map step (crates, bridge restamping,
-    /// [`Self::capture_frame_zero`]), so it is the frame-0 map the match
-    /// plays. Every later
-    /// [`Self::rebuild_base_connectivity_preserving_hierarchy`] replaces
-    /// `base_topology`, never this copy. A saved and loaded world has none:
-    /// `None`, and the frame-0 comparison reports no zone change.
+    /// `StartRaw.zones` against the current cell). A build publishes its own
+    /// (`MapClass::Resize @ 0x00565C10`); a headless load retakes it after
+    /// its post-map step (crates, bridge restamping,
+    /// [`Self::capture_frame_zero`]). The incremental rebuilds leave it
+    /// alone, and a full rebuild carries the replaced grid's value over,
+    /// absent included ([`Self::replacing`]), so it stays the frame-0 map the
+    /// match plays. A grid restored from a save has none (see
+    /// `Deserialize`), and the rebuilds after the restore keep none: the
+    /// frame-0 comparison then reports no zone change.
     frame_zero: Option<zone_build::BaseZoneTopology>,
     /// `Some(signed_levels)` while `base_topology` and `maps` are exactly what
     /// [`Self::rebuild_base_connectivity_preserving_hierarchy`] last produced
@@ -708,6 +709,18 @@ impl ZoneGrid {
         self.frame_zero = Some(self.base_topology.clone());
     }
 
+    /// This newly built grid in place of `previous`, the grid a full rebuild
+    /// replaces: its zones are the live map's, its frame-0 baseline is
+    /// exactly the replaced grid's, absent included. Only with no previous
+    /// grid (the load's first build) is the build's own publication the
+    /// baseline.
+    pub(crate) fn replacing(mut self, previous: Option<ZoneGrid>) -> Self {
+        if let Some(previous) = previous {
+            self.frame_zero = previous.frame_zero;
+        }
+        self
+    }
+
     /// Whether the live base topology still equals the one the load published,
     /// so no `Zone.<MovementZone>` number changed anywhere. One linear pass
     /// over the retained planes; a reader can skip its per-cell zone work when
@@ -723,10 +736,9 @@ impl ZoneGrid {
 
     /// The frame-0 zone number of `coord` for `movement_zone`: the same raw-row
     /// projection [`Self::get_zone_id_nonbridge_native`] makes, over the
-    /// topology `MapClass::Resize @ 0x00565C10` published at load. RFC 0002
-    /// section 7 compares a cell's current `Zone.<MovementZone>` with this to
-    /// report `TerrainChange`s. `None` when the world was loaded from a save,
-    /// which keeps no load-time topology.
+    /// frame-0 baseline (see the field). RFC 0002 section 7 compares a cell's
+    /// current `Zone.<MovementZone>` with this to report `TerrainChange`s.
+    /// `None` only for a grid with no baseline.
     pub fn frame_zero_zone_id_native(
         &self,
         coord: (u16, u16),

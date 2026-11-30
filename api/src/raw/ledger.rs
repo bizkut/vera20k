@@ -7,7 +7,7 @@
 //! (`FrameEffects::with_command_outcome`, E4): this ledger matches each
 //! dispatched command to the action it came from and keeps nothing else.
 
-use vera20k_core::sim::command::{ArchiveRecord, Command, CommandEnvelope, CommandRefusal};
+use vera20k_core::sim::command::{CommandEnvelope, CommandRefusal};
 use vera20k_core::sim::intern::InternedId;
 
 use super::act::{CheckedAction, command_unit, refusal_code};
@@ -204,28 +204,9 @@ fn order_row(action: &proto::Action) -> u32 {
 /// A unit's order is matched by house, frame, kind and unit, not by its
 /// payload: the game rewrites a group Move's or attack-move's destination
 /// cell per member before the receiver runs it (the formation spread,
-/// `0x0064CDA0`). A rally point or a building's archived object goes to the
-/// receiver as each producer's native ARCHIVE record (`ArchiveRecord`, the
-/// event constructor's writes at `0x004C67AC..0x004C67D4`) under the record's
-/// own header: matched by frame and producer, the first record answering for
-/// the order. Commands that name no single unit must be the same.
+/// `0x0064CDA0`). Commands that name no single unit must be the same.
 fn same_command(sent: &CommandEnvelope, dispatched: &CommandEnvelope) -> bool {
-    if sent.execute_tick != dispatched.execute_tick {
-        return false;
-    }
-    if let Command::SynchronizedRecord { record } = &dispatched.payload {
-        let Some(producer) =
-            ArchiveRecord::decode(record).and_then(|archive| u64::try_from(archive.entity_id).ok())
-        else {
-            return false;
-        };
-        return match &sent.payload {
-            Command::SetRally { producer_ids, .. } => producer_ids.contains(&producer),
-            Command::ArchiveObject { entity_id, .. } => *entity_id == producer,
-            _ => false,
-        };
-    }
-    if sent.owner != dispatched.owner {
+    if sent.owner != dispatched.owner || sent.execute_tick != dispatched.execute_tick {
         return false;
     }
     match command_unit(&sent.payload) {
@@ -239,9 +220,7 @@ fn same_command(sent: &CommandEnvelope, dispatched: &CommandEnvelope) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use vera20k_core::sim::command::{
-        ARCHIVE_OPCODE, ArchiveRecord, Command, CommandEnvelope, CommandRecord, MegaMissionTarget,
-    };
+    use vera20k_core::sim::command::{Command, CommandEnvelope};
     use vera20k_core::sim::intern::InternedId;
 
     use super::{ActionLedger, CheckedAction};
@@ -279,41 +258,5 @@ mod tests {
         assert!(errors.is_empty(), "{errors:?}");
         assert_eq!(executed.len(), 1);
         assert_eq!(executed[0].unit_tags, vec![11, 12]);
-    }
-
-    #[test]
-    fn a_rally_point_dispatched_as_its_producers_archive_record_is_reported_executed() {
-        let house = InternedId::from_index(3);
-        let mut ledger = ActionLedger::default();
-        ledger.stage(vec![CheckedAction {
-            action: proto::Action {
-                action_id: 7,
-                action: None,
-            },
-            units: vec![21],
-            commands: vec![Command::SetRally {
-                rx: 40,
-                ry: 41,
-                producer_ids: vec![21],
-            }],
-        }]);
-        ledger.seal(house, 9);
-        // Admission turns the order into the producer's ARCHIVE record, whose
-        // envelope carries no house of its own.
-        let mut record = CommandRecord::encode(ARCHIVE_OPCODE, 0, 9, &[]).unwrap();
-        ArchiveRecord {
-            house_id: 0,
-            frame: 9,
-            entity_id: 21,
-            target: MegaMissionTarget::Cell { x: 40, y: 41 },
-        }
-        .write_into(&mut record)
-        .unwrap();
-        ledger.outcome(&CommandEnvelope::synchronized(record, 9), true, Ok(()), 9);
-        ledger.after_frame(9);
-        let (executed, errors) = ledger.take_report();
-        assert!(errors.is_empty(), "{errors:?}");
-        assert_eq!(executed.len(), 1);
-        assert_eq!(executed[0].action_id, 7);
     }
 }

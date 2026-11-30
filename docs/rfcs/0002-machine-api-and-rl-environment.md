@@ -1112,9 +1112,11 @@ What implementing changed in the plan, and what phase 2 leaves:
   observation reads an object in one call for its `seen` fields and one for its `own` fields,
   and the event stream's per-frame readability pass in one call per object. `scale_test` (dev
   profile, 20,132 objects, 11,255 listed for the seat): frame 314–356 ms, observation 238–249
-  ms, event pass 23 ms per frame. The same reads one property at a time took 819 ms against
-  176 ms. What remains is the per-property reader (about 280 ns each: name dispatch and a type
-  lookup per property); dispatch by property ID and the budgets of section 26 are phase 3's.
+  ms, event pass 23 ms per frame. Reading the `seen` and `own` property lists of every listed
+  object, without building units, took 176 ms through `get_many` and 819 ms one property at a
+  time through `get`. What remains is the per-property reader (about 280 ns each: name dispatch
+  and a type lookup per property); dispatch by property ID and the budgets of section 26 are
+  phase 3's.
 - **`paired_world_test`** pins what the public engine allows: two matches from one seed observe
   alike, and a whole-map read changes nothing. Two worlds that differ only in hidden state need the
   debug writes of phase 3.
@@ -1123,7 +1125,7 @@ What implementing changed in the plan, and what phase 2 leaves:
   radar's deduplication; `EFFECT_KIND_PSYCHIC_REVEAL` (no lifetime in the simulation) and the gap
   generator's owner; an event's previous owner; the `screen` class for other houses' objects;
   abilities' footprint and minimap fields. `RATE_LIMITED` counts one batch, not every batch staged
-  for a frame. A rally order over several factories reports the first factory's verdict.
+  for a frame.
 - **Seat facts from the launch.** The seat's color comes from its launch row
   (`Game_GetLinkedColor @ 0x0069A310`); an official map's title and limits come from the Choose
   Map list.
