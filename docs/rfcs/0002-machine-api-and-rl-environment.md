@@ -257,7 +257,7 @@ So for orders the shortest observe-act-observe-effect loop is two frames; select
 
 **Waits.** The end-of-match voice wait (`OutcomeWaitBoundary`) is a client effect the server does not install, so headless frames never wait on audio.
 
-**Decision rate.** `pyvera` defaults `step_mul` to 15, one decision a game second: three a second of wall time in a room at speed 1 (45 frames a second). It is a default to tune, not a limit of the protocol.
+**Decision rate.** `step` counts and `step_mul` are in logic frames, never in host ticks or wall time. `pyvera` defaults `step_mul` to 15: one decision a game second. In wall time that is three decisions a second in a room at speed 1 (45 frames a second), which is close to `pysc2`'s default at SC2's usual speed (8 loops at 22.4 a second). In game time it is half `pysc2`'s rate (8 of 16 loops a game second); an agent that needs finer control lowers it to 5 to 8. It is a default to tune, not a limit of the protocol.
 
 ### 6. What a seat may know
 
