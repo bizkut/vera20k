@@ -92,8 +92,10 @@ fn radar_events(sim: &Simulation) -> Vec<RadarEventRequest> {
         .collect()
 }
 
-const OPENED: RadarEventRequest =
-    RadarEventRequest::new(RadarEventType::ConstructionComplete, SITE.0, SITE.1);
+/// The type-12 radar event the owning computer house's client creates.
+fn opened(house: InternedId) -> RadarEventRequest {
+    RadarEventRequest::for_house(RadarEventType::ConstructionComplete, house, SITE.0, SITE.1)
+}
 
 /// The cells the computer house's Iron Curtain shows the current house.
 fn alternate_cells(sim: &Simulation, id: u64, viewer: InternedId) -> Vec<(u16, u16)> {
@@ -127,7 +129,8 @@ fn a_computer_houses_opening_shows_the_current_house_its_sight_until_it_dies() {
             .building_art
             .actually_placed()
     );
-    assert_eq!(radar_events(&sim), [OPENED]);
+    let russians = sim.interner.get("Russians").expect("the computer house");
+    assert_eq!(radar_events(&sim), [opened(russians)]);
     let keys: Vec<_> = sim
         .fog
         .alternate_sight_admissions_for_test()
@@ -239,7 +242,7 @@ fn captures_keep_the_sight_and_a_shroud_reset_shows_it_again() {
         sim.substrate.entities.get(id).unwrap().owner(),
         confederation
     );
-    assert_eq!(radar_events(&sim), [OPENED]);
+    assert_eq!(radar_events(&sim), [opened(confederation)]);
     assert_eq!(sim.fog.alternate_sight_admissions_for_test(), &admitted);
 
     // A whole-map reveal, then a reset: the reset covers the map again except

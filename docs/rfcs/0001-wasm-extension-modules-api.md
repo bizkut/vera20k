@@ -268,7 +268,7 @@ struct Order {            // 24 bytes followed by count unit handles (i64): inpu
     kind: i32,            // 0   Command (8.3)
     count: i32,           // 4   Number of units following
     target: i64,          // 8   Object or cell reference, 0 for none
-    value: i64,           // 16  Type reference where listed in the command table (8.3), otherwise 0
+    value: i64,           // 16  Type reference where listed in the command table (8.3), the plain factory kind of rows 27/31 or row 28's 0/1 switch, otherwise 0
 }
 struct ProjectileSpec {   // 48 bytes: variable data for CreateProjectile and one entry in a Fire shot plan
     type: i32,            // 0   Projectile type ID
@@ -1108,6 +1108,7 @@ Properties are grouped by reference kind. A property's ID is its position in the
 | 229 | 7.10 Client nodes (0.0.25) | 229 `Backdrop` |
 | 230 | 7.1 Objects (0.2.0) | 230 `ImageOverride` |
 | 231..234 | 0.3.0: 7.2 modifiable, 7.5 houses, 7.7 types | 231 `BuildTimeMultiplier`, 232 `IgnorePrerequisites`, 233 `InstantProduction`, 234 `ProductionQueued` |
+| 235..260 | 7.1 Objects (RFC 0002 section 7) | 235 `SubCell`, 236 `BuildProgress`, 237 `QueuedMission`, 238 `SuspendedMission`, 239 `ArchiveTarget`, 240 `WeaponCooldownFrames`, 241 `Weapon`, 242 `SecondaryWeaponType`, 243 `SightRange`, 244 `SensorRange`, 245 `DetectsCloak`, 246 `DetectsDisguise`, 247 `RallyPoint`, 248 `PrimaryFactory`, 249 `Repairing`, 250 `Selling`, 251 `MindControlledBy`, 252 `SpawnCount`, 253 `SlaveCount`, 254 `IronCurtainFrames`, 255 `EmpFrames`, 256 `BerserkFrames`, 257 `Temporal`, 258 `ForceShieldFrames`, 259 `HarvestState`, 260 `Dock` |
 
 `TargetArmor` (7.2, preview) has no ID: it is not implemented in 0.1.0.
 
@@ -1168,6 +1169,25 @@ Properties of a `Techno`. Only the final row supports modifiers.
 | `DoorOpen` | bool | W | seen | v1 (writing preview) | Whether the factory exit door is open. `Unsupported` for buildings without an exit door and for other objects. Writing 1 or 0 holds a war factory's or gate's door drawn open or shut, −1 lets it show its own state again; the door, production, the exit and a gate's passage run on, and a read still answers the door's own state. A vehicle's door has no picture: `Unsupported` |
 | `Animating` | bool | W | seen | v1 (writing later) | Whether the building's working animation is active. `Unsupported` for other objects. Writing changes the displayed state without starting production or dispatching a unit |
 | `ImageOverride` | ref (type) | W | seen | preview | The TechnoType the object is drawn as, 0 for its own: its model or infantry image, palette and house colour as that type's; what the object is and does stays its own. Only a type of the object's category, and no building; another returns `Refused`. Kept through a conversion, dropped when the object leaves the game. Saved and hashed. An infantry image draws with the object's own art `Sequence=` frames, so one of another sequence may show a wrong frame or none in some poses |
+| `SubCell` | int | R | own | v1 | Which infantry spot of the cell: 0 centre, 1..4. `Unsupported` for a non-infantryman and for one built in limbo. VERA's cache of the choice `CellClass::PlaceInfantryInCell @ 0x00481180` makes |
+| `BuildProgress` | int 0..100 | R (derived) | own | v1 | A building's build-up animation, from its shared StageClass step (`BuildingClass::UpdateAnimation @ 0x004509D0`) against its construction control; 100 when not building up. `Unsupported` for other objects |
+| `QueuedMission`, `SuspendedMission` | enum `Mission` | R | own | v1 | The mission owner's queued (`+0xB4`) and suspended (`+0xB0`) slots; 255 for no mission, as `Mission` |
+| `ArchiveTarget` | ref | R | own | v1 | `TechnoClass::ArchiveTarget` (`Techno+0x218`, `Set_ArchiveTarget @ 0x0070C610`): a building's archived object or cell, a harvester's ore cell |
+| `WeaponCooldownFrames` | int | R | own | v1 | Frames until the rearm timer (`Techno+0x2EC`) has run out; 0 once rearmed |
+| `Weapon`, `SecondaryWeaponType` | ref (weapon) | R | own | v1 | The weapon `GetCurrentWeapon @ 0x0070E1A0` picks and slot 1 of GetWeapon (`0x0070E140`), as its type; 0 without one. `SecondaryWeaponType` because `SecondaryWeapon` is the 7.2 override's name |
+| `SightRange` | int | R | own | v1 | The retained type `Sight=` in cells. Elevation, the veteran sight bonus and a module's range override are not included |
+| `SensorRange`, `DetectsCloak`, `DetectsDisguise` | int, bool, bool | R | own | v1 | The type's `SensorsSight=` in cells and its `Sensors=` and `DetectDisguise=` flags |
+| `RallyPoint` | ref (cell) | R | own | v1 | A factory's rally point, its ArchiveTarget (`BuildingClass::SetRallyPoint @ 0x00443860`); 0 for none. `Unsupported` for other objects |
+| `PrimaryFactory` | bool | R | own | v1 | The building's native primary flag (`TechnoClass+0x3D3`). `Unsupported` for other objects |
+| `Repairing`, `Selling` | bool | R | own | v1 | The building repair byte (`Building+0x6E8`) and the effective Selling mission (`MissionClass::Get_Mission @ 0x005B3040`). `Unsupported` for other objects |
+| `MindControlledBy` | ref (object) | R | own | v1 | The controller (`Techno+0x2C0`), 0 for none. Its victims are found with a `MindControlledBy =` clause |
+| `SpawnCount`, `SlaveCount` | int | R | own | v1 | The `SpawnManagerClass` (`Techno+0x2D0`) alive spawns and `SlaveManagerClass` (`Techno+0x2D8`) held slaves |
+| `IronCurtainFrames`, `ForceShieldFrames` | int | R | own | v1 | Frames left on the `TechnoClass::IronCurtain @ 0x0070E2B0` timer, for the kind the Force Shield byte (`+0x1C4`) names |
+| `EmpFrames` | int | R | own | v1 | Frames left on the EMP counter (`Techno+0x504`) |
+| `BerserkFrames` | int | R | own | v1 | Frames left on the Psychedelic time (`Techno+0x29C`) |
+| `Temporal` | bool | R | own | v1 | A temporal erase chain heads at it (`Techno+0x278`) |
+| `HarvestState` | int | R | own | v1 | A harvester's cycle (the native harvest handler cursor). `Unsupported` for a non-harvester |
+| `Dock` | ref (object) | R | own | v1 | A harvester's docking contact (`Techno+0x418`): the refinery it docked with, 0 for none. `Unsupported` for a non-harvester |
 | Modifiable properties | See 7.2 | | | | Modifiable |
 
 ### 7.2 Modifiable properties
@@ -1590,8 +1610,12 @@ Where numbers are omitted, the interface definition assigns values in declaratio
 | 25 | `Enter` | Object | — | Units |
 | 26 | `Harvest` | Cell | — | Harvester |
 | 27 | `TakeProduct` | — | Factory kind (index of `Factory.<Kind>`: 0 `Building` … 5 `Aircraft`) | None |
+| 28 | `SetOnline` | — | `0` off, `1` on (a plain switch, not a reference) | Building |
+| 29 | `ArchiveObject` | Object | — | Building |
+| 30 | `CancelAllProduction` | — | Type reference | None |
+| 31 | `CycleProducer` | — | Factory kind (index of `Factory.<Kind>`: 0 `Building` … 5 `Aircraft`) | None |
 
-`Scatter` moves units a short distance aside, as the scatter key does. `TogglePrimaryFactory` toggles a factory's primary flag, as clicking a factory that is not primary does. `Enter` boards a transport or enters a bunker, repair depot, refinery or Grinder, as clicking it does.
+`Scatter` moves units a short distance aside, as the scatter key does. `TogglePrimaryFactory` toggles a factory's primary flag, as clicking a factory that is not primary does. `Enter` boards a transport or enters a bunker, repair depot, refinery or Grinder, as clicking it does. `SetOnline` is the native On/Off Line event (opcodes 0x01/0x02, `EventClass::Execute` branches `0x004C6CF0`/`0x004C6D4D` -> `GoOnline 0x00452260`/`GoOffline 0x00452360`) of the listed building; the switch is its direction. `ArchiveObject` is the ARCHIVE event naming an object (opcode 0x1E, `EventClass::Execute` `0x004C6DAA..0x004C6DDE` -> `Set_ArchiveTarget 0x0070C610`): a non-factory building's Move click over that object (`BuildingClass::ClickedAction @ 0x00443410`). `CancelAllProduction` is ABANDON_ALL (opcode 46 -> `HouseClass::Abandon_Production @ 0x004FAA10`): every queued copy of the type is cancelled, where row 11 cancels one. `CycleProducer` cycles the active producer of the factory kind (`Command::CycleProducerFocus`, `cycle_active_producer_for_owner_category`), as VERA's sidebar does.
 
 ## 9. Version 1 inventory
 
@@ -1605,7 +1629,7 @@ Tables with a tier column follow that column. This section covers the rest. Each
 | TechnoType properties | `Name`, `Category`, `Buildable`, `Strength`, `Cost`, `Points`, `Soylent`, `Speed`, `ROT`, `Crushable`, `Selfhealing`, `Explodes`, `Power`, `Sight`, `Ammo`, `InitialAmmo`, `Storage`, `Passengers`, `SizeLimit`, `TechLevel` | The rest |
 | Weapon properties | `Name`, `Damage`, `ROF`, `Burst`, `MinimumRange`, `Range` | The rest |
 | Warhead properties | `Name`, `CellSpread`, `PercentAtMax`, `Wall`, `Wood`, `Sparky`, `Fire`, `Conventional`, `Rocker`, `InfDeath` | The rest |
-| Name kinds | `TechnoType`, `Weapon`, `Warhead`, `Projectile`, `Anim`, `VoxelAnim`, `ParticleSystem`, `SuperWeapon`, `Country`, `TeamType`, `Variable`, `ModuleAction`, `Property`, `ActionKind`, `String`, `ModuleEvent`. Phase 2: `Notify`, `Hotkey` | The rest. `Armor` previews with `TargetArmor` |
+| Name kinds | `TechnoType`, `Weapon`, `Warhead`, `Projectile`, `Anim`, `VoxelAnim`, `ParticleSystem`, `SuperWeapon`, `Armor`, `Country`, `TeamType`, `Variable`, `ModuleAction`, `Property`, `ActionKind`, `String`, `ModuleEvent`. Phase 2: `Notify`, `Hotkey` | The rest |
 | Search scopes | `Objects` (no projectiles), `Houses` (no area, type or owner filter), `Cells`, `Types` (TechnoType, Weapon and Warhead, no area or owner filter), `Modifiers`, `SuperWeapons` | The rest |
 | Commands | All in 8.3 except the right column | `EjectBunker` |
 | Client node properties | All in 7.10 except the right column | Properties only of `Decoration`, `ItemProgress`, writing `Items` of a `CameoGrid` |

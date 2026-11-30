@@ -2,7 +2,9 @@
 //! house (RFC 0002 section 8, "Checks", and section 9).
 //!
 //! An action is the engine's own command table row (RFC 0001 appendix 8.3)
-//! plus the two house actions, `Cheer` and `Resign`. Checking is the module
+//! plus the house actions: `Cheer`, `Resign` and `Diplomacy` (the Allies
+//! box's `Command::Ally`, admitted by
+//! [`vera20k_core::sim::house_diplomacy::alliance_change_allowed`]). Checking is the module
 //! `order`/`client_send_order` check applied to a seat: the house is the
 //! seat's, target and value kinds fit the row, every unit entry is the
 //! seat's object, a named target is readable now
@@ -17,6 +19,7 @@ use vera20k_core::rules::ruleset::RuleSet;
 use vera20k_core::sim::command::{Command, CommandRefusal};
 use vera20k_core::sim::ext_modules::client_reads::{self, ClientView};
 use vera20k_core::sim::ext_modules::{check_client_order, client_cell_ref, house_ref, type_ref};
+use vera20k_core::sim::house_diplomacy::{AlliesBoxSwitches, alliance_change_allowed, allies_box};
 use vera20k_core::sim::intern::InternedId;
 use vera20k_core::sim::world::Simulation;
 use vera20k_wasm_ext::{NAME_SUPER_WEAPON, NAME_TECHNO_TYPE, Order, Status};
@@ -42,7 +45,9 @@ type Failure = (proto::ActionResultCode, String);
 /// Checks `actions` for `seat` (RFC 0002 section 8, "Checks") and returns
 /// each one's commands, in order. A batch is admitted whole or not at all:
 /// when one action fails, every result is returned in action order, the
-/// failed action with its own code and the others `BatchRejected`.
+/// failed action with its own code and the others `BatchRejected`; a batch
+/// whose commands would exceed the frame's command list is refused whole
+/// with `RateLimited` (section 8, "Limits").
 pub(crate) fn check_actions(
     scenario: &HeadlessScenario,
     seat: u32,
@@ -89,6 +94,26 @@ pub(crate) fn check_actions(
                     checked.action.action_id,
                     proto::ActionResultCode::ActionResultBatchRejected,
                     "another action in this batch was refused",
+                ),
+                Err(failure) => failure,
+            })
+            .collect());
+    }
+    // RFC 0002 section 8, "Limits": the batch must fit the frame's command
+    // list whole; it is never split.
+    let native: usize = outcomes
+        .iter()
+        .filter_map(|outcome| outcome.as_ref().ok())
+        .map(|checked| native_command_count(&checked.commands))
+        .sum();
+    if native > frame_command_capacity(sim) {
+        return Err(outcomes
+            .into_iter()
+            .map(|outcome| match outcome {
+                Ok(checked) => result(
+                    checked.action.action_id,
+                    proto::ActionResultCode::ActionResultRateLimited,
+                    "the batch does not fit the frame's command capacity",
                 ),
                 Err(failure) => failure,
             })
@@ -178,8 +203,74 @@ fn check_action(context: &Context<'_>, action: &proto::Action) -> Result<Checked
             units: Vec::new(),
             commands: vec![Command::Destruct],
         }),
+        proto::action::Action::Diplomacy(diplomacy) => check_diplomacy(context, action, diplomacy),
         proto::action::Action::Order(order) => check_raw_order(context, action, order),
     }
+}
+
+/// `ActionDiplomacy` (RFC 0002 section 8, "House and session actions"): the
+/// Allies box's `Ally 0x00731840`, admitted only where the seat's Diplomacy
+/// dialog offers an enabled box ([`allies_box`]; no WOL Quick Co-op offline;
+/// the update `0x00658330` hides a defeated House's box) and the match allows
+/// changing alliances ([`alliance_change_allowed`]).
+fn check_diplomacy(
+    context: &Context<'_>,
+    action: &proto::Action,
+    diplomacy: &proto::ActionDiplomacy,
+) -> Result<CheckedAction, Failure> {
+    let index = diplomacy.player_id as usize;
+    let sim = context.sim;
+    let Some(target) = sim.houses().order().get(index).copied() else {
+        return Err(failure(
+            proto::ActionResultCode::ActionResultInvalidArgument,
+            format!("house {} names no house in this match", diplomacy.player_id),
+        ));
+    };
+    let seat_inactive = sim
+        .houses()
+        .get(&context.house)
+        .is_none_or(|house| house.is_defeated());
+    let target_defeated = sim
+        .houses()
+        .get(&target)
+        .is_none_or(|house| house.is_defeated());
+    let offered = allies_box(
+        sim.session(),
+        sim.houses(),
+        sim.interner(),
+        context.rules,
+        context.house,
+        target,
+        AlliesBoxSwitches {
+            allies_allowed: context.rules.general.allies_allowed,
+            // WOL Quick Co-op is an online mode; a server match is offline.
+            quick_coop: false,
+            viewer_inactive: seat_inactive,
+        },
+    );
+    if offered != Some(true) || target_defeated {
+        return Err(failure(
+            proto::ActionResultCode::ActionResultNotPermitted,
+            "the seat's Diplomacy dialog offers no Allies box for that house",
+        ));
+    }
+    if !alliance_change_allowed(sim.session(), context.rules) {
+        return Err(failure(
+            proto::ActionResultCode::ActionResultNotPermitted,
+            "this match does not allow changing alliances",
+        ));
+    }
+    let house_index = i32::try_from(index).map_err(|_| {
+        failure(
+            proto::ActionResultCode::ActionResultInvalidArgument,
+            format!("house {} is not an addressable house", diplomacy.player_id),
+        )
+    })?;
+    Ok(CheckedAction {
+        action: action.clone(),
+        units: Vec::new(),
+        commands: vec![Command::Ally { house_index }],
+    })
 }
 
 fn check_raw_order(
@@ -285,7 +376,7 @@ fn check_raw_order(
 
 /// What the command table row takes in `target` (RFC 0001 appendix 8.3).
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum TargetSpec {
+pub(super) enum TargetSpec {
     None,
     Cell,
     Object,
@@ -295,7 +386,7 @@ enum TargetSpec {
 
 /// What the row takes in `value`.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ValueSpec {
+pub(super) enum ValueSpec {
     None,
     /// A TechnoType reference.
     Techno,
@@ -305,12 +396,16 @@ enum ValueSpec {
     SuperWeapon,
     /// Row 27: a factory kind, 2 Infantry to 5 Aircraft.
     FactoryKind,
+    /// Row 31: a factory kind, 0 Building to 5 Aircraft.
+    ProducerKind,
+    /// Row 28: a plain 0-off/1-on switch.
+    Switch,
 }
 
 /// The command table's row: target, value, and whether it lists units.
 /// `None` for row 15, which this engine does not run, and every unknown row
 /// (RFC 0001 appendix 8.3).
-const fn row_spec(row: u32) -> Option<(TargetSpec, ValueSpec, bool)> {
+pub(super) const fn row_spec(row: u32) -> Option<(TargetSpec, ValueSpec, bool)> {
     use TargetSpec as T;
     use ValueSpec as V;
     Some(match row {
@@ -323,8 +418,52 @@ const fn row_spec(row: u32) -> Option<(TargetSpec, ValueSpec, bool)> {
         19 => (T::Cell, V::SuperWeapon, false),
         22 => (T::Cell, V::None, false),
         27 => (T::None, V::FactoryKind, false),
+        28 => (T::None, V::Switch, true),
+        29 => (T::Object, V::None, true),
+        30 => (T::None, V::Techno, false),
+        31 => (T::None, V::ProducerKind, false),
         _ => return None,
     })
+}
+
+/// The row's name in the command table (RFC 0001 appendix 8.3); empty for
+/// an unknown row.
+pub(super) const fn row_name(row: u32) -> &'static str {
+    match row {
+        0 => "Move",
+        1 => "MoveToObject",
+        2 => "Stop",
+        3 => "Attack",
+        4 => "AttackMove",
+        5 => "Guard",
+        6 => "DeployMcv",
+        7 => "UndeployBuilding",
+        8 => "SetRally",
+        9 => "QueueProduction",
+        10 => "SuspendProduction",
+        11 => "CancelProductionByType",
+        12 => "PlaceReadyBuilding",
+        13 => "SellBuilding",
+        14 => "ToggleRepair",
+        15 => "EjectBunker",
+        16 => "UnloadPassengers",
+        17 => "CaptureBuilding",
+        18 => "PlantC4",
+        19 => "LaunchSuperWeapon",
+        20 => "ToggleInfantryDeploy",
+        21 => "ForceAttackCell",
+        22 => "SellWallAtCell",
+        23 => "Scatter",
+        24 => "TogglePrimaryFactory",
+        25 => "Enter",
+        26 => "Harvest",
+        27 => "TakeProduct",
+        28 => "SetOnline",
+        29 => "ArchiveObject",
+        30 => "CancelAllProduction",
+        31 => "CycleProducer",
+        _ => "",
+    }
 }
 
 /// The row's `target` as a reference: a cell or the object's stable id.
@@ -381,7 +520,8 @@ fn object_target(tag: u64, view: &ClientView<'_>) -> Result<i64, Failure> {
     Ok(reference)
 }
 
-/// The row's `value`: a type reference, or row 27's plain factory kind.
+/// The row's `value`: a type reference, the plain factory kind of rows 27
+/// and 31, or row 28's plain 0/1 switch.
 fn encode_value(
     order: &proto::ActionRawOrder,
     spec: ValueSpec,
@@ -398,6 +538,28 @@ fn encode_value(
         (ValueSpec::FactoryKind, _) => Err(failure(
             proto::ActionResultCode::ActionResultInvalidArgument,
             "the row takes a factory kind",
+        )),
+        (ValueSpec::ProducerKind, Some(Raw::FactoryKind(kind))) => match *kind {
+            0..=5 => Ok(i64::from(*kind)),
+            _ => Err(failure(
+                proto::ActionResultCode::ActionResultInvalidArgument,
+                "the row takes a factory kind 0 to 5",
+            )),
+        },
+        (ValueSpec::ProducerKind, _) => Err(failure(
+            proto::ActionResultCode::ActionResultInvalidArgument,
+            "the row takes a factory kind",
+        )),
+        (ValueSpec::Switch, Some(Raw::FactoryKind(switch))) => match *switch {
+            0 | 1 => Ok(i64::from(*switch)),
+            _ => Err(failure(
+                proto::ActionResultCode::ActionResultInvalidArgument,
+                "the row takes 0 (off) or 1 (on)",
+            )),
+        },
+        (ValueSpec::Switch, _) => Err(failure(
+            proto::ActionResultCode::ActionResultInvalidArgument,
+            "the row takes a 0/1 switch",
         )),
         (
             ValueSpec::Techno | ValueSpec::Building | ValueSpec::SuperWeapon,
@@ -509,6 +671,32 @@ fn failure(code: proto::ActionResultCode, details: impl Into<String>) -> Failure
     (code, details.into())
 }
 
+/// The native command records a batch consumes (RFC 0002 section 8,
+/// "Limits"): one per command, and one per producer for a rally order (the
+/// `ARCHIVE` record `prepare_local_command` builds for each producer).
+fn native_command_count(commands: &[Command]) -> usize {
+    commands
+        .iter()
+        .map(|command| match command {
+            Command::SetRally { producer_ids, .. } => producer_ids.len(),
+            _ => 1,
+        })
+        .sum()
+}
+
+/// The frame's command-list bound for the match's topology
+/// (`sim::command_queue`, RFC 0002 section 8 "Limits").
+fn frame_command_capacity(sim: &Simulation) -> usize {
+    use vera20k_core::sim::command_queue::{
+        NETWORK_SOURCE_COMMAND_CAPACITY, SINGLE_PLAYER_COMMAND_CAPACITY,
+    };
+    if sim.session().execution_topology().is_lockstep() {
+        NETWORK_SOURCE_COMMAND_CAPACITY
+    } else {
+        SINGLE_PLAYER_COMMAND_CAPACITY
+    }
+}
+
 fn result(
     action_id: u32,
     code: proto::ActionResultCode,
@@ -529,12 +717,14 @@ mod tests {
     use crate::raw::{Reader, fixture, seat_view};
     use vera20k_core::headless_scenario::{HeadlessScenario, SIM_TICK_MS};
     use vera20k_core::sim::command::{Command, CommandEnvelope, CommandRefusal};
+    use vera20k_core::sim::command_queue::SINGLE_PLAYER_COMMAND_CAPACITY;
     use vera20k_core::sim::ext_modules::client_reads;
     use vera20k_core::sim::intern::InternedId;
     use vera20k_core::sim::production::{
         ProductionCategory, placement_preview_for_owner_with_overlays, ready_buildings_for_owner,
     };
     use vera20k_core::sim::world::{FrameEffects, TickLane};
+    use vera20k_core::skirmish_launch::LaunchCountry;
 
     /// A command table row as the test writes it.
     #[derive(Clone)]
@@ -764,7 +954,7 @@ mod tests {
                 .cloned()
                 .expect("retail superweapons");
 
-            // Rows 0 to 27, 15 excepted (it is not supported).
+            // Rows 0 to 31, 15 excepted (it is not supported).
             let rows = vec![
                 OrderAction::new(0, 0).cell(mx, my).units(&[mcv]),
                 OrderAction::new(1, 1).tag(mcv).units(&[mcv]),
@@ -793,6 +983,10 @@ mod tests {
                 OrderAction::new(25, 25).tag(mcv).units(&[mcv]),
                 OrderAction::new(26, 26).cell(mx, my).units(&[mcv]),
                 OrderAction::new(27, 27).factory(3),
+                OrderAction::new(28, 28).factory(1).units(&[mcv]),
+                OrderAction::new(29, 29).tag(mcv).units(&[mcv]),
+                OrderAction::new(30, 30).kind("GAPOWR"),
+                OrderAction::new(31, 31).factory(3),
             ];
             let actions: Vec<proto::Action> = rows.iter().map(|row| row.clone().proto()).collect();
             let checked = check_actions(&scenario, 0, &actions).expect("every row checks");
@@ -861,6 +1055,56 @@ mod tests {
                     category: ProductionCategory::Vehicle,
                 }]
             );
+            assert_eq!(
+                commands(28),
+                vec![Command::SetBuildingOnLine {
+                    entity_id: mcv,
+                    on: true,
+                }]
+            );
+            assert_eq!(
+                commands(29),
+                vec![Command::ArchiveObject {
+                    entity_id: mcv,
+                    target_id: mcv,
+                }]
+            );
+            assert_eq!(
+                commands(30),
+                vec![Command::CancelProductionByType {
+                    type_id: gapowr,
+                    all: true,
+                }]
+            );
+            assert_eq!(
+                commands(31),
+                vec![Command::CycleProducerFocus {
+                    category: ProductionCategory::Vehicle,
+                }]
+            );
+
+            // Rows 28 and 31 take a plain number: 0 is off and Building,
+            // not "no value".
+            let off = check(
+                &scenario,
+                OrderAction::new(32, 28).factory(0).units(&[mcv]).proto(),
+            )
+            .expect("the off switch is admitted");
+            assert_eq!(
+                off[0].commands,
+                vec![Command::SetBuildingOnLine {
+                    entity_id: mcv,
+                    on: false,
+                }]
+            );
+            let producer = check(&scenario, OrderAction::new(33, 31).factory(0).proto())
+                .expect("the building producer is admitted");
+            assert_eq!(
+                producer[0].commands,
+                vec![Command::CycleProducerFocus {
+                    category: ProductionCategory::Building,
+                }]
+            );
 
             // House actions, not orders.
             let house_actions = check_actions(&scenario, 0, &[cheer(40), resign(41)])
@@ -869,6 +1113,70 @@ mod tests {
             assert!(house_actions[0].units.is_empty());
             assert_eq!(house_actions[1].commands, vec![Command::Destruct]);
             assert!(house_actions[1].units.is_empty());
+
+            // The Allies box toggles another house's alliance (RFC 0002
+            // section 8): another house is a valid player id, and the moved
+            // gate admits the change in this skirmish.
+            let other = scenario.add_human_house("SecondPlayer", LaunchCountry::Germany);
+            let other_index = u32::try_from(
+                scenario
+                    .sim()
+                    .houses()
+                    .index_of(other)
+                    .expect("the second house is in the order"),
+            )
+            .expect("a small house index");
+            let diplomacy = |id: u32, player_id: u32| proto::Action {
+                action_id: id,
+                action: Some(proto::action::Action::Diplomacy(proto::ActionDiplomacy {
+                    player_id,
+                })),
+            };
+            let admitted = check_actions(&scenario, 0, &[diplomacy(42, other_index)])
+                .expect("the other house's Allies box is admitted");
+            assert_eq!(
+                admitted[0].commands,
+                vec![Command::Ally {
+                    house_index: other_index as i32,
+                }]
+            );
+            assert!(admitted[0].units.is_empty());
+            // Row 0 is the dialog's own row and shows no Allies box.
+            let results = check(&scenario, diplomacy(43, 0))
+                .expect_err("the seat's own row has no Allies box");
+            assert_eq!(
+                codes(&results),
+                vec![proto::ActionResultCode::ActionResultNotPermitted as i32]
+            );
+            // A player id the match does not have is malformed.
+            let results =
+                check(&scenario, diplomacy(44, 0xFFFF)).expect_err("the unknown house is refused");
+            assert_eq!(
+                codes(&results),
+                vec![proto::ActionResultCode::ActionResultInvalidArgument as i32]
+            );
+            // The computer's row shows a disabled box: a player cannot ally
+            // with a house no human controls.
+            let results = check(&scenario, diplomacy(45, 1))
+                .expect_err("the computer's Allies box is disabled");
+            assert_eq!(
+                codes(&results),
+                vec![proto::ActionResultCode::ActionResultNotPermitted as i32]
+            );
+
+            // A batch over the frame's command list is refused whole.
+            let over = u32::try_from(SINGLE_PLAYER_COMMAND_CAPACITY).expect("a small capacity") + 1;
+            let batch: Vec<proto::Action> = (0..over).map(|id| cheer(id + 1_000)).collect();
+            let results =
+                check_actions(&scenario, 0, &batch).expect_err("the batch exceeds the capacity");
+            assert_eq!(results.len(), over as usize);
+            assert!(
+                results
+                    .iter()
+                    .all(|result| result.code
+                        == proto::ActionResultCode::ActionResultRateLimited as i32),
+                "every action of the refused batch is RateLimited"
+            );
 
             // Row 15 is not supported, and neither is a row the table lacks.
             for action in [

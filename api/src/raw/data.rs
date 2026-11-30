@@ -14,6 +14,7 @@ use vera20k_core::rules::terrain_rules::LandType;
 use vera20k_core::sim::production;
 use vera20k_wasm_ext::FACTORY_KINDS;
 
+use super::act::{TargetSpec, ValueSpec, row_name, row_spec};
 use crate::proto;
 
 /// The rules' static tables for the categories `request` asks for.
@@ -153,7 +154,153 @@ pub(crate) fn data(rules: &RuleSet, request: &proto::RequestData) -> proto::Resp
     if request.names {
         response.names = name_tables(rules);
     }
+    if request.abilities {
+        response.abilities = abilities(rules);
+    }
     response
+}
+
+/// The order table as one ability per (command row, value) (RFC 0002
+/// section 14): rows whose value is a fixed type set expand to one entry
+/// each, rows with no value (and rows whose type is supplied at action
+/// time) are one entry, the factory-kind rows are one entry per kind, and
+/// `SetOnline` one per direction. Dense ids follow this order, which the
+/// rules' own lists fix for a `rules_hash`.
+fn abilities(rules: &RuleSet) -> Vec<proto::Ability> {
+    let mut abilities = Vec::new();
+    for row in 0..=31u32 {
+        let Some((target, value, _)) = row_spec(row) else {
+            continue;
+        };
+        let target = ability_target(target);
+        match (row, value) {
+            (9, ValueSpec::Techno) => {
+                for object in rules.all_objects() {
+                    if object.tech_level < 0 {
+                        continue;
+                    }
+                    push_ability(
+                        &mut abilities,
+                        row,
+                        target,
+                        format!("Produce_{}", object.id),
+                        object.id.clone(),
+                        0,
+                    );
+                }
+            }
+            (12, ValueSpec::Building) => {
+                for object in rules.all_objects() {
+                    if object.category != ObjectCategory::Building {
+                        continue;
+                    }
+                    push_ability(
+                        &mut abilities,
+                        row,
+                        target,
+                        format!("Place_{}", object.id),
+                        object.id.clone(),
+                        0,
+                    );
+                }
+            }
+            (19, ValueSpec::SuperWeapon) => {
+                for name in &rules.super_weapon_order {
+                    push_ability(
+                        &mut abilities,
+                        row,
+                        target,
+                        format!("Launch_{name}"),
+                        name.clone(),
+                        0,
+                    );
+                }
+            }
+            (27, ValueSpec::FactoryKind) => {
+                for kind in 2..=5u32 {
+                    push_ability(
+                        &mut abilities,
+                        row,
+                        target,
+                        "TakeProduct".to_owned(),
+                        String::new(),
+                        kind,
+                    );
+                }
+            }
+            (31, ValueSpec::ProducerKind) => {
+                for kind in 0..=5u32 {
+                    push_ability(
+                        &mut abilities,
+                        row,
+                        target,
+                        "CycleProducer".to_owned(),
+                        String::new(),
+                        kind,
+                    );
+                }
+            }
+            (28, ValueSpec::Switch) => {
+                push_ability(
+                    &mut abilities,
+                    row,
+                    target,
+                    "SetOnline".to_owned(),
+                    String::new(),
+                    1,
+                );
+                push_ability(
+                    &mut abilities,
+                    row,
+                    target,
+                    "SetOffline".to_owned(),
+                    String::new(),
+                    0,
+                );
+            }
+            _ => push_ability(
+                &mut abilities,
+                row,
+                target,
+                row_name(row).to_owned(),
+                String::new(),
+                0,
+            ),
+        }
+    }
+    abilities
+}
+
+/// Append one ability at the next dense id, which the rules' own lists fix
+/// for a `rules_hash`.
+fn push_ability(
+    abilities: &mut Vec<proto::Ability>,
+    command: u32,
+    target: i32,
+    name: String,
+    r#type: String,
+    factory_kind: u32,
+) {
+    let ability_id = u32::try_from(abilities.len()).unwrap_or(u32::MAX);
+    abilities.push(proto::Ability {
+        ability_id,
+        name,
+        command,
+        r#type,
+        factory_kind,
+        target,
+    });
+}
+
+/// The row's target as the protocol's ability target (RFC 0002 section 14).
+fn ability_target(target: TargetSpec) -> i32 {
+    use proto::AbilityTarget as Target;
+    match target {
+        TargetSpec::None => Target::None as i32,
+        TargetSpec::Cell => Target::Cell as i32,
+        TargetSpec::Object => Target::Unit as i32,
+        TargetSpec::Any => Target::Any as i32,
+    }
 }
 
 fn unit_category(category: ObjectCategory) -> i32 {
@@ -271,6 +418,7 @@ mod tests {
             warheads: true,
             superweapons: true,
             names: true,
+            abilities: true,
         }
     }
 
@@ -317,6 +465,59 @@ mod tests {
             );
             assert!(names("movement_zones").names.len() == 13);
             assert_eq!(names("factory_kinds").names.len(), 6);
+        });
+    }
+
+    /// The abilities table expands the order table: a buildable GAPOWR is
+    /// `Produce_GAPOWR`, a retail superweapon is `Launch_<name>`, the ids are
+    /// dense, and two calls give the same ids for the same rules hash.
+    #[test]
+    #[ignore = "requires the retail install: RA2_DIR with XMP29U2.MAP"]
+    fn abilities_expand_the_order_table_with_stable_ids() {
+        fixture::on_game_stack(|| {
+            let scenario = fixture::alamo();
+            let rules = &scenario.runtime.resources.rules;
+            let first = data(rules, &requested());
+            let second = data(rules, &requested());
+            assert_eq!(first.abilities, second.abilities, "ability ids are stable");
+            assert!(!first.abilities.is_empty(), "the order table has abilities");
+            for (index, ability) in first.abilities.iter().enumerate() {
+                assert_eq!(
+                    usize::try_from(ability.ability_id).expect("a small id"),
+                    index,
+                    "ability ids are dense"
+                );
+            }
+
+            let produce = first
+                .abilities
+                .iter()
+                .find(|ability| ability.name == "Produce_GAPOWR")
+                .expect("GAPOWR is buildable");
+            assert_eq!(produce.command, 9);
+            assert_eq!(produce.r#type, "GAPOWR");
+            assert_eq!(produce.target, proto::AbilityTarget::None as i32);
+
+            let superweapon = rules
+                .super_weapon_order
+                .first()
+                .expect("retail superweapons");
+            let launch = first
+                .abilities
+                .iter()
+                .find(|ability| ability.name == format!("Launch_{superweapon}"))
+                .expect("the first retail superweapon has an ability");
+            assert_eq!(launch.command, 19);
+            assert_eq!(launch.r#type, *superweapon);
+            assert_eq!(launch.target, proto::AbilityTarget::Cell as i32);
+
+            let place = first
+                .abilities
+                .iter()
+                .find(|ability| ability.name == "Place_GAPOWR")
+                .expect("GAPOWR is a building");
+            assert_eq!(place.command, 12);
+            assert_eq!(place.target, proto::AbilityTarget::Cell as i32);
         });
     }
 }

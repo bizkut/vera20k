@@ -187,6 +187,9 @@ pub const NAME_ANIM: i32 = 4;
 pub const NAME_VOXEL_ANIM: i32 = 5;
 pub const NAME_PARTICLE_SYSTEM: i32 = 6;
 pub const NAME_SUPER_WEAPON: i32 = 7;
+/// Armor names in `ArmorId` order: retail's eleven, extended by an Ares
+/// `[ArmorTypes]` catalog (appendix 8.1 kind 8).
+pub const NAME_ARMOR: i32 = 8;
 pub const NAME_OVERLAY: i32 = 9;
 pub const NAME_COUNTRY: i32 = 11;
 pub const NAME_TEAM_TYPE: i32 = 12;
@@ -310,6 +313,35 @@ pub const PROPERTIES: &[&str] = &[
     "IgnorePrerequisites",
     "InstantProduction",
     "ProductionQueued",
+    // RFC 0002 section 7 unit fields (7.1 objects), appended 0.3.0
+    "SubCell",
+    "BuildProgress",
+    "QueuedMission",
+    "SuspendedMission",
+    "ArchiveTarget",
+    "WeaponCooldownFrames",
+    // the resolved current and slot-1 weapons; the 7.2 `SecondaryWeapon`
+    // override keeps its own ID
+    "Weapon",
+    "SecondaryWeaponType",
+    "SightRange",
+    "SensorRange",
+    "DetectsCloak",
+    "DetectsDisguise",
+    "RallyPoint",
+    "PrimaryFactory",
+    "Repairing",
+    "Selling",
+    "MindControlledBy",
+    "SpawnCount",
+    "SlaveCount",
+    "IronCurtainFrames",
+    "EmpFrames",
+    "BerserkFrames",
+    "Temporal",
+    "ForceShieldFrames",
+    "HarvestState",
+    "Dock",
 ];
 
 /// `Domain` (appendix 8.3, enum 25): the bits of a house's `ControlDomains`.
@@ -714,7 +746,8 @@ pub struct Order {
     pub kind: i32,
     /// Object or cell reference, 0 for none.
     pub target: i64,
-    /// Type reference where the command table lists one, otherwise 0.
+    /// Type reference where the command table lists one, the plain factory
+    /// kind of rows 27/31 or row 28's 0/1 switch, otherwise 0.
     pub value: i64,
     pub units: Vec<i64>,
 }

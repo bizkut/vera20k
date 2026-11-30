@@ -94,6 +94,25 @@ impl Simulation {
     pub fn super_placement_anims(&self) -> Vec<(InternedId, AnimId)> {
         super_placement_anims(&self.substrate.anims, &self.super_weapons)
     }
+
+    /// Every Super's held ChronoPlacement anim with its owner and the cell it
+    /// stands over. RFC 0002 section 7's Chronosphere effect is this anim
+    /// (`SuperClass::Launch @ 0x006CC390` case 3), which the app draws over
+    /// the clicked source cell.
+    pub fn super_placement_cells(&self) -> Vec<(InternedId, (u16, u16))> {
+        super_placement_anims(&self.substrate.anims, &self.super_weapons)
+            .into_iter()
+            .filter_map(|(owner, anim)| {
+                let (rx, ry, _, _, _) = self
+                    .substrate
+                    .anims
+                    .get(anim)?
+                    .world_coord()
+                    .to_cell_sub_z();
+                Some((owner, (rx, ry)))
+            })
+            .collect()
+    }
 }
 
 /// Every Super's held ChronoPlacement anim with its owner.
@@ -311,7 +330,7 @@ pub(super) fn launch_warp(
     };
     for (rx, ry) in [source, target] {
         sim.sound_events.emit(SimSoundEvent::RadarEvent {
-            radar: RadarEventRequest::new(RadarEventType::ImpactSilent, rx, ry),
+            radar: RadarEventRequest::for_house(RadarEventType::ImpactSilent, owner, rx, ry),
         });
     }
     let [dx, dy, dz] = deck_coords(sim.resolved_terrain.as_ref(), target);
@@ -835,7 +854,7 @@ pub(super) fn ares_launch_warp(
     if launch.radar_event() {
         for (rx, ry) in [source, target] {
             sim.sound_events.emit(SimSoundEvent::RadarEvent {
-                radar: RadarEventRequest::new(RadarEventType::ImpactSilent, rx, ry),
+                radar: RadarEventRequest::for_house(RadarEventType::ImpactSilent, owner, rx, ry),
             });
         }
     }

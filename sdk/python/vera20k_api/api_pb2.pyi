@@ -445,12 +445,14 @@ class ResponseStep(_message.Message):
     def __init__(self, game_loop: _Optional[int] = ...) -> None: ...
 
 class RequestObservation(_message.Message):
-    __slots__ = ("game_loop", "disable_fog")
+    __slots__ = ("game_loop", "disable_fog", "projectiles")
     GAME_LOOP_FIELD_NUMBER: _ClassVar[int]
     DISABLE_FOG_FIELD_NUMBER: _ClassVar[int]
+    PROJECTILES_FIELD_NUMBER: _ClassVar[int]
     game_loop: int
     disable_fog: bool
-    def __init__(self, game_loop: _Optional[int] = ..., disable_fog: _Optional[bool] = ...) -> None: ...
+    projectiles: bool
+    def __init__(self, game_loop: _Optional[int] = ..., disable_fog: _Optional[bool] = ..., projectiles: _Optional[bool] = ...) -> None: ...
 
 class PlayerResult(_message.Message):
     __slots__ = ("player_id", "result")
@@ -471,18 +473,30 @@ class Observation(_message.Message):
     def __init__(self, game_loop: _Optional[int] = ..., player_common: _Optional[_Union[_raw_pb2.PlayerCommon, _Mapping]] = ..., raw_data: _Optional[_Union[_raw_pb2.ObservationRaw, _Mapping]] = ...) -> None: ...
 
 class ResponseObservation(_message.Message):
-    __slots__ = ("observation", "player_result", "end_reason", "actions", "action_errors")
+    __slots__ = ("observation", "player_result", "end_reason", "actions", "action_errors", "report")
     OBSERVATION_FIELD_NUMBER: _ClassVar[int]
     PLAYER_RESULT_FIELD_NUMBER: _ClassVar[int]
     END_REASON_FIELD_NUMBER: _ClassVar[int]
     ACTIONS_FIELD_NUMBER: _ClassVar[int]
     ACTION_ERRORS_FIELD_NUMBER: _ClassVar[int]
+    REPORT_FIELD_NUMBER: _ClassVar[int]
     observation: Observation
     player_result: _containers.RepeatedCompositeFieldContainer[PlayerResult]
     end_reason: EndReason
     actions: _containers.RepeatedCompositeFieldContainer[_raw_pb2.ExecutedAction]
     action_errors: _containers.RepeatedCompositeFieldContainer[_raw_pb2.ActionError]
-    def __init__(self, observation: _Optional[_Union[Observation, _Mapping]] = ..., player_result: _Optional[_Iterable[_Union[PlayerResult, _Mapping]]] = ..., end_reason: _Optional[_Union[EndReason, str]] = ..., actions: _Optional[_Iterable[_Union[_raw_pb2.ExecutedAction, _Mapping]]] = ..., action_errors: _Optional[_Iterable[_Union[_raw_pb2.ActionError, _Mapping]]] = ...) -> None: ...
+    report: ReportRange
+    def __init__(self, observation: _Optional[_Union[Observation, _Mapping]] = ..., player_result: _Optional[_Iterable[_Union[PlayerResult, _Mapping]]] = ..., end_reason: _Optional[_Union[EndReason, str]] = ..., actions: _Optional[_Iterable[_Union[_raw_pb2.ExecutedAction, _Mapping]]] = ..., action_errors: _Optional[_Iterable[_Union[_raw_pb2.ActionError, _Mapping]]] = ..., report: _Optional[_Union[ReportRange, _Mapping]] = ...) -> None: ...
+
+class ReportRange(_message.Message):
+    __slots__ = ("begin", "end", "history_lost")
+    BEGIN_FIELD_NUMBER: _ClassVar[int]
+    END_FIELD_NUMBER: _ClassVar[int]
+    HISTORY_LOST_FIELD_NUMBER: _ClassVar[int]
+    begin: int
+    end: int
+    history_lost: bool
+    def __init__(self, begin: _Optional[int] = ..., end: _Optional[int] = ..., history_lost: _Optional[bool] = ...) -> None: ...
 
 class RequestAvailableMaps(_message.Message):
     __slots__ = ()

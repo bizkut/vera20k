@@ -735,8 +735,9 @@ impl Simulation {
             if !house_is_human_player(&self.session, &self.houses, owner) {
                 self.sound_events
                     .emit(crate::sim::world::SimSoundEvent::RadarEvent {
-                        radar: crate::sim::radar::RadarEventRequest::new(
+                        radar: crate::sim::radar::RadarEventRequest::for_house(
                             crate::sim::radar::RadarEventType::ConstructionComplete,
+                            owner,
                             cell.0,
                             cell.1,
                         ),

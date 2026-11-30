@@ -1133,7 +1133,7 @@ fn completion_prefix_records_one_place_and_playback_consumes_its_copy() {
             producer_ids: vec![1],
         },
     );
-    let visits = live.production.factories().strip_visits_for_test(owner);
+    let visits = live.production.factories().strip_visits(owner);
     let expected_place = encode_place_mobile_record(
         &live.interner,
         &live.production,
@@ -1263,7 +1263,7 @@ fn full_local_outlist_drops_strip_place_and_replay_keeps_it_dropped() {
         Command::LiveGameSpeed { speed: 6 },
     )));
 
-    let visits = live.production.factories().strip_visits_for_test(owner);
+    let visits = live.production.factories().strip_visits(owner);
     let clears = std::cell::Cell::new(0);
     let mut clear = |_| clears.set(clears.get() + 1);
     let mut before_logic = |_: &Simulation| {
@@ -3057,7 +3057,7 @@ fn local_strip_raw_place_preserves_remote_change_and_shared_hash() {
             .is_empty(),
         "no inferred local strip"
     );
-    let mut local = sim.production.factories().strip_visits_for_test(owner)[0];
+    let mut local = sim.production.factories().strip_visits(owner)[0];
     local.type_id = sim.interner.get("E2").unwrap(); // A retained older cameo may share this Factory.
     let mut stale = local;
     stale.construction_order = stale.construction_order.wrapping_add(1);
@@ -3092,7 +3092,7 @@ fn local_strip_raw_place_preserves_remote_change_and_shared_hash() {
         "local notification latches are not shared gameplay state"
     );
     sim.session.set_current_house_for_test(Some(remote));
-    let remote_visits = sim.production.factories().strip_visits_for_test(remote);
+    let remote_visits = sim.production.factories().strip_visits(remote);
     super::publish_production_changes(
         &mut sim,
         &rules,

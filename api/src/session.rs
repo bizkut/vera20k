@@ -41,7 +41,9 @@ use vera20k_core::util::version::GAME_VERSION;
 
 use crate::launch::{launch_mode, launch_session};
 use crate::proto::{self, request, response};
+use crate::raw::events::EventState;
 use crate::raw::ledger::ActionLedger;
+use crate::raw::reports::{Delivery, FrameReports, Reports};
 use crate::raw::{self, CellFrame, Reader};
 
 /// One WebSocket connection, as the listener numbers them.
@@ -97,11 +99,19 @@ pub enum Handled {
         id: u32,
         game_loop: u64,
         generation: u64,
-        /// The whole map's view (`RequestObservation.disable_fog`).
-        disable_fog: bool,
-        /// The seat asked: the answer takes the seat's action report.
+        options: ObservationOptions,
+        /// The seat asked: the answer takes the seat's reports.
         seat: bool,
     },
+}
+
+/// What an observation asks for besides the seat's view.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ObservationOptions {
+    /// The whole map's view (`RequestObservation.disable_fog`).
+    pub disable_fog: bool,
+    /// The projectiles in sight (`RequestObservation.projectiles`).
+    pub projectiles: bool,
 }
 
 /// The seat of a Skirmish match: the one house a client plays.
@@ -126,6 +136,8 @@ struct Setup {
     map_label: String,
     /// The name or path the loader finds the map by.
     map_name: String,
+    /// The Choose Map list's row for the map, when it lists the map.
+    listing: Option<proto::MapEntry>,
     /// The launch with every "Random" row resolved.
     launch: SkirmishLaunchSession,
     seed: u32,
@@ -150,6 +162,10 @@ struct Game {
     start_raw: proto::StartRaw,
     /// The seat's actions from issue to report.
     ledger: ActionLedger,
+    /// The seat's numbered reports between two observations.
+    reports: Reports,
+    /// What the seat's event stream remembers between frames.
+    events: EventState,
 }
 
 pub struct Session {
@@ -319,19 +335,19 @@ impl Session {
 
     /// The current frame's observation, for a waiter [`Handled::AwaitLoop`]
     /// parked in match `generation`; a waiter whose match is gone, or was
-    /// restarted, is told so. `disable_fog` asks for the whole map;
-    /// `seat` says whether the seat asked, whose report the answer takes.
+    /// restarted, is told so. `seat` says whether the seat asked, whose
+    /// reports the answer takes.
     pub fn observation(
         &mut self,
         id: u32,
         generation: u64,
-        disable_fog: bool,
+        options: ObservationOptions,
         seat: bool,
     ) -> proto::Response {
         let current = generation == self.generation;
         match &mut self.game {
             Some(game) if current => {
-                let observation = game.observation(disable_fog, seat);
+                let observation = game.observation(options, seat);
                 self.reply(id, response::Response::Observation(observation))
             }
             _ => self.refuse(id, "the match ended before the frame was reached"),
@@ -390,6 +406,18 @@ impl Session {
     }
 
     fn available_maps(&mut self, id: u32) -> proto::Response {
+        match self.map_entries() {
+            Ok(maps) => self.reply(
+                id,
+                response::Response::AvailableMaps(proto::ResponseAvailableMaps { maps }),
+            ),
+            Err(error) => self.refuse(id, error),
+        }
+    }
+
+    /// The maps the Skirmish screen's Choose Map lists, as `available_maps`
+    /// reports them.
+    fn map_entries(&mut self) -> Result<Vec<proto::MapEntry>, String> {
         let data_dir = self.config.data_dir.clone();
         let records = self.assets().and_then(|assets| {
             // The game's own string table gives the list its titles; without
@@ -399,12 +427,8 @@ impl Session {
                 .and_then(|(bytes, _)| CsfFile::from_bytes(&bytes).ok());
             list_skirmish_scenario_records_with_assets(&data_dir, assets, strings.as_ref())
                 .map_err(|error| format!("list the game's maps: {error:#}"))
-        });
-        let records = match records {
-            Ok(records) => records,
-            Err(error) => return self.refuse(id, error),
-        };
-        let maps = records
+        })?;
+        Ok(records
             .iter()
             // A row without a file here (the online library's, the random-map
             // entry) is not a map `installed_map` can name.
@@ -422,11 +446,7 @@ impl Session {
                 game_modes: record.game_modes.clone(),
                 official: record.official,
             })
-            .collect();
-        self.reply(
-            id,
-            response::Response::AvailableMaps(proto::ResponseAvailableMaps { maps }),
-        )
+            .collect())
     }
 
     /// Check an uploaded map and keep it in the server's map folder, under a
@@ -588,10 +608,19 @@ impl Session {
         let start_count =
             multiplayer_start_waypoints_for_capacity(&parse_waypoints(&header.ini), capacity).len();
         let launch = launch_session(request, mode, &map_name, start_count, seed)?;
+        // The Choose Map list's row for the map, when it lists it: its title,
+        // player limits and modes, which an official map keeps outside its
+        // file's `[Basic]` (`StartRaw` reports them).
+        let listing = self.map_entries().ok().and_then(|entries| {
+            entries
+                .into_iter()
+                .find(|entry| entry.file_name.eq_ignore_ascii_case(&map_name))
+        });
 
         let setup = Setup {
             map_label,
             map_name,
+            listing,
             launch,
             seed,
             realtime: request.realtime,
@@ -648,6 +677,9 @@ impl Session {
             .runtime
             .simulation
             .hash_state_every(NonZeroU64::MAX);
+        // The seat's events are the simulation events RFC 0001 forwards to a
+        // player's client modules; forwarding changes nothing simulated.
+        raw::events::enable(&mut scenario);
         let sim = scenario.sim();
         let Some(house) = sim.session().current_house() else {
             return Err("the launch built no house for the seat".to_owned());
@@ -656,7 +688,13 @@ impl Session {
             return Err("the seat's house is not in the house list".to_owned());
         };
         let frame = raw::start::cell_frame(&scenario);
-        let start_raw = raw::start::start_raw(&scenario, frame);
+        let mut start_raw = raw::start::start_raw(&scenario, frame);
+        if let Some(listing) = &setup.listing {
+            start_raw.map_name = listing.display_name.clone();
+            start_raw.min_players = listing.min_players.unwrap_or(start_raw.min_players);
+            start_raw.max_players = listing.max_players.unwrap_or(start_raw.max_players);
+            start_raw.modes = listing.game_modes.clone();
+        }
         Ok(Game {
             scenario,
             setup,
@@ -671,6 +709,8 @@ impl Session {
             frame,
             start_raw,
             ledger: ActionLedger::default(),
+            reports: Reports::default(),
+            events: EventState::default(),
         })
     }
 
@@ -825,17 +865,21 @@ impl Session {
             ));
         }
         let seat = game.seat.connection == Some(connection);
+        let options = ObservationOptions {
+            disable_fog: request.disable_fog,
+            projectiles: request.projectiles,
+        };
         match request.game_loop {
             Some(game_loop) if self.realtime_frame().is_some() && game_loop > game.game_loop() => {
                 Handled::AwaitLoop {
                     id,
                     game_loop,
                     generation: self.generation,
-                    disable_fog: request.disable_fog,
+                    options,
                     seat,
                 }
             }
-            _ => Handled::Reply(self.observation(id, self.generation, request.disable_fog, seat)),
+            _ => Handled::Reply(self.observation(id, self.generation, options, seat)),
         }
     }
 
@@ -964,6 +1008,17 @@ impl Session {
                 } else {
                     Vec::new()
                 };
+                // The seat's sidebar strip, as one that lists every factory
+                // it runs: completion is announced and a finished unit leaves
+                // its factory as the window's strip makes it. The API keeps
+                // no cameo requests, so a cleared one needs no bookkeeping.
+                let strip = game
+                    .scenario
+                    .sim()
+                    .production()
+                    .factories()
+                    .strip_visits(game.seat.house);
+                let mut clear_request = |_: vera20k_core::sim::intern::InternedId| {};
                 let ledger = &mut game.ledger;
                 let mut observe_outcome =
                     |command: &CommandEnvelope,
@@ -971,21 +1026,39 @@ impl Session {
                      outcome: Result<(), CommandRefusal>| {
                         ledger.outcome(command, from_player, outcome, game_loop + 1);
                     };
-                game.scenario
+                let mut effects = FrameEffects::default()
+                    .with_production_strip(&strip)
+                    .with_production_request_cleared(&mut clear_request)
+                    .with_command_outcome(&mut observe_outcome);
+                let output = game
+                    .scenario
                     .runtime
-                    .advance_frame(
-                        &commands,
-                        SIM_TICK_MS,
-                        TickLane::Ordinary,
-                        &mut FrameEffects::default().with_command_outcome(&mut observe_outcome),
-                    )
+                    .advance_frame(&commands, SIM_TICK_MS, TickLane::Ordinary, &mut effects)
                     .map_err(|error| {
                         format!(
                             "frame {} could not be finished: {}",
                             error.tick, error.cause
                         )
                     })?;
-                game.ledger.after_frame(game.game_loop());
+                let reached = game.game_loop();
+                game.ledger.after_frame(reached);
+                let (actions, errors) = game.ledger.take_report();
+                let outbox = game.scenario.runtime.simulation.take_client_outbox();
+                let seat = game.seat.player_id;
+                let events = raw::events::frame_events(
+                    &mut game.events,
+                    &game.scenario,
+                    seat,
+                    &outbox,
+                    reached,
+                );
+                let alerts = raw::alerts::frame_alerts(&game.scenario, seat, &output, reached);
+                game.reports.keep(FrameReports {
+                    actions,
+                    errors,
+                    events,
+                    alerts,
+                });
                 game.end = game.ended();
             }
             Ok::<u64, String>(game.game_loop())
@@ -1112,24 +1185,34 @@ impl Game {
     }
 
     /// The observation of the current frame: the seat's view, or the whole
-    /// map's. `seat` drains the seat's action report into it; anyone else
-    /// reads the match without taking the seat's report.
-    fn observation(&mut self, disable_fog: bool, seat: bool) -> proto::ResponseObservation {
+    /// map's. `seat` delivers the seat's reports into it; anyone else reads
+    /// the match without taking them.
+    fn observation(
+        &mut self,
+        options: ObservationOptions,
+        seat: bool,
+    ) -> proto::ResponseObservation {
         let (player_result, end_reason) = match &self.end {
             Some(end) => (end.results.clone(), end.reason),
             None => (Vec::new(), proto::EndReason::Unspecified),
         };
-        let reader = if disable_fog {
+        let reader = if options.disable_fog {
             Reader::WholeMap
         } else {
             Reader::Seat(self.seat.player_id)
         };
-        let (player_common, raw_data) = raw::observe::observe(&self.scenario, reader, self.frame);
-        let (actions, action_errors) = if seat {
-            self.ledger.take_report()
+        let (mut player_common, mut raw_data) =
+            raw::observe::observe(&self.scenario, reader, self.frame, options.projectiles);
+        if let Some(common) = &mut player_common {
+            common.color = self.seat_color();
+        }
+        let delivery = if seat {
+            self.reports.deliver()
         } else {
-            (Vec::new(), Vec::new())
+            Delivery::default()
         };
+        raw_data.events = delivery.events;
+        raw_data.alerts = delivery.alerts;
         proto::ResponseObservation {
             observation: Some(proto::Observation {
                 game_loop: self.game_loop(),
@@ -1138,9 +1221,24 @@ impl Game {
             }),
             player_result,
             end_reason: end_reason as i32,
-            actions,
-            action_errors,
+            actions: delivery.actions,
+            action_errors: delivery.errors,
+            report: seat.then_some(delivery.range),
         }
+    }
+
+    /// The seat's `[Colors]` scheme: its launch row's color priority, mapped
+    /// as the launch maps it (`Game_GetLinkedColor @ 0x0069A310` through the
+    /// build's `SkirmishColorMode`, `populate_launch_houses`).
+    fn seat_color(&self) -> String {
+        let rules = &self.scenario.runtime.resources.rules;
+        let priority = i32::from(self.setup.launch.local_slot().color_index);
+        let entry = rules.skirmish_colors().entry_for_priority(priority);
+        rules
+            .color_schemes
+            .get(entry)
+            .map(|scheme| scheme.name.clone())
+            .unwrap_or_default()
     }
 
     fn info(&self) -> proto::ResponseGameInfo {
@@ -1642,6 +1740,36 @@ mod tests {
             assert_eq!(executed.actions[0].unit_tags, vec![mcv]);
             // Reported once.
             assert!(observe(&mut session).actions.is_empty());
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the retail install: loads a stock map"]
+    fn start_raw_names_an_official_map_as_the_choose_map_list_does() {
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            start(&mut session, 2);
+            let Some(response::Response::GameInfo(info)) = send(
+                &mut session,
+                true,
+                request::Request::GameInfo(proto::RequestGameInfo {}),
+            )
+            .response
+            else {
+                panic!("game_info was refused");
+            };
+            let start_raw = info.start_raw.expect("the map at frame 0");
+            let listed = session
+                .map_entries()
+                .unwrap()
+                .into_iter()
+                .find(|entry| entry.file_name.eq_ignore_ascii_case("XMP29U2.MAP"))
+                .expect("The Alamo is listed");
+            // An official map keeps its title and limits outside the file's
+            // `[Basic]`, where `StartRaw` alone does not find them.
+            assert!(!start_raw.map_name.is_empty());
+            assert_eq!(start_raw.map_name, listed.display_name);
+            assert_eq!(Some(start_raw.max_players), listed.max_players);
         });
     }
 }

@@ -8,13 +8,32 @@
 //! *per-observation* value still goes through `client_reads` ([`super::observe`]).
 
 use vera20k_core::headless_scenario::HeadlessScenario;
-use vera20k_core::map::waypoints::MULTIPLAYER_START_WAYPOINTS;
+use vera20k_core::map::playfield::PlayfieldBounds;
+use vera20k_core::map::resolved_terrain::{ResolvedTerrainCell, ResolvedTerrainGrid};
+use vera20k_core::map::skirmish_scenarios::{SkirmishScenarioRecord, SkirmishScenarioSource};
+use vera20k_core::map::tube_facts::TubeSource;
+use vera20k_core::map::waypoints::{MULTIPLAYER_START_WAYPOINTS, skirmish_player_capacity};
 use vera20k_core::rules::locomotor_type::{MovementZone, SpeedType};
 use vera20k_core::rules::terrain_rules::LandType;
 
 use crate::proto;
 
 use super::CellFrame;
+
+/// The frame-0 terrain: the immutable base grid the load's own resolution
+/// produced, before any match write. RFC 0002 section 7 makes `StartRaw` and
+/// a `TerrainChange` comparison the map at frame 0, so both read this rather
+/// than the live grid (`SimResources::terrain_template`, kept by the app for
+/// static rendering and by the headless loader for this reader). A world
+/// without one (an old fixture) reads its live grid, which is then frame 0.
+pub(super) fn frame_zero_terrain(scenario: &HeadlessScenario) -> Option<&ResolvedTerrainGrid> {
+    scenario
+        .runtime
+        .resources
+        .terrain_template
+        .as_ref()
+        .or_else(|| scenario.sim().resolved_terrain())
+}
 
 /// `Passable.<SpeedType>` order (RFC 0001 appendix 7.6): the binary
 /// `SpeedType` table at `0x81DA58`, which is also the property order.
@@ -33,7 +52,7 @@ const SPEED_TYPES: [(SpeedType, &str); 8] = [
 /// `MovementZone::all_ground`): the game's movement-zone rows. The native
 /// reader spells row 6 `Subterannean` (`0x00474E40`), so the property name is
 /// kept verbatim.
-const MOVEMENT_ZONES: [(MovementZone, &str); 13] = [
+pub(super) const MOVEMENT_ZONES: [(MovementZone, &str); 13] = [
     (MovementZone::Normal, "Normal"),
     (MovementZone::Crusher, "Crusher"),
     (MovementZone::Destroyer, "Destroyer"),
@@ -101,7 +120,7 @@ pub(crate) fn cell_frame(scenario: &HeadlessScenario) -> CellFrame {
 /// The map at frame 0, in `frame`.
 pub(crate) fn start_raw(scenario: &HeadlessScenario, frame: CellFrame) -> proto::StartRaw {
     let sim = scenario.sim();
-    let terrain = sim.resolved_terrain();
+    let terrain = frame_zero_terrain(scenario);
     let live_zones = sim.zone_grid();
     let rules = &scenario.runtime.resources.rules;
     let header = &scenario.map.header;
@@ -110,6 +129,7 @@ pub(crate) fn start_raw(scenario: &HeadlessScenario, frame: CellFrame) -> proto:
     let mut in_map = Vec::with_capacity(len);
     let mut terrain_height = Vec::with_capacity(len);
     let mut land_type = Vec::with_capacity(len);
+    let mut ramp = Vec::with_capacity(len);
     let mut buildable = Vec::with_capacity(len);
     let mut passable: Vec<Vec<u8>> = SPEED_TYPES
         .iter()
@@ -126,6 +146,9 @@ pub(crate) fn start_raw(scenario: &HeadlessScenario, frame: CellFrame) -> proto:
         let cell = terrain.and_then(|terrain| terrain.cell(rx, ry));
         terrain_height.push(cell.map_or(0, |cell| cell.level));
         land_type.push(cell.map_or(0, |cell| cell.land_type));
+        // `ResolvedTerrainCell::slope_type` is the TMP slope number the
+        // renderer indexes (1-16; 0 is flat), RFC 0002 section 7's `ramp`.
+        ramp.push(cell.map_or(0, |cell| cell.slope_type));
         // `ResolvedTerrainCell::base_build_blocked` is the land row's
         // `Buildable=` result plus ramps (TMP metadata `build_blocked`), the
         // terrain before objects, overlays and the build area.
@@ -172,6 +195,35 @@ pub(crate) fn start_raw(scenario: &HeadlessScenario, frame: CellFrame) -> proto:
         })
         .collect();
 
+    // `[Basic] Name`, `Author`, the map's player limits and game modes: the
+    // Skirmish map record's own readers (`SkirmishScenarioRecord::
+    // concrete_from_ini`, `SessionClass::ParseMultiplayerMapHeader @
+    // 0x006994F0` for the loose-map header). The source and file name only
+    // classify the row, which this reader does not use. Stock PKT rows keep
+    // their bounds in the PKT section, not the payload, so a payload without
+    // `[Basic] MaxPlayers=` seats as many starts as it authors.
+    let record = SkirmishScenarioRecord::concrete_from_ini(
+        0,
+        SkirmishScenarioSource::Synthetic,
+        "",
+        &scenario.map.ini,
+    );
+    let max_players = record
+        .max_players
+        .map(u32::from)
+        .or_else(|| {
+            u32::try_from(skirmish_player_capacity(&scenario.map.ini))
+                .ok()
+                .filter(|capacity| *capacity != 0)
+        })
+        .unwrap_or(0);
+    let min_players = record.min_players.map(u32::from).unwrap_or(0);
+    // `MapClass::Set_Clipped_LocalSize @ 0x00567230` normalizes the raw
+    // `[Map] LocalSize=` against the map's Size, so the reported rectangle is
+    // the part the screen scrolls over and lies inside `map_size`.
+    let local = PlayfieldBounds::from_map_header(header);
+    let clamp = |value: i32| u32::try_from(value.max(0)).unwrap_or(0);
+
     proto::StartRaw {
         map_size: Some(proto::Size2D {
             x: header.width,
@@ -192,7 +244,72 @@ pub(crate) fn start_raw(scenario: &HeadlessScenario, frame: CellFrame) -> proto:
         waypoints: waypoints(scenario),
         terrain_objects: terrain_objects(scenario),
         theater: header.theater.clone(),
+        local_size: Some(proto::Rect {
+            x: clamp(local.off_fc),
+            y: clamp(local.off_100),
+            width: clamp(local.off_104),
+            height: clamp(local.off_108),
+        }),
+        ramp: Some(frame.grid8(ramp)),
+        bridges: bridges(scenario, frame),
+        tunnels: tunnels(scenario),
+        map_name: record.display_name,
+        author: record.author.unwrap_or_default(),
+        min_players,
+        max_players,
+        modes: record.game_modes,
     }
+}
+
+/// Bridge deck cells and their deck level at frame 0 (RFC 0002 section 7):
+/// `ResolvedTerrainCell::has_bridge_deck`, whose level is the second surface
+/// over the cell (`bridge_deck_level_if_any`, the high bridge's level + 4 or
+/// the low bridge's own level).
+fn bridges(scenario: &HeadlessScenario, frame: CellFrame) -> Vec<proto::BridgeDeck> {
+    let Some(terrain) = frame_zero_terrain(scenario) else {
+        return Vec::new();
+    };
+    let mut bridges = Vec::new();
+    for (rx, ry) in frame.cells() {
+        let Some(level) = terrain
+            .cell(rx, ry)
+            .and_then(ResolvedTerrainCell::bridge_deck_level_if_any)
+        else {
+            continue;
+        };
+        bridges.push(proto::BridgeDeck {
+            cell: Some(proto::CellPoint {
+                x: u32::from(rx),
+                y: u32::from(ry),
+            }),
+            level: i32::from(level),
+        });
+    }
+    bridges
+}
+
+/// Each authored `[Tubes]` entry's entry and exit cell at frame 0
+/// (`MapClass::ReadTubesINI @ 0x007283C0`; `ResolvedTerrainGrid::tube_facts`).
+/// Automatic low-bridge shells carry no path and are not map tunnels.
+fn tunnels(scenario: &HeadlessScenario) -> Vec<proto::Tunnel> {
+    let Some(terrain) = frame_zero_terrain(scenario) else {
+        return Vec::new();
+    };
+    terrain
+        .tube_facts()
+        .iter()
+        .filter(|tube| tube.source == TubeSource::ExplicitMap)
+        .map(|tube| proto::Tunnel {
+            entry: Some(proto::CellPoint {
+                x: u32::from(tube.entry.0),
+                y: u32::from(tube.entry.1),
+            }),
+            exit: Some(proto::CellPoint {
+                x: u32::from(tube.exit.0),
+                y: u32::from(tube.exit.1),
+            }),
+        })
+        .collect()
 }
 
 /// The map's multiplayer start waypoints, in index order.
@@ -255,4 +372,44 @@ fn terrain_objects(scenario: &HeadlessScenario) -> Vec<proto::TerrainObject> {
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::raw::fixture;
+
+    /// `XMP29U2.MAP` ("The Alamo") is a two-player Skirmish map with a
+    /// `LocalSize=` inside its `Size=`. Fails without the new `StartRaw`
+    /// fields, and with an
+    /// unnormalized or unclamped `LocalSize`.
+    #[test]
+    #[ignore = "requires the retail install: RA2_DIR with XMP29U2.MAP"]
+    fn start_raw_describes_the_alamo_map() {
+        fixture::on_game_stack(|| {
+            let scenario = fixture::alamo();
+            let frame = cell_frame(&scenario);
+            let start = start_raw(&scenario, frame);
+
+            assert_eq!(start.max_players, 2, "The Alamo seats two players");
+            let size = start.map_size.expect("map size");
+            let local = start.local_size.expect("local size");
+            assert!(local.x + local.width <= size.x, "{local:?} inside {size:?}");
+            assert!(
+                local.y + local.height <= size.y,
+                "{local:?} inside {size:?}"
+            );
+            assert_eq!(
+                start.grid_size.expect("grid size").x,
+                u32::from(frame.width)
+            );
+            assert!(
+                start
+                    .ramp
+                    .as_ref()
+                    .is_some_and(|ramp| ramp.data.len() == frame.len()),
+                "one ramp value per cell"
+            );
+        });
+    }
 }

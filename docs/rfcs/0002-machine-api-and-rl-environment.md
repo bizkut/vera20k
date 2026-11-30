@@ -2,10 +2,10 @@
 
 | | |
 | --- | --- |
-| RFC version | 0.4.0 |
-| Status | Draft. Phase 1 is implemented as protocol 0.1 (one seat against computers: [protocol](../api/protocol.md)). Phase 0 is measured and written [below](#phase-0-results). Still open from phase 0, each moved to the phase that builds what it needs: the exchange for several seats (its route is compared with a two-process LAN match, the exchange is not built; phase 4), the checkpoint continuation test, and the budgets' targets with the measurements not yet possible (observation time, checkpoint save and load, memory per worker; phase 3) |
+| RFC version | 0.5.0 |
+| Status | Draft. Phases 1 and 2 are implemented as protocol 0.2 (one seat against computers, raw interface: [protocol](../api/protocol.md)); phase 2's residuals are listed [below](#phase-2-as-built). Phase 0 is measured and written [below](#phase-0-results). Still open from phase 0, each moved to the phase that builds what it needs: the exchange for several seats (its route is compared with a two-process LAN match, the exchange is not built; phase 4), the checkpoint continuation test, and the budgets' targets with the measurements not yet possible (observation time, checkpoint save and load, memory per worker; phase 3) |
 | Created | 2026-11-30 |
-| APIs | `vera:api@0.1` (preview) |
+| APIs | `vera:api@0.2` (preview) |
 | References | [s2client-proto](https://github.com/Blizzard/s2client-proto), [pysc2](https://github.com/google-deepmind/pysc2), [RFC 0001](0001-wasm-extension-modules.md) |
 
 ## Summary
@@ -1071,6 +1071,58 @@ What implementing changed in the plan:
 - **Random rows** are resolved by the setup screen's own state machine (`skirmish_launch::ShellRandomAssignmentState`, the port of `ProcessRandomAssignments @ 0x0069B8C0`) from a stream seeded by the match seed and a constant, so the seed alone fixes them. Cooperative, which draws countries by campaign progress in the client, is not offered.
 - **Build identity** in `ping` and `game_info` is the game version and the protocol version. The network build hash is computed by the client crate's build script and is not known to the server; a replay header's build identity (E8) needs it moved or recomputed.
 
+### Phase 2 as built
+
+Protocol 0.2 adds the raw interface to the one-seat Skirmish: `action`, `data` and `query`;
+observations with the seat's house, objects, map state, snapshots, effects, projectiles and
+numbered reports; `start_raw` in `game_info`; `allow_whole_map_view` and `action_delay_frames`.
+Its messages are in `api/proto/vera20k_api/raw.proto`.
+
+| Part | Where | Note |
+| --- | --- | --- |
+| Observation | `api/src/raw/{observe,player,map,effects,start}.rs` | Every object, other-house and cell value through `client_reads` with the seat's view; the seat's own house and sidebar from the engine's owners |
+| Actions and results | `api/src/raw/{act,ledger,reports}.rs`, `session.rs` | Issue checks through `check_client_order`; sealed by the next step for F+1+D; per-command verdicts from the receiver |
+| Events and alerts | `api/src/raw/{events,alerts}.rs` | RFC 0001's forwarded `SimEvent`s through the moved player filter; announcements through the moved per-viewer filter |
+| Data and queries | `api/src/raw/{data,query}.rs` | Tables from the parsed rules; queries through the game's own owners |
+| Python | `pyvera.lib.remote_controller` (`act`, `actions`, `data`, `query`), `pyvera.agents.scripted_raw`, `pyvera.bin.raw_bot_match` | The scripted bot wins 6 of 7 seeds tried on "The Alamo" against Easy AI, Allied and Soviet |
+
+Engine work, by owner:
+
+| # | Change |
+| --- | --- |
+| E3 | Rows 28 `SetOnline`, 29 `ArchiveObject`, 30 `CancelAllProduction`, 31 `CycleProducer` added to RFC 0001's table; `type_ref` public for the API's value encoding |
+| E4 | `FrameEffects::with_command_outcome`: every command the receiver executes, whether a player sent it, and its `CommandRefusal` (`apply_one_due_command`) |
+| E5 | 26 `own` object properties (IDs 235 to 260) and the `Armor` name kind; `ClientOutbox::player_events`, the per-player `SimEvent` filter, moved from the client; `client_reads::cell_in_sight` |
+| E6 | `sim::announcements`: whether a house's player hears an announcement, moved from `sound_dispatch.rs` and `eva_producers.rs`; `RadarEventRequest.house` where the producer names one |
+| E7 | `Simulation::engage_check_for` (one owner with the `Engage` property) and `path_length_for` (`FootClass::Find_Path`'s search without writes) |
+| Other | `FactoryRegistry::strip_visits`: the sidebar strip a seat without a window lends; the diplomacy admission gate and the dialog's Allies box moved to `house_diplomacy::{alliance_change_allowed, allies_box}`; frame-0 terrain and zones kept for `TerrainChange`; read accessors for house counts, the kills split, factories, superweapon effect state |
+
+What implementing changed in the plan, and what phase 2 leaves:
+
+- **The seat lends a sidebar strip.** gamemd's strip (`StripClass::AI @ 0x006A8DC6`) announces a
+  completed product and sends a finished unit out of its factory. A seat without the window lends
+  one listing every factory it runs, so production plays as for a player; entries within a tab are
+  in category order, not cameo order. `TakeProduct` stays available.
+- **Values are rules IDs**, not dense numbers, in `ActionRawOrder.type` and the tables' names;
+  dense `type_id`s hold for a rules hash.
+- **Reports are numbered per frame** in the order actions, refusals, events, alerts; a group
+  order whose destination the formation spread rewrites (`0x0064CDA0`) is matched by unit.
+- **Bulk export (E5) is not built.** An observation reads each field through `client_reads::get`
+  (about 50 gated reads per own object, 13 per other house's), and the event stream checks every
+  live object's readability each frame to report deaths the seat saw. `scale_test` has not run.
+- **`paired_world_test`** pins what the public engine allows: two matches from one seed observe
+  alike, and a whole-map read changes nothing. Two worlds that differ only in hidden state need the
+  debug writes of phase 3.
+- **Not delivered**: alerts `NEW_CONSTRUCTION_OPTIONS` and `NEW_RALLY_POINT` (their producers are
+  the client's sidebar and click, E10), `TIMER` (no trigger effect), beacons (phase 4) and the
+  radar's deduplication; `EFFECT_KIND_PSYCHIC_REVEAL` (no lifetime in the simulation) and the gap
+  generator's owner; an event's previous owner; the `screen` class for other houses' objects;
+  abilities' footprint and minimap fields. `RATE_LIMITED` counts one batch, not every batch staged
+  for a frame. A rally order over several factories reports the first factory's verdict.
+- **Seat facts from the launch.** The seat's color comes from its launch row
+  (`Game_GetLinkedColor @ 0x0069A310`); an official map's title and limits come from the Choose
+  Map list.
+
 ### Phase 0 results
 
 Measured on an Apple M4 Pro (12 cores, 24 GB), macOS, retail Yuri's Revenge 1.001 files, with `python -m pyvera.bin.timing --map <map> --opponents <n> --frames 6000` against a `--release` server. One seat that does nothing; the first 6,000 frames of each match. These are single runs on one machine: a baseline to compare later work with, not a target.
@@ -1169,3 +1221,4 @@ A LAN match starts from its measured response time instead (`initial_multiplayer
 | 0.3.0 | 2026-11-30 | Second review. Server match and live match defined, and privileged requests keyed on them. Topology explicit, forceable and recorded; the frame table limited to offline, the lockstep table left to phase 0. The barrier made total: staging, sealing, due seats, ended matches, admin-stepped matches. Replays of a running match kept from seats. Findings 1, 4, 6, 7 and 10 narrowed to what the code shows. Snapshots, mission slots and sensor fields corrected. `Plan`, `raw_affects_selection` and click queries moved to the seat interface phase. Results: time limits leave houses undecided, elimination apart from the final team result. Checkpoint eligibility. Object layers by anchor, clicks by the pick. Fair profile narrowed and its queries listed. `pyvera` keys, rewards, tools and function families corrected against `pysc2`. Training in two stages |
 | 0.3.1 | 2026-11-30 | Final pass. Command dispatch order stated as one rule. Build identity wording. The local operator's credential for the windowed seat. Batch validation apart from admission. Scope of the two visibility tests. One-house map reveal named. Phase gates for tools, tests and the raw camera |
 | 0.4.0 | 2026-12-01 | Phases 0 and 1. Protocol 0.1 implemented: the `vera20k-api` crate, `vera20k-server`, `sdk/python` (`vera20k_api`, `pyvera`). Phase 0 results added: timings, what a reset repeats, snapshot cost, the lockstep route in one process compared with a two-process LAN match, and the send-policy table. Open questions 2, 4 and 13 answered, 1, 3 and 12 in part. Phase gates moved: E2 and the exchange's LAN comparison to phase 4; the checkpoint continuation test and the budget targets to phase 3. Changes found by implementing: the protocol folder is `api/proto/vera20k_api`; `generate_map` and random-map setups wait for the process-assets owner (E9); a stopped match reports `END_REASON_GAME` or `END_REASON_LOOP_LIMIT` until the finer reasons have a source; realtime uses the network frame-rate rows; an uploaded map never replaces another map's name |
+| 0.5.0 | 2026-12-02 | Phase 2. Protocol 0.2: the raw interface for one seat (`raw.proto`; `action`, `data`, `query`; observations, reports, `start_raw`). Engine work E3 to E7 as built, the seat's sidebar strip, and the residuals [listed](#phase-2-as-built) |

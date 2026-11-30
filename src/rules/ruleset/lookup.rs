@@ -1381,6 +1381,30 @@ impl RuleSet {
         }
     }
 
+    /// The armor name at `id` in `ArmorId` order, the `name_of(Armor, id)`
+    /// answer: the same table [`Self::armor_names`] reads, without the
+    /// allocation.
+    pub fn armor_name(&self, id: usize) -> Option<&str> {
+        match &self.ares_armors {
+            Some(catalog) => catalog.name(id),
+            None => crate::rules::armor::RETAIL_ARMOR_NAMES.get(id).copied(),
+        }
+    }
+
+    /// The `ArmorId` a name resolves to, the `lookup(Armor, name)` answer:
+    /// the catalog's case-insensitive find (Ares `[ArmorTypes]` appends), or
+    /// retail's eleven. `None` for a name the scenario holds no armor of;
+    /// [`crate::rules::armor::armor_index`]'s None0 fallback belongs to INI
+    /// reads, not to a lookup.
+    pub fn armor_id(&self, name: &str) -> Option<usize> {
+        match &self.ares_armors {
+            Some(catalog) => catalog.index_of(name),
+            None => crate::rules::armor::RETAIL_ARMOR_NAMES
+                .iter()
+                .position(|retail| retail.eq_ignore_ascii_case(name)),
+        }
+    }
+
     /// The BuildingType rules IDs `entry` admits, as `Prerequisite_INI_Parser
     /// @ 0x004770E0` and `HouseClass::CanBuild` (`0x004F7BF1`) read one
     /// `Prerequisite=` entry: a BuildingType names itself; one of the six

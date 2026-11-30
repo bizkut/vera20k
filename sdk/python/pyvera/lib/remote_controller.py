@@ -51,6 +51,10 @@ RAW_COMMANDS: dict[str, int] = {
     'Enter': 25,
     'Harvest': 26,
     'TakeProduct': 27,
+    'SetOnline': 28,
+    'ArchiveObject': 29,
+    'CancelAllProduction': 30,
+    'CycleProducer': 31,
 }
 
 
@@ -246,14 +250,18 @@ class RemoteController:
 
     @valid_status(pb.STATUS_IN_GAME, pb.STATUS_ENDED)
     def observe(self, target_game_loop: int | None = None,
-                disable_fog: bool = False) -> pb.ResponseObservation:
+                disable_fog: bool = False,
+                projectiles: bool = False) -> pb.ResponseObservation:
         """Read the match. In a realtime match `target_game_loop` waits for
         that frame. `disable_fog` asks for the spectator's whole map, in a
-        match created with `allow_whole_map_view`."""
+        match created with `allow_whole_map_view`; `projectiles` also lists
+        the projectiles in sight. The seat's own observations carry its
+        reports since the previous one (`report` numbers them)."""
         request = pb.RequestObservation()
         if target_game_loop is not None:
             request.game_loop = target_game_loop
         request.disable_fog = disable_fog
+        request.projectiles = projectiles
         return self._client.send(observation=request)
 
     @valid_status(pb.STATUS_IN_GAME)
@@ -284,11 +292,11 @@ class RemoteController:
     @valid_status(pb.STATUS_INIT_GAME, pb.STATUS_IN_GAME, pb.STATUS_ENDED)
     def data(self, *, unit_types: bool = True, weapons: bool = False,
              warheads: bool = False, superweapons: bool = False,
-             names: bool = False) -> raw_pb2.ResponseData:
+             names: bool = False, abilities: bool = False) -> raw_pb2.ResponseData:
         """The match's rules as static tables (RFC 0002 section 14)."""
         request = raw_pb2.RequestData(
             unit_types=unit_types, weapons=weapons, warheads=warheads,
-            superweapons=superweapons, names=names)
+            superweapons=superweapons, names=names, abilities=abilities)
         return self._client.send(data=request)
 
     @valid_status(pb.STATUS_IN_GAME, pb.STATUS_ENDED)

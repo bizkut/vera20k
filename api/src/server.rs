@@ -27,7 +27,9 @@ use tungstenite::protocol::WebSocketConfig;
 use tungstenite::{Message, WebSocket};
 
 use crate::proto;
-use crate::session::{ConnId, Handled, MAX_MAP_BYTES, Session, SessionConfig, same_bytes};
+use crate::session::{
+    ConnId, Handled, MAX_MAP_BYTES, ObservationOptions, Session, SessionConfig, same_bytes,
+};
 
 /// The path a client connects to: `ws://127.0.0.1:<port>/veraapi`.
 pub const PATH: &str = "/veraapi";
@@ -88,7 +90,7 @@ struct Waiter {
     id: u32,
     game_loop: u64,
     generation: u64,
-    disable_fog: bool,
+    options: ObservationOptions,
     seat: bool,
     reply: Sender<proto::Response>,
 }
@@ -198,13 +200,13 @@ fn serve_session(mut session: Session, inbox: Receiver<Event>) -> bool {
                     id,
                     game_loop,
                     generation,
-                    disable_fog,
+                    options,
                     seat,
                 } => waiters.push(Waiter {
                     id,
                     game_loop,
                     generation,
-                    disable_fog,
+                    options,
                     seat,
                     reply,
                 }),
@@ -239,7 +241,7 @@ fn serve_session(mut session: Session, inbox: Receiver<Event>) -> bool {
                 let _ = waiter.reply.send(session.observation(
                     waiter.id,
                     waiter.generation,
-                    waiter.disable_fog,
+                    waiter.options,
                     waiter.seat,
                 ));
             }

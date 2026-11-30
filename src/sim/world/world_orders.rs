@@ -2824,8 +2824,9 @@ fn announce_bridge_repair(
     hut_location: crate::sim::anim_class::AnimWorldCoord,
 ) {
     let radar = house_is_human_player(session, houses, owner).then(|| {
-        crate::sim::radar::RadarEventRequest::new(
+        crate::sim::radar::RadarEventRequest::for_house(
             crate::sim::radar::RadarEventType::BridgeRepaired,
+            owner,
             cell.0,
             cell.1,
         )
@@ -3664,6 +3665,7 @@ mod repair_notification_tests {
                         event_type: crate::sim::radar::RadarEventType::BridgeRepaired,
                         rx: 7,
                         ry: 8,
+                        house: Some(owner),
                     }),
                     ..
                 })

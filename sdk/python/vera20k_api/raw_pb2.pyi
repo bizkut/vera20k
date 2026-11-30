@@ -23,6 +23,57 @@ class UnitCategory(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     UNIT_CATEGORY_AIRCRAFT: _ClassVar[UnitCategory]
     UNIT_CATEGORY_BUILDING: _ClassVar[UnitCategory]
 
+class EventKind(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+    __slots__ = ()
+    EVENT_KIND_UNSPECIFIED: _ClassVar[EventKind]
+    EVENT_KIND_COMMANDED: _ClassVar[EventKind]
+    EVENT_KIND_ORDER_REFUSED: _ClassVar[EventKind]
+    EVENT_KIND_TAKE_DAMAGE: _ClassVar[EventKind]
+    EVENT_KIND_KILLED: _ClassVar[EventKind]
+    EVENT_KIND_BIRTH: _ClassVar[EventKind]
+    EVENT_KIND_ATTACKED_BY: _ClassVar[EventKind]
+    EVENT_KIND_SEEN_DIED: _ClassVar[EventKind]
+    EVENT_KIND_OWNER_CHANGED: _ClassVar[EventKind]
+
+class AlertKind(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+    __slots__ = ()
+    ALERT_KIND_UNSPECIFIED: _ClassVar[AlertKind]
+    ALERT_KIND_UNIT_LOST: _ClassVar[AlertKind]
+    ALERT_KIND_BASE_UNDER_ATTACK: _ClassVar[AlertKind]
+    ALERT_KIND_HARVESTER_UNDER_ATTACK: _ClassVar[AlertKind]
+    ALERT_KIND_ALLY_UNDER_ATTACK: _ClassVar[AlertKind]
+    ALERT_KIND_INSUFFICIENT_FUNDS: _ClassVar[AlertKind]
+    ALERT_KIND_LOW_POWER: _ClassVar[AlertKind]
+    ALERT_KIND_CONSTRUCTION_COMPLETE: _ClassVar[AlertKind]
+    ALERT_KIND_UNIT_READY: _ClassVar[AlertKind]
+    ALERT_KIND_CANNOT_DEPLOY_HERE: _ClassVar[AlertKind]
+    ALERT_KIND_NEW_CONSTRUCTION_OPTIONS: _ClassVar[AlertKind]
+    ALERT_KIND_BUILDING_CAPTURED: _ClassVar[AlertKind]
+    ALERT_KIND_TECH_BUILDING_LOST: _ClassVar[AlertKind]
+    ALERT_KIND_SUPERWEAPON_READY: _ClassVar[AlertKind]
+    ALERT_KIND_SUPERWEAPON_DETECTED: _ClassVar[AlertKind]
+    ALERT_KIND_SUPERWEAPON_ACTIVATED: _ClassVar[AlertKind]
+    ALERT_KIND_PLAYER_DEFEATED: _ClassVar[AlertKind]
+    ALERT_KIND_NEW_RALLY_POINT: _ClassVar[AlertKind]
+    ALERT_KIND_STRUCTURE_SOLD: _ClassVar[AlertKind]
+    ALERT_KIND_REPAIRING: _ClassVar[AlertKind]
+    ALERT_KIND_PROMOTED: _ClassVar[AlertKind]
+    ALERT_KIND_TRIGGER_TEXT: _ClassVar[AlertKind]
+    ALERT_KIND_TIMER: _ClassVar[AlertKind]
+    ALERT_KIND_OTHER: _ClassVar[AlertKind]
+
+class EffectKind(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+    __slots__ = ()
+    EFFECT_KIND_UNSPECIFIED: _ClassVar[EffectKind]
+    EFFECT_KIND_LIGHTNING_STORM: _ClassVar[EffectKind]
+    EFFECT_KIND_PSYCHIC_DOMINATOR: _ClassVar[EffectKind]
+    EFFECT_KIND_NUCLEAR_STRIKE: _ClassVar[EffectKind]
+    EFFECT_KIND_CHRONOSPHERE: _ClassVar[EffectKind]
+    EFFECT_KIND_IRON_CURTAIN: _ClassVar[EffectKind]
+    EFFECT_KIND_RADIATION_SITE: _ClassVar[EffectKind]
+    EFFECT_KIND_PSYCHIC_REVEAL: _ClassVar[EffectKind]
+    EFFECT_KIND_GAP_GENERATOR: _ClassVar[EffectKind]
+
 class ActionResultCode(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     __slots__ = ()
     ACTION_RESULT_UNSPECIFIED: _ClassVar[ActionResultCode]
@@ -44,6 +95,16 @@ class ActionResultCode(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     ACTION_RESULT_NOT_READY: _ClassVar[ActionResultCode]
     ACTION_RESULT_VETOED: _ClassVar[ActionResultCode]
 
+class AbilityTarget(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+    __slots__ = ()
+    ABILITY_TARGET_UNSPECIFIED: _ClassVar[AbilityTarget]
+    ABILITY_TARGET_NONE: _ClassVar[AbilityTarget]
+    ABILITY_TARGET_CELL: _ClassVar[AbilityTarget]
+    ABILITY_TARGET_UNIT: _ClassVar[AbilityTarget]
+    ABILITY_TARGET_CELL_OR_UNIT: _ClassVar[AbilityTarget]
+    ABILITY_TARGET_CELL_OR_NONE: _ClassVar[AbilityTarget]
+    ABILITY_TARGET_ANY: _ClassVar[AbilityTarget]
+
 class EngageCode(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     __slots__ = ()
     ENGAGE_CODE_UNSPECIFIED: _ClassVar[EngageCode]
@@ -61,6 +122,48 @@ UNIT_CATEGORY_INFANTRY: UnitCategory
 UNIT_CATEGORY_VEHICLE: UnitCategory
 UNIT_CATEGORY_AIRCRAFT: UnitCategory
 UNIT_CATEGORY_BUILDING: UnitCategory
+EVENT_KIND_UNSPECIFIED: EventKind
+EVENT_KIND_COMMANDED: EventKind
+EVENT_KIND_ORDER_REFUSED: EventKind
+EVENT_KIND_TAKE_DAMAGE: EventKind
+EVENT_KIND_KILLED: EventKind
+EVENT_KIND_BIRTH: EventKind
+EVENT_KIND_ATTACKED_BY: EventKind
+EVENT_KIND_SEEN_DIED: EventKind
+EVENT_KIND_OWNER_CHANGED: EventKind
+ALERT_KIND_UNSPECIFIED: AlertKind
+ALERT_KIND_UNIT_LOST: AlertKind
+ALERT_KIND_BASE_UNDER_ATTACK: AlertKind
+ALERT_KIND_HARVESTER_UNDER_ATTACK: AlertKind
+ALERT_KIND_ALLY_UNDER_ATTACK: AlertKind
+ALERT_KIND_INSUFFICIENT_FUNDS: AlertKind
+ALERT_KIND_LOW_POWER: AlertKind
+ALERT_KIND_CONSTRUCTION_COMPLETE: AlertKind
+ALERT_KIND_UNIT_READY: AlertKind
+ALERT_KIND_CANNOT_DEPLOY_HERE: AlertKind
+ALERT_KIND_NEW_CONSTRUCTION_OPTIONS: AlertKind
+ALERT_KIND_BUILDING_CAPTURED: AlertKind
+ALERT_KIND_TECH_BUILDING_LOST: AlertKind
+ALERT_KIND_SUPERWEAPON_READY: AlertKind
+ALERT_KIND_SUPERWEAPON_DETECTED: AlertKind
+ALERT_KIND_SUPERWEAPON_ACTIVATED: AlertKind
+ALERT_KIND_PLAYER_DEFEATED: AlertKind
+ALERT_KIND_NEW_RALLY_POINT: AlertKind
+ALERT_KIND_STRUCTURE_SOLD: AlertKind
+ALERT_KIND_REPAIRING: AlertKind
+ALERT_KIND_PROMOTED: AlertKind
+ALERT_KIND_TRIGGER_TEXT: AlertKind
+ALERT_KIND_TIMER: AlertKind
+ALERT_KIND_OTHER: AlertKind
+EFFECT_KIND_UNSPECIFIED: EffectKind
+EFFECT_KIND_LIGHTNING_STORM: EffectKind
+EFFECT_KIND_PSYCHIC_DOMINATOR: EffectKind
+EFFECT_KIND_NUCLEAR_STRIKE: EffectKind
+EFFECT_KIND_CHRONOSPHERE: EffectKind
+EFFECT_KIND_IRON_CURTAIN: EffectKind
+EFFECT_KIND_RADIATION_SITE: EffectKind
+EFFECT_KIND_PSYCHIC_REVEAL: EffectKind
+EFFECT_KIND_GAP_GENERATOR: EffectKind
 ACTION_RESULT_UNSPECIFIED: ActionResultCode
 ACTION_RESULT_SUCCESS: ActionResultCode
 ACTION_RESULT_INVALID_ARGUMENT: ActionResultCode
@@ -79,6 +182,13 @@ ACTION_RESULT_QUEUE_FULL: ActionResultCode
 ACTION_RESULT_CANNOT_PLACE: ActionResultCode
 ACTION_RESULT_NOT_READY: ActionResultCode
 ACTION_RESULT_VETOED: ActionResultCode
+ABILITY_TARGET_UNSPECIFIED: AbilityTarget
+ABILITY_TARGET_NONE: AbilityTarget
+ABILITY_TARGET_CELL: AbilityTarget
+ABILITY_TARGET_UNIT: AbilityTarget
+ABILITY_TARGET_CELL_OR_UNIT: AbilityTarget
+ABILITY_TARGET_CELL_OR_NONE: AbilityTarget
+ABILITY_TARGET_ANY: AbilityTarget
 ENGAGE_CODE_UNSPECIFIED: EngageCode
 ENGAGE_CODE_OK: EngageCode
 ENGAGE_CODE_ILLEGAL: EngageCode
@@ -122,7 +232,7 @@ class ImageData(_message.Message):
     def __init__(self, bits_per_pixel: _Optional[int] = ..., size: _Optional[_Union[Size2D, _Mapping]] = ..., data: _Optional[bytes] = ...) -> None: ...
 
 class StartRaw(_message.Message):
-    __slots__ = ("map_size", "origin", "grid_size", "in_map", "terrain_height", "land_type", "buildable", "passable", "zones", "start_locations", "waypoints", "terrain_objects", "theater")
+    __slots__ = ("map_size", "origin", "grid_size", "in_map", "terrain_height", "land_type", "buildable", "passable", "zones", "start_locations", "waypoints", "terrain_objects", "theater", "local_size", "ramp", "bridges", "tunnels", "map_name", "author", "min_players", "max_players", "modes")
     MAP_SIZE_FIELD_NUMBER: _ClassVar[int]
     ORIGIN_FIELD_NUMBER: _ClassVar[int]
     GRID_SIZE_FIELD_NUMBER: _ClassVar[int]
@@ -136,6 +246,15 @@ class StartRaw(_message.Message):
     WAYPOINTS_FIELD_NUMBER: _ClassVar[int]
     TERRAIN_OBJECTS_FIELD_NUMBER: _ClassVar[int]
     THEATER_FIELD_NUMBER: _ClassVar[int]
+    LOCAL_SIZE_FIELD_NUMBER: _ClassVar[int]
+    RAMP_FIELD_NUMBER: _ClassVar[int]
+    BRIDGES_FIELD_NUMBER: _ClassVar[int]
+    TUNNELS_FIELD_NUMBER: _ClassVar[int]
+    MAP_NAME_FIELD_NUMBER: _ClassVar[int]
+    AUTHOR_FIELD_NUMBER: _ClassVar[int]
+    MIN_PLAYERS_FIELD_NUMBER: _ClassVar[int]
+    MAX_PLAYERS_FIELD_NUMBER: _ClassVar[int]
+    MODES_FIELD_NUMBER: _ClassVar[int]
     map_size: Size2D
     origin: CellPoint
     grid_size: Size2D
@@ -149,7 +268,44 @@ class StartRaw(_message.Message):
     waypoints: _containers.RepeatedCompositeFieldContainer[Waypoint]
     terrain_objects: _containers.RepeatedCompositeFieldContainer[TerrainObject]
     theater: str
-    def __init__(self, map_size: _Optional[_Union[Size2D, _Mapping]] = ..., origin: _Optional[_Union[CellPoint, _Mapping]] = ..., grid_size: _Optional[_Union[Size2D, _Mapping]] = ..., in_map: _Optional[_Union[ImageData, _Mapping]] = ..., terrain_height: _Optional[_Union[ImageData, _Mapping]] = ..., land_type: _Optional[_Union[ImageData, _Mapping]] = ..., buildable: _Optional[_Union[ImageData, _Mapping]] = ..., passable: _Optional[_Iterable[_Union[SpeedTypeGrid, _Mapping]]] = ..., zones: _Optional[_Iterable[_Union[ZoneGrid, _Mapping]]] = ..., start_locations: _Optional[_Iterable[_Union[CellPoint, _Mapping]]] = ..., waypoints: _Optional[_Iterable[_Union[Waypoint, _Mapping]]] = ..., terrain_objects: _Optional[_Iterable[_Union[TerrainObject, _Mapping]]] = ..., theater: _Optional[str] = ...) -> None: ...
+    local_size: Rect
+    ramp: ImageData
+    bridges: _containers.RepeatedCompositeFieldContainer[BridgeDeck]
+    tunnels: _containers.RepeatedCompositeFieldContainer[Tunnel]
+    map_name: str
+    author: str
+    min_players: int
+    max_players: int
+    modes: _containers.RepeatedScalarFieldContainer[str]
+    def __init__(self, map_size: _Optional[_Union[Size2D, _Mapping]] = ..., origin: _Optional[_Union[CellPoint, _Mapping]] = ..., grid_size: _Optional[_Union[Size2D, _Mapping]] = ..., in_map: _Optional[_Union[ImageData, _Mapping]] = ..., terrain_height: _Optional[_Union[ImageData, _Mapping]] = ..., land_type: _Optional[_Union[ImageData, _Mapping]] = ..., buildable: _Optional[_Union[ImageData, _Mapping]] = ..., passable: _Optional[_Iterable[_Union[SpeedTypeGrid, _Mapping]]] = ..., zones: _Optional[_Iterable[_Union[ZoneGrid, _Mapping]]] = ..., start_locations: _Optional[_Iterable[_Union[CellPoint, _Mapping]]] = ..., waypoints: _Optional[_Iterable[_Union[Waypoint, _Mapping]]] = ..., terrain_objects: _Optional[_Iterable[_Union[TerrainObject, _Mapping]]] = ..., theater: _Optional[str] = ..., local_size: _Optional[_Union[Rect, _Mapping]] = ..., ramp: _Optional[_Union[ImageData, _Mapping]] = ..., bridges: _Optional[_Iterable[_Union[BridgeDeck, _Mapping]]] = ..., tunnels: _Optional[_Iterable[_Union[Tunnel, _Mapping]]] = ..., map_name: _Optional[str] = ..., author: _Optional[str] = ..., min_players: _Optional[int] = ..., max_players: _Optional[int] = ..., modes: _Optional[_Iterable[str]] = ...) -> None: ...
+
+class Rect(_message.Message):
+    __slots__ = ("x", "y", "width", "height")
+    X_FIELD_NUMBER: _ClassVar[int]
+    Y_FIELD_NUMBER: _ClassVar[int]
+    WIDTH_FIELD_NUMBER: _ClassVar[int]
+    HEIGHT_FIELD_NUMBER: _ClassVar[int]
+    x: int
+    y: int
+    width: int
+    height: int
+    def __init__(self, x: _Optional[int] = ..., y: _Optional[int] = ..., width: _Optional[int] = ..., height: _Optional[int] = ...) -> None: ...
+
+class BridgeDeck(_message.Message):
+    __slots__ = ("cell", "level")
+    CELL_FIELD_NUMBER: _ClassVar[int]
+    LEVEL_FIELD_NUMBER: _ClassVar[int]
+    cell: CellPoint
+    level: int
+    def __init__(self, cell: _Optional[_Union[CellPoint, _Mapping]] = ..., level: _Optional[int] = ...) -> None: ...
+
+class Tunnel(_message.Message):
+    __slots__ = ("entry", "exit")
+    ENTRY_FIELD_NUMBER: _ClassVar[int]
+    EXIT_FIELD_NUMBER: _ClassVar[int]
+    entry: CellPoint
+    exit: CellPoint
+    def __init__(self, entry: _Optional[_Union[CellPoint, _Mapping]] = ..., exit: _Optional[_Union[CellPoint, _Mapping]] = ...) -> None: ...
 
 class SpeedTypeGrid(_message.Message):
     __slots__ = ("speed_type", "grid")
@@ -184,7 +340,7 @@ class TerrainObject(_message.Message):
     def __init__(self, type: _Optional[str] = ..., cell: _Optional[_Union[CellPoint, _Mapping]] = ...) -> None: ...
 
 class PlayerCommon(_message.Message):
-    __slots__ = ("player_id", "credits", "power_output", "power_drain", "low_power", "tech_level", "kills", "losses", "country", "side")
+    __slots__ = ("player_id", "credits", "power_output", "power_drain", "low_power", "tech_level", "kills", "losses", "country", "side", "color", "spent_credits", "radar_online", "units_lost", "buildings_lost", "built", "units_killed", "buildings_killed")
     PLAYER_ID_FIELD_NUMBER: _ClassVar[int]
     CREDITS_FIELD_NUMBER: _ClassVar[int]
     POWER_OUTPUT_FIELD_NUMBER: _ClassVar[int]
@@ -195,6 +351,14 @@ class PlayerCommon(_message.Message):
     LOSSES_FIELD_NUMBER: _ClassVar[int]
     COUNTRY_FIELD_NUMBER: _ClassVar[int]
     SIDE_FIELD_NUMBER: _ClassVar[int]
+    COLOR_FIELD_NUMBER: _ClassVar[int]
+    SPENT_CREDITS_FIELD_NUMBER: _ClassVar[int]
+    RADAR_ONLINE_FIELD_NUMBER: _ClassVar[int]
+    UNITS_LOST_FIELD_NUMBER: _ClassVar[int]
+    BUILDINGS_LOST_FIELD_NUMBER: _ClassVar[int]
+    BUILT_FIELD_NUMBER: _ClassVar[int]
+    UNITS_KILLED_FIELD_NUMBER: _ClassVar[int]
+    BUILDINGS_KILLED_FIELD_NUMBER: _ClassVar[int]
     player_id: int
     credits: int
     power_output: int
@@ -205,22 +369,38 @@ class PlayerCommon(_message.Message):
     losses: int
     country: str
     side: str
-    def __init__(self, player_id: _Optional[int] = ..., credits: _Optional[int] = ..., power_output: _Optional[int] = ..., power_drain: _Optional[int] = ..., low_power: _Optional[bool] = ..., tech_level: _Optional[int] = ..., kills: _Optional[int] = ..., losses: _Optional[int] = ..., country: _Optional[str] = ..., side: _Optional[str] = ...) -> None: ...
+    color: str
+    spent_credits: int
+    radar_online: bool
+    units_lost: int
+    buildings_lost: int
+    built: int
+    units_killed: int
+    buildings_killed: int
+    def __init__(self, player_id: _Optional[int] = ..., credits: _Optional[int] = ..., power_output: _Optional[int] = ..., power_drain: _Optional[int] = ..., low_power: _Optional[bool] = ..., tech_level: _Optional[int] = ..., kills: _Optional[int] = ..., losses: _Optional[int] = ..., country: _Optional[str] = ..., side: _Optional[str] = ..., color: _Optional[str] = ..., spent_credits: _Optional[int] = ..., radar_online: _Optional[bool] = ..., units_lost: _Optional[int] = ..., buildings_lost: _Optional[int] = ..., built: _Optional[int] = ..., units_killed: _Optional[int] = ..., buildings_killed: _Optional[int] = ...) -> None: ...
 
 class ObservationRaw(_message.Message):
-    __slots__ = ("player", "units", "map_state", "snapshots")
+    __slots__ = ("player", "units", "map_state", "snapshots", "events", "alerts", "effects", "projectiles")
     PLAYER_FIELD_NUMBER: _ClassVar[int]
     UNITS_FIELD_NUMBER: _ClassVar[int]
     MAP_STATE_FIELD_NUMBER: _ClassVar[int]
     SNAPSHOTS_FIELD_NUMBER: _ClassVar[int]
+    EVENTS_FIELD_NUMBER: _ClassVar[int]
+    ALERTS_FIELD_NUMBER: _ClassVar[int]
+    EFFECTS_FIELD_NUMBER: _ClassVar[int]
+    PROJECTILES_FIELD_NUMBER: _ClassVar[int]
     player: PlayerRaw
     units: _containers.RepeatedCompositeFieldContainer[Unit]
     map_state: MapState
     snapshots: _containers.RepeatedCompositeFieldContainer[Snapshot]
-    def __init__(self, player: _Optional[_Union[PlayerRaw, _Mapping]] = ..., units: _Optional[_Iterable[_Union[Unit, _Mapping]]] = ..., map_state: _Optional[_Union[MapState, _Mapping]] = ..., snapshots: _Optional[_Iterable[_Union[Snapshot, _Mapping]]] = ...) -> None: ...
+    events: _containers.RepeatedCompositeFieldContainer[Event]
+    alerts: _containers.RepeatedCompositeFieldContainer[Alert]
+    effects: _containers.RepeatedCompositeFieldContainer[Effect]
+    projectiles: _containers.RepeatedCompositeFieldContainer[Projectile]
+    def __init__(self, player: _Optional[_Union[PlayerRaw, _Mapping]] = ..., units: _Optional[_Iterable[_Union[Unit, _Mapping]]] = ..., map_state: _Optional[_Union[MapState, _Mapping]] = ..., snapshots: _Optional[_Iterable[_Union[Snapshot, _Mapping]]] = ..., events: _Optional[_Iterable[_Union[Event, _Mapping]]] = ..., alerts: _Optional[_Iterable[_Union[Alert, _Mapping]]] = ..., effects: _Optional[_Iterable[_Union[Effect, _Mapping]]] = ..., projectiles: _Optional[_Iterable[_Union[Projectile, _Mapping]]] = ...) -> None: ...
 
 class PlayerRaw(_message.Message):
-    __slots__ = ("production", "build_options", "ready_buildings", "superweapons", "superweapon_timers", "relations", "type_counts")
+    __slots__ = ("production", "build_options", "ready_buildings", "superweapons", "superweapon_timers", "relations", "type_counts", "category_counts", "factories", "harvesters", "refineries", "idle_harvesters", "idle_factories")
     PRODUCTION_FIELD_NUMBER: _ClassVar[int]
     BUILD_OPTIONS_FIELD_NUMBER: _ClassVar[int]
     READY_BUILDINGS_FIELD_NUMBER: _ClassVar[int]
@@ -228,6 +408,12 @@ class PlayerRaw(_message.Message):
     SUPERWEAPON_TIMERS_FIELD_NUMBER: _ClassVar[int]
     RELATIONS_FIELD_NUMBER: _ClassVar[int]
     TYPE_COUNTS_FIELD_NUMBER: _ClassVar[int]
+    CATEGORY_COUNTS_FIELD_NUMBER: _ClassVar[int]
+    FACTORIES_FIELD_NUMBER: _ClassVar[int]
+    HARVESTERS_FIELD_NUMBER: _ClassVar[int]
+    REFINERIES_FIELD_NUMBER: _ClassVar[int]
+    IDLE_HARVESTERS_FIELD_NUMBER: _ClassVar[int]
+    IDLE_FACTORIES_FIELD_NUMBER: _ClassVar[int]
     production: _containers.RepeatedCompositeFieldContainer[Production]
     build_options: _containers.RepeatedCompositeFieldContainer[BuildOption]
     ready_buildings: _containers.RepeatedScalarFieldContainer[str]
@@ -235,21 +421,49 @@ class PlayerRaw(_message.Message):
     superweapon_timers: _containers.RepeatedCompositeFieldContainer[SuperWeaponTimer]
     relations: _containers.RepeatedCompositeFieldContainer[Relation]
     type_counts: _containers.RepeatedCompositeFieldContainer[TypeCount]
-    def __init__(self, production: _Optional[_Iterable[_Union[Production, _Mapping]]] = ..., build_options: _Optional[_Iterable[_Union[BuildOption, _Mapping]]] = ..., ready_buildings: _Optional[_Iterable[str]] = ..., superweapons: _Optional[_Iterable[_Union[SuperWeaponState, _Mapping]]] = ..., superweapon_timers: _Optional[_Iterable[_Union[SuperWeaponTimer, _Mapping]]] = ..., relations: _Optional[_Iterable[_Union[Relation, _Mapping]]] = ..., type_counts: _Optional[_Iterable[_Union[TypeCount, _Mapping]]] = ...) -> None: ...
+    category_counts: _containers.RepeatedCompositeFieldContainer[CategoryCount]
+    factories: _containers.RepeatedCompositeFieldContainer[FactoryCount]
+    harvesters: int
+    refineries: int
+    idle_harvesters: int
+    idle_factories: int
+    def __init__(self, production: _Optional[_Iterable[_Union[Production, _Mapping]]] = ..., build_options: _Optional[_Iterable[_Union[BuildOption, _Mapping]]] = ..., ready_buildings: _Optional[_Iterable[str]] = ..., superweapons: _Optional[_Iterable[_Union[SuperWeaponState, _Mapping]]] = ..., superweapon_timers: _Optional[_Iterable[_Union[SuperWeaponTimer, _Mapping]]] = ..., relations: _Optional[_Iterable[_Union[Relation, _Mapping]]] = ..., type_counts: _Optional[_Iterable[_Union[TypeCount, _Mapping]]] = ..., category_counts: _Optional[_Iterable[_Union[CategoryCount, _Mapping]]] = ..., factories: _Optional[_Iterable[_Union[FactoryCount, _Mapping]]] = ..., harvesters: _Optional[int] = ..., refineries: _Optional[int] = ..., idle_harvesters: _Optional[int] = ..., idle_factories: _Optional[int] = ...) -> None: ...
+
+class CategoryCount(_message.Message):
+    __slots__ = ("category", "owned", "on_map")
+    CATEGORY_FIELD_NUMBER: _ClassVar[int]
+    OWNED_FIELD_NUMBER: _ClassVar[int]
+    ON_MAP_FIELD_NUMBER: _ClassVar[int]
+    category: UnitCategory
+    owned: int
+    on_map: int
+    def __init__(self, category: _Optional[_Union[UnitCategory, str]] = ..., owned: _Optional[int] = ..., on_map: _Optional[int] = ...) -> None: ...
+
+class FactoryCount(_message.Message):
+    __slots__ = ("factory_kind", "count")
+    FACTORY_KIND_FIELD_NUMBER: _ClassVar[int]
+    COUNT_FIELD_NUMBER: _ClassVar[int]
+    factory_kind: str
+    count: int
+    def __init__(self, factory_kind: _Optional[str] = ..., count: _Optional[int] = ...) -> None: ...
 
 class Production(_message.Message):
-    __slots__ = ("factory_kind", "type", "progress_percent", "ready", "queued")
+    __slots__ = ("factory_kind", "type", "progress_percent", "ready", "queued", "held", "factory")
     FACTORY_KIND_FIELD_NUMBER: _ClassVar[int]
     TYPE_FIELD_NUMBER: _ClassVar[int]
     PROGRESS_PERCENT_FIELD_NUMBER: _ClassVar[int]
     READY_FIELD_NUMBER: _ClassVar[int]
     QUEUED_FIELD_NUMBER: _ClassVar[int]
+    HELD_FIELD_NUMBER: _ClassVar[int]
+    FACTORY_FIELD_NUMBER: _ClassVar[int]
     factory_kind: str
     type: str
     progress_percent: int
     ready: bool
     queued: _containers.RepeatedScalarFieldContainer[str]
-    def __init__(self, factory_kind: _Optional[str] = ..., type: _Optional[str] = ..., progress_percent: _Optional[int] = ..., ready: _Optional[bool] = ..., queued: _Optional[_Iterable[str]] = ...) -> None: ...
+    held: bool
+    factory: int
+    def __init__(self, factory_kind: _Optional[str] = ..., type: _Optional[str] = ..., progress_percent: _Optional[int] = ..., ready: _Optional[bool] = ..., queued: _Optional[_Iterable[str]] = ..., held: _Optional[bool] = ..., factory: _Optional[int] = ...) -> None: ...
 
 class BuildOption(_message.Message):
     __slots__ = ("type", "enabled", "cost", "at_build_limit", "reason", "factory_kind")
@@ -318,7 +532,7 @@ class Target(_message.Message):
     def __init__(self, tag: _Optional[int] = ..., cell: _Optional[_Union[CellPoint, _Mapping]] = ..., unreadable: _Optional[bool] = ...) -> None: ...
 
 class Unit(_message.Message):
-    __slots__ = ("tag", "unit_type", "owner", "category", "alliance", "pos", "cell", "health", "health_max", "health_percent", "under_construction", "door_open", "animating", "facing", "turret_facing", "rank", "experience", "mission", "target", "destination", "weapon_ready", "ammo", "storage", "transport", "passenger_count", "transport_space_left", "cloaked", "moving", "deployed", "online", "parasite", "disguise_type", "disguise_owner", "layer", "armor")
+    __slots__ = ("tag", "unit_type", "owner", "category", "alliance", "pos", "cell", "health", "health_max", "health_percent", "under_construction", "door_open", "animating", "facing", "turret_facing", "rank", "experience", "mission", "target", "destination", "weapon_ready", "ammo", "storage", "transport", "passenger_count", "transport_space_left", "cloaked", "moving", "deployed", "online", "parasite", "disguise_type", "disguise_owner", "layer", "armor", "sub_cell", "build_progress", "queued_mission", "suspended_mission", "archive_target", "weapon_cooldown_frames", "passengers", "weapon", "secondary_weapon", "sight_range", "sensor_range", "detects_cloak", "detects_disguise", "rally_point", "primary_factory", "repairing", "selling", "mind_controlled_by", "mind_controlling", "spawn_count", "slave_count", "iron_curtain_frames", "emp_frames", "berserk_frames", "temporal", "force_shield_frames", "harvest_state", "dock")
     TAG_FIELD_NUMBER: _ClassVar[int]
     UNIT_TYPE_FIELD_NUMBER: _ClassVar[int]
     OWNER_FIELD_NUMBER: _ClassVar[int]
@@ -354,6 +568,34 @@ class Unit(_message.Message):
     DISGUISE_OWNER_FIELD_NUMBER: _ClassVar[int]
     LAYER_FIELD_NUMBER: _ClassVar[int]
     ARMOR_FIELD_NUMBER: _ClassVar[int]
+    SUB_CELL_FIELD_NUMBER: _ClassVar[int]
+    BUILD_PROGRESS_FIELD_NUMBER: _ClassVar[int]
+    QUEUED_MISSION_FIELD_NUMBER: _ClassVar[int]
+    SUSPENDED_MISSION_FIELD_NUMBER: _ClassVar[int]
+    ARCHIVE_TARGET_FIELD_NUMBER: _ClassVar[int]
+    WEAPON_COOLDOWN_FRAMES_FIELD_NUMBER: _ClassVar[int]
+    PASSENGERS_FIELD_NUMBER: _ClassVar[int]
+    WEAPON_FIELD_NUMBER: _ClassVar[int]
+    SECONDARY_WEAPON_FIELD_NUMBER: _ClassVar[int]
+    SIGHT_RANGE_FIELD_NUMBER: _ClassVar[int]
+    SENSOR_RANGE_FIELD_NUMBER: _ClassVar[int]
+    DETECTS_CLOAK_FIELD_NUMBER: _ClassVar[int]
+    DETECTS_DISGUISE_FIELD_NUMBER: _ClassVar[int]
+    RALLY_POINT_FIELD_NUMBER: _ClassVar[int]
+    PRIMARY_FACTORY_FIELD_NUMBER: _ClassVar[int]
+    REPAIRING_FIELD_NUMBER: _ClassVar[int]
+    SELLING_FIELD_NUMBER: _ClassVar[int]
+    MIND_CONTROLLED_BY_FIELD_NUMBER: _ClassVar[int]
+    MIND_CONTROLLING_FIELD_NUMBER: _ClassVar[int]
+    SPAWN_COUNT_FIELD_NUMBER: _ClassVar[int]
+    SLAVE_COUNT_FIELD_NUMBER: _ClassVar[int]
+    IRON_CURTAIN_FRAMES_FIELD_NUMBER: _ClassVar[int]
+    EMP_FRAMES_FIELD_NUMBER: _ClassVar[int]
+    BERSERK_FRAMES_FIELD_NUMBER: _ClassVar[int]
+    TEMPORAL_FIELD_NUMBER: _ClassVar[int]
+    FORCE_SHIELD_FRAMES_FIELD_NUMBER: _ClassVar[int]
+    HARVEST_STATE_FIELD_NUMBER: _ClassVar[int]
+    DOCK_FIELD_NUMBER: _ClassVar[int]
     tag: int
     unit_type: str
     owner: int
@@ -389,19 +631,153 @@ class Unit(_message.Message):
     disguise_owner: int
     layer: int
     armor: str
-    def __init__(self, tag: _Optional[int] = ..., unit_type: _Optional[str] = ..., owner: _Optional[int] = ..., category: _Optional[_Union[UnitCategory, str]] = ..., alliance: _Optional[_Union[Alliance, str]] = ..., pos: _Optional[_Union[Point, _Mapping]] = ..., cell: _Optional[_Union[CellPoint, _Mapping]] = ..., health: _Optional[int] = ..., health_max: _Optional[int] = ..., health_percent: _Optional[int] = ..., under_construction: _Optional[bool] = ..., door_open: _Optional[bool] = ..., animating: _Optional[bool] = ..., facing: _Optional[int] = ..., turret_facing: _Optional[int] = ..., rank: _Optional[int] = ..., experience: _Optional[int] = ..., mission: _Optional[int] = ..., target: _Optional[_Union[Target, _Mapping]] = ..., destination: _Optional[_Union[Target, _Mapping]] = ..., weapon_ready: _Optional[bool] = ..., ammo: _Optional[int] = ..., storage: _Optional[int] = ..., transport: _Optional[int] = ..., passenger_count: _Optional[int] = ..., transport_space_left: _Optional[int] = ..., cloaked: _Optional[bool] = ..., moving: _Optional[bool] = ..., deployed: _Optional[bool] = ..., online: _Optional[bool] = ..., parasite: _Optional[int] = ..., disguise_type: _Optional[str] = ..., disguise_owner: _Optional[int] = ..., layer: _Optional[int] = ..., armor: _Optional[str] = ...) -> None: ...
+    sub_cell: int
+    build_progress: int
+    queued_mission: int
+    suspended_mission: int
+    archive_target: Target
+    weapon_cooldown_frames: int
+    passengers: _containers.RepeatedCompositeFieldContainer[Passenger]
+    weapon: str
+    secondary_weapon: str
+    sight_range: int
+    sensor_range: int
+    detects_cloak: bool
+    detects_disguise: bool
+    rally_point: Target
+    primary_factory: bool
+    repairing: bool
+    selling: bool
+    mind_controlled_by: int
+    mind_controlling: _containers.RepeatedScalarFieldContainer[int]
+    spawn_count: int
+    slave_count: int
+    iron_curtain_frames: int
+    emp_frames: int
+    berserk_frames: int
+    temporal: bool
+    force_shield_frames: int
+    harvest_state: int
+    dock: int
+    def __init__(self, tag: _Optional[int] = ..., unit_type: _Optional[str] = ..., owner: _Optional[int] = ..., category: _Optional[_Union[UnitCategory, str]] = ..., alliance: _Optional[_Union[Alliance, str]] = ..., pos: _Optional[_Union[Point, _Mapping]] = ..., cell: _Optional[_Union[CellPoint, _Mapping]] = ..., health: _Optional[int] = ..., health_max: _Optional[int] = ..., health_percent: _Optional[int] = ..., under_construction: _Optional[bool] = ..., door_open: _Optional[bool] = ..., animating: _Optional[bool] = ..., facing: _Optional[int] = ..., turret_facing: _Optional[int] = ..., rank: _Optional[int] = ..., experience: _Optional[int] = ..., mission: _Optional[int] = ..., target: _Optional[_Union[Target, _Mapping]] = ..., destination: _Optional[_Union[Target, _Mapping]] = ..., weapon_ready: _Optional[bool] = ..., ammo: _Optional[int] = ..., storage: _Optional[int] = ..., transport: _Optional[int] = ..., passenger_count: _Optional[int] = ..., transport_space_left: _Optional[int] = ..., cloaked: _Optional[bool] = ..., moving: _Optional[bool] = ..., deployed: _Optional[bool] = ..., online: _Optional[bool] = ..., parasite: _Optional[int] = ..., disguise_type: _Optional[str] = ..., disguise_owner: _Optional[int] = ..., layer: _Optional[int] = ..., armor: _Optional[str] = ..., sub_cell: _Optional[int] = ..., build_progress: _Optional[int] = ..., queued_mission: _Optional[int] = ..., suspended_mission: _Optional[int] = ..., archive_target: _Optional[_Union[Target, _Mapping]] = ..., weapon_cooldown_frames: _Optional[int] = ..., passengers: _Optional[_Iterable[_Union[Passenger, _Mapping]]] = ..., weapon: _Optional[str] = ..., secondary_weapon: _Optional[str] = ..., sight_range: _Optional[int] = ..., sensor_range: _Optional[int] = ..., detects_cloak: _Optional[bool] = ..., detects_disguise: _Optional[bool] = ..., rally_point: _Optional[_Union[Target, _Mapping]] = ..., primary_factory: _Optional[bool] = ..., repairing: _Optional[bool] = ..., selling: _Optional[bool] = ..., mind_controlled_by: _Optional[int] = ..., mind_controlling: _Optional[_Iterable[int]] = ..., spawn_count: _Optional[int] = ..., slave_count: _Optional[int] = ..., iron_curtain_frames: _Optional[int] = ..., emp_frames: _Optional[int] = ..., berserk_frames: _Optional[int] = ..., temporal: _Optional[bool] = ..., force_shield_frames: _Optional[int] = ..., harvest_state: _Optional[int] = ..., dock: _Optional[int] = ...) -> None: ...
+
+class Passenger(_message.Message):
+    __slots__ = ("tag", "unit_type", "health", "health_max")
+    TAG_FIELD_NUMBER: _ClassVar[int]
+    UNIT_TYPE_FIELD_NUMBER: _ClassVar[int]
+    HEALTH_FIELD_NUMBER: _ClassVar[int]
+    HEALTH_MAX_FIELD_NUMBER: _ClassVar[int]
+    tag: int
+    unit_type: str
+    health: int
+    health_max: int
+    def __init__(self, tag: _Optional[int] = ..., unit_type: _Optional[str] = ..., health: _Optional[int] = ..., health_max: _Optional[int] = ...) -> None: ...
 
 class MapState(_message.Message):
-    __slots__ = ("visibility", "ore", "overlay", "obstructed")
+    __slots__ = ("visibility", "ore", "overlay", "obstructed", "gems", "radiation", "crate", "terrain_changes", "gap_cover")
     VISIBILITY_FIELD_NUMBER: _ClassVar[int]
     ORE_FIELD_NUMBER: _ClassVar[int]
     OVERLAY_FIELD_NUMBER: _ClassVar[int]
     OBSTRUCTED_FIELD_NUMBER: _ClassVar[int]
+    GEMS_FIELD_NUMBER: _ClassVar[int]
+    RADIATION_FIELD_NUMBER: _ClassVar[int]
+    CRATE_FIELD_NUMBER: _ClassVar[int]
+    TERRAIN_CHANGES_FIELD_NUMBER: _ClassVar[int]
+    GAP_COVER_FIELD_NUMBER: _ClassVar[int]
     visibility: ImageData
     ore: ImageData
     overlay: ImageData
     obstructed: ImageData
-    def __init__(self, visibility: _Optional[_Union[ImageData, _Mapping]] = ..., ore: _Optional[_Union[ImageData, _Mapping]] = ..., overlay: _Optional[_Union[ImageData, _Mapping]] = ..., obstructed: _Optional[_Union[ImageData, _Mapping]] = ...) -> None: ...
+    gems: ImageData
+    radiation: ImageData
+    crate: ImageData
+    terrain_changes: _containers.RepeatedCompositeFieldContainer[TerrainChange]
+    gap_cover: ImageData
+    def __init__(self, visibility: _Optional[_Union[ImageData, _Mapping]] = ..., ore: _Optional[_Union[ImageData, _Mapping]] = ..., overlay: _Optional[_Union[ImageData, _Mapping]] = ..., obstructed: _Optional[_Union[ImageData, _Mapping]] = ..., gems: _Optional[_Union[ImageData, _Mapping]] = ..., radiation: _Optional[_Union[ImageData, _Mapping]] = ..., crate: _Optional[_Union[ImageData, _Mapping]] = ..., terrain_changes: _Optional[_Iterable[_Union[TerrainChange, _Mapping]]] = ..., gap_cover: _Optional[_Union[ImageData, _Mapping]] = ...) -> None: ...
+
+class TerrainChange(_message.Message):
+    __slots__ = ("cell", "height", "land_type", "zones")
+    CELL_FIELD_NUMBER: _ClassVar[int]
+    HEIGHT_FIELD_NUMBER: _ClassVar[int]
+    LAND_TYPE_FIELD_NUMBER: _ClassVar[int]
+    ZONES_FIELD_NUMBER: _ClassVar[int]
+    cell: CellPoint
+    height: int
+    land_type: int
+    zones: _containers.RepeatedScalarFieldContainer[int]
+    def __init__(self, cell: _Optional[_Union[CellPoint, _Mapping]] = ..., height: _Optional[int] = ..., land_type: _Optional[int] = ..., zones: _Optional[_Iterable[int]] = ...) -> None: ...
+
+class Event(_message.Message):
+    __slots__ = ("sequence", "game_loop", "kind", "subject", "other", "value", "value2", "cell", "unit_type", "owner")
+    SEQUENCE_FIELD_NUMBER: _ClassVar[int]
+    GAME_LOOP_FIELD_NUMBER: _ClassVar[int]
+    KIND_FIELD_NUMBER: _ClassVar[int]
+    SUBJECT_FIELD_NUMBER: _ClassVar[int]
+    OTHER_FIELD_NUMBER: _ClassVar[int]
+    VALUE_FIELD_NUMBER: _ClassVar[int]
+    VALUE2_FIELD_NUMBER: _ClassVar[int]
+    CELL_FIELD_NUMBER: _ClassVar[int]
+    UNIT_TYPE_FIELD_NUMBER: _ClassVar[int]
+    OWNER_FIELD_NUMBER: _ClassVar[int]
+    sequence: int
+    game_loop: int
+    kind: EventKind
+    subject: int
+    other: int
+    value: int
+    value2: int
+    cell: CellPoint
+    unit_type: str
+    owner: int
+    def __init__(self, sequence: _Optional[int] = ..., game_loop: _Optional[int] = ..., kind: _Optional[_Union[EventKind, str]] = ..., subject: _Optional[int] = ..., other: _Optional[int] = ..., value: _Optional[int] = ..., value2: _Optional[int] = ..., cell: _Optional[_Union[CellPoint, _Mapping]] = ..., unit_type: _Optional[str] = ..., owner: _Optional[int] = ...) -> None: ...
+
+class Alert(_message.Message):
+    __slots__ = ("sequence", "game_loop", "kind", "cell", "unit_type", "player_id", "text", "eva")
+    SEQUENCE_FIELD_NUMBER: _ClassVar[int]
+    GAME_LOOP_FIELD_NUMBER: _ClassVar[int]
+    KIND_FIELD_NUMBER: _ClassVar[int]
+    CELL_FIELD_NUMBER: _ClassVar[int]
+    UNIT_TYPE_FIELD_NUMBER: _ClassVar[int]
+    PLAYER_ID_FIELD_NUMBER: _ClassVar[int]
+    TEXT_FIELD_NUMBER: _ClassVar[int]
+    EVA_FIELD_NUMBER: _ClassVar[int]
+    sequence: int
+    game_loop: int
+    kind: AlertKind
+    cell: CellPoint
+    unit_type: str
+    player_id: int
+    text: str
+    eva: str
+    def __init__(self, sequence: _Optional[int] = ..., game_loop: _Optional[int] = ..., kind: _Optional[_Union[AlertKind, str]] = ..., cell: _Optional[_Union[CellPoint, _Mapping]] = ..., unit_type: _Optional[str] = ..., player_id: _Optional[int] = ..., text: _Optional[str] = ..., eva: _Optional[str] = ...) -> None: ...
+
+class Effect(_message.Message):
+    __slots__ = ("kind", "cells", "center", "radius_cells", "owner", "alliance", "frames_left")
+    KIND_FIELD_NUMBER: _ClassVar[int]
+    CELLS_FIELD_NUMBER: _ClassVar[int]
+    CENTER_FIELD_NUMBER: _ClassVar[int]
+    RADIUS_CELLS_FIELD_NUMBER: _ClassVar[int]
+    OWNER_FIELD_NUMBER: _ClassVar[int]
+    ALLIANCE_FIELD_NUMBER: _ClassVar[int]
+    FRAMES_LEFT_FIELD_NUMBER: _ClassVar[int]
+    kind: EffectKind
+    cells: _containers.RepeatedCompositeFieldContainer[CellPoint]
+    center: CellPoint
+    radius_cells: int
+    owner: int
+    alliance: Alliance
+    frames_left: int
+    def __init__(self, kind: _Optional[_Union[EffectKind, str]] = ..., cells: _Optional[_Iterable[_Union[CellPoint, _Mapping]]] = ..., center: _Optional[_Union[CellPoint, _Mapping]] = ..., radius_cells: _Optional[int] = ..., owner: _Optional[int] = ..., alliance: _Optional[_Union[Alliance, str]] = ..., frames_left: _Optional[int] = ...) -> None: ...
+
+class Projectile(_message.Message):
+    __slots__ = ("type", "pos", "owner")
+    TYPE_FIELD_NUMBER: _ClassVar[int]
+    POS_FIELD_NUMBER: _ClassVar[int]
+    OWNER_FIELD_NUMBER: _ClassVar[int]
+    type: str
+    pos: Point
+    owner: int
+    def __init__(self, type: _Optional[str] = ..., pos: _Optional[_Union[Point, _Mapping]] = ..., owner: _Optional[int] = ...) -> None: ...
 
 class Snapshot(_message.Message):
     __slots__ = ("unit_type", "owner", "cell")
@@ -420,16 +796,18 @@ class RequestAction(_message.Message):
     def __init__(self, actions: _Optional[_Iterable[_Union[Action, _Mapping]]] = ...) -> None: ...
 
 class Action(_message.Message):
-    __slots__ = ("action_id", "order", "cheer", "resign")
+    __slots__ = ("action_id", "order", "cheer", "resign", "diplomacy")
     ACTION_ID_FIELD_NUMBER: _ClassVar[int]
     ORDER_FIELD_NUMBER: _ClassVar[int]
     CHEER_FIELD_NUMBER: _ClassVar[int]
     RESIGN_FIELD_NUMBER: _ClassVar[int]
+    DIPLOMACY_FIELD_NUMBER: _ClassVar[int]
     action_id: int
     order: ActionRawOrder
     cheer: ActionCheer
     resign: ActionResign
-    def __init__(self, action_id: _Optional[int] = ..., order: _Optional[_Union[ActionRawOrder, _Mapping]] = ..., cheer: _Optional[_Union[ActionCheer, _Mapping]] = ..., resign: _Optional[_Union[ActionResign, _Mapping]] = ...) -> None: ...
+    diplomacy: ActionDiplomacy
+    def __init__(self, action_id: _Optional[int] = ..., order: _Optional[_Union[ActionRawOrder, _Mapping]] = ..., cheer: _Optional[_Union[ActionCheer, _Mapping]] = ..., resign: _Optional[_Union[ActionResign, _Mapping]] = ..., diplomacy: _Optional[_Union[ActionDiplomacy, _Mapping]] = ...) -> None: ...
 
 class ActionRawOrder(_message.Message):
     __slots__ = ("command", "cell", "unit_tag", "type", "factory_kind", "unit_tags")
@@ -472,60 +850,90 @@ class ActionResult(_message.Message):
     def __init__(self, action_id: _Optional[int] = ..., code: _Optional[_Union[ActionResultCode, str]] = ..., details: _Optional[str] = ...) -> None: ...
 
 class ExecutedAction(_message.Message):
-    __slots__ = ("action_id", "game_loop", "action", "unit_tags")
+    __slots__ = ("action_id", "game_loop", "action", "unit_tags", "sequence")
     ACTION_ID_FIELD_NUMBER: _ClassVar[int]
     GAME_LOOP_FIELD_NUMBER: _ClassVar[int]
     ACTION_FIELD_NUMBER: _ClassVar[int]
     UNIT_TAGS_FIELD_NUMBER: _ClassVar[int]
+    SEQUENCE_FIELD_NUMBER: _ClassVar[int]
     action_id: int
     game_loop: int
     action: Action
     unit_tags: _containers.RepeatedScalarFieldContainer[int]
-    def __init__(self, action_id: _Optional[int] = ..., game_loop: _Optional[int] = ..., action: _Optional[_Union[Action, _Mapping]] = ..., unit_tags: _Optional[_Iterable[int]] = ...) -> None: ...
+    sequence: int
+    def __init__(self, action_id: _Optional[int] = ..., game_loop: _Optional[int] = ..., action: _Optional[_Union[Action, _Mapping]] = ..., unit_tags: _Optional[_Iterable[int]] = ..., sequence: _Optional[int] = ...) -> None: ...
 
 class ActionError(_message.Message):
-    __slots__ = ("action_id", "game_loop", "result", "unit_tag", "command")
+    __slots__ = ("action_id", "game_loop", "result", "unit_tag", "command", "sequence")
     ACTION_ID_FIELD_NUMBER: _ClassVar[int]
     GAME_LOOP_FIELD_NUMBER: _ClassVar[int]
     RESULT_FIELD_NUMBER: _ClassVar[int]
     UNIT_TAG_FIELD_NUMBER: _ClassVar[int]
     COMMAND_FIELD_NUMBER: _ClassVar[int]
+    SEQUENCE_FIELD_NUMBER: _ClassVar[int]
     action_id: int
     game_loop: int
     result: ActionResultCode
     unit_tag: int
     command: int
-    def __init__(self, action_id: _Optional[int] = ..., game_loop: _Optional[int] = ..., result: _Optional[_Union[ActionResultCode, str]] = ..., unit_tag: _Optional[int] = ..., command: _Optional[int] = ...) -> None: ...
+    sequence: int
+    def __init__(self, action_id: _Optional[int] = ..., game_loop: _Optional[int] = ..., result: _Optional[_Union[ActionResultCode, str]] = ..., unit_tag: _Optional[int] = ..., command: _Optional[int] = ..., sequence: _Optional[int] = ...) -> None: ...
+
+class ActionDiplomacy(_message.Message):
+    __slots__ = ("player_id",)
+    PLAYER_ID_FIELD_NUMBER: _ClassVar[int]
+    player_id: int
+    def __init__(self, player_id: _Optional[int] = ...) -> None: ...
 
 class RequestData(_message.Message):
-    __slots__ = ("unit_types", "weapons", "warheads", "superweapons", "names")
+    __slots__ = ("unit_types", "weapons", "warheads", "superweapons", "names", "abilities")
     UNIT_TYPES_FIELD_NUMBER: _ClassVar[int]
     WEAPONS_FIELD_NUMBER: _ClassVar[int]
     WARHEADS_FIELD_NUMBER: _ClassVar[int]
     SUPERWEAPONS_FIELD_NUMBER: _ClassVar[int]
     NAMES_FIELD_NUMBER: _ClassVar[int]
+    ABILITIES_FIELD_NUMBER: _ClassVar[int]
     unit_types: bool
     weapons: bool
     warheads: bool
     superweapons: bool
     names: bool
-    def __init__(self, unit_types: _Optional[bool] = ..., weapons: _Optional[bool] = ..., warheads: _Optional[bool] = ..., superweapons: _Optional[bool] = ..., names: _Optional[bool] = ...) -> None: ...
+    abilities: bool
+    def __init__(self, unit_types: _Optional[bool] = ..., weapons: _Optional[bool] = ..., warheads: _Optional[bool] = ..., superweapons: _Optional[bool] = ..., names: _Optional[bool] = ..., abilities: _Optional[bool] = ...) -> None: ...
 
 class ResponseData(_message.Message):
-    __slots__ = ("rules_hash", "unit_types", "weapons", "warheads", "superweapons", "names")
+    __slots__ = ("rules_hash", "unit_types", "weapons", "warheads", "superweapons", "names", "abilities")
     RULES_HASH_FIELD_NUMBER: _ClassVar[int]
     UNIT_TYPES_FIELD_NUMBER: _ClassVar[int]
     WEAPONS_FIELD_NUMBER: _ClassVar[int]
     WARHEADS_FIELD_NUMBER: _ClassVar[int]
     SUPERWEAPONS_FIELD_NUMBER: _ClassVar[int]
     NAMES_FIELD_NUMBER: _ClassVar[int]
+    ABILITIES_FIELD_NUMBER: _ClassVar[int]
     rules_hash: int
     unit_types: _containers.RepeatedCompositeFieldContainer[UnitTypeData]
     weapons: _containers.RepeatedCompositeFieldContainer[WeaponData]
     warheads: _containers.RepeatedCompositeFieldContainer[WarheadData]
     superweapons: _containers.RepeatedCompositeFieldContainer[SuperWeaponData]
     names: _containers.RepeatedCompositeFieldContainer[NameTable]
-    def __init__(self, rules_hash: _Optional[int] = ..., unit_types: _Optional[_Iterable[_Union[UnitTypeData, _Mapping]]] = ..., weapons: _Optional[_Iterable[_Union[WeaponData, _Mapping]]] = ..., warheads: _Optional[_Iterable[_Union[WarheadData, _Mapping]]] = ..., superweapons: _Optional[_Iterable[_Union[SuperWeaponData, _Mapping]]] = ..., names: _Optional[_Iterable[_Union[NameTable, _Mapping]]] = ...) -> None: ...
+    abilities: _containers.RepeatedCompositeFieldContainer[Ability]
+    def __init__(self, rules_hash: _Optional[int] = ..., unit_types: _Optional[_Iterable[_Union[UnitTypeData, _Mapping]]] = ..., weapons: _Optional[_Iterable[_Union[WeaponData, _Mapping]]] = ..., warheads: _Optional[_Iterable[_Union[WarheadData, _Mapping]]] = ..., superweapons: _Optional[_Iterable[_Union[SuperWeaponData, _Mapping]]] = ..., names: _Optional[_Iterable[_Union[NameTable, _Mapping]]] = ..., abilities: _Optional[_Iterable[_Union[Ability, _Mapping]]] = ...) -> None: ...
+
+class Ability(_message.Message):
+    __slots__ = ("ability_id", "name", "command", "type", "factory_kind", "target")
+    ABILITY_ID_FIELD_NUMBER: _ClassVar[int]
+    NAME_FIELD_NUMBER: _ClassVar[int]
+    COMMAND_FIELD_NUMBER: _ClassVar[int]
+    TYPE_FIELD_NUMBER: _ClassVar[int]
+    FACTORY_KIND_FIELD_NUMBER: _ClassVar[int]
+    TARGET_FIELD_NUMBER: _ClassVar[int]
+    ability_id: int
+    name: str
+    command: int
+    type: str
+    factory_kind: int
+    target: AbilityTarget
+    def __init__(self, ability_id: _Optional[int] = ..., name: _Optional[str] = ..., command: _Optional[int] = ..., type: _Optional[str] = ..., factory_kind: _Optional[int] = ..., target: _Optional[_Union[AbilityTarget, str]] = ...) -> None: ...
 
 class UnitTypeData(_message.Message):
     __slots__ = ("type_id", "name", "ui_name", "category", "cost", "strength", "armor", "speed", "speed_type", "movement_zone", "sight", "tech_level", "owners", "required_houses", "forbidden_houses", "prerequisites", "build_limit", "factory_kind", "power", "foundation", "ammo", "passengers", "size", "primary_weapon", "secondary_weapon", "cloakable", "sensors", "deploys_into", "harvester", "engineer", "naval", "construction_yard", "refinery")

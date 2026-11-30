@@ -100,8 +100,9 @@ pub(super) fn launch(
     }
     if range.0 >= 0.0 && launch.radar_event() {
         sounds.emit(SimSoundEvent::RadarEvent {
-            radar: crate::sim::radar::RadarEventRequest::new(
+            radar: crate::sim::radar::RadarEventRequest::for_house(
                 crate::sim::radar::RadarEventType::ImpactSilent,
+                owner,
                 cell.0,
                 cell.1,
             ),

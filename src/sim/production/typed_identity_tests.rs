@@ -106,7 +106,7 @@ fn frame(
         .simulation
         .production
         .factories()
-        .strip_visits_for_test(owner);
+        .strip_visits(owner);
     runtime
         .advance_frame(
             commands,

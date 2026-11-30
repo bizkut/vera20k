@@ -171,8 +171,9 @@ pub(super) fn on_launch(
             .is_some_and(|metadata| metadata.launch().radar_event())
     {
         sounds.emit(SimSoundEvent::RadarEvent {
-            radar: crate::sim::radar::RadarEventRequest::new(
+            radar: crate::sim::radar::RadarEventRequest::for_house(
                 crate::sim::radar::RadarEventType::ImpactSilent,
+                owner,
                 cell.0,
                 cell.1,
             ),

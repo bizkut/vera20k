@@ -1021,12 +1021,23 @@ fn load_with_inputs(
         sim.network_command_queues()
             .install_timing(0, std::num::NonZeroU8::MIN, sources);
     }
+    // The map's starting state is complete after the post-map step (starting
+    // objects, scenario crates and their recalc); RFC 0002's frame-0 readers
+    // start there.
+    sim.capture_frame_zero_zones();
     sim.session.publish_started();
+    // The app keeps the load's separate grid here for static rendering and
+    // snapshot restore (`app::loading::transitions` moves the loader's
+    // `resolved_terrain` the same way). RFC 0002 section 7 reads it as the
+    // frame-0 map (`StartRaw`, `TerrainChange`), so a headless load keeps the
+    // grid this scenario actually starts on: the post-map one, after the
+    // crates and bridge restamping the scenario start performs.
+    let terrain_template = sim.resolved_terrain().cloned();
     Ok(HeadlessScenario {
         runtime: crate::sim::runtime::SimRuntime {
             simulation: sim,
             resources: std::sync::Arc::new(crate::sim::runtime::SimResources {
-                terrain_template: None,
+                terrain_template,
                 rules,
             }),
         },

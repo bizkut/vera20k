@@ -60,6 +60,15 @@ impl<'a> ClientWorld<'a> {
         self.world.house_is_human_player(owner)
     }
 
+    /// The per-viewer announcement and radar filter for `house`
+    /// (RFC 0002 E6); `None` is an observer with no local player.
+    pub fn viewer(
+        self,
+        house: Option<crate::sim::intern::InternedId>,
+    ) -> crate::sim::announcements::Viewer<'a> {
+        crate::sim::announcements::Viewer::new(self.world, house)
+    }
+
     pub fn local_player_defeated(self) -> bool {
         self.world.local_player_defeated()
     }

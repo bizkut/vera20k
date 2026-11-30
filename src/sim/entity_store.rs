@@ -1684,7 +1684,7 @@ impl EntityStore {
     /// a walk of every entity in stable_id order keeps for that owner and
     /// category, without loading the others. Debug builds check them against
     /// that walk (the live-read check).
-    pub(crate) fn owned_ids(&self, owner: InternedId, category: EntityCategory) -> &[u64] {
+    pub fn owned_ids(&self, owner: InternedId, category: EntityCategory) -> &[u64] {
         let ids = self
             .columns()
             .owned

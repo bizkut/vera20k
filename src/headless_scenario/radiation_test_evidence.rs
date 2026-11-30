@@ -211,11 +211,7 @@ pub fn visit_paid_deso_light_lifecycle(
         // The App supplies Sidebar's retained factory visits through this
         // boundary. Admit the existing headless strip projection too, so the
         // completed paid object reaches the ordinary PLACE/Exit_Object path.
-        let visits = scene
-            .sim()
-            .production()
-            .factories()
-            .strip_visits_for_test(owner);
+        let visits = scene.sim().production().factories().strip_visits(owner);
         let mut effects = FrameEffects::default().with_production_strip(&visits);
         let output = scene
             .runtime

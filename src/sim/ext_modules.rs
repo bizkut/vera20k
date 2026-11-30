@@ -70,7 +70,7 @@ use std::hash::{Hash, Hasher};
 use vera20k_wasm_ext::decide::{EVENT_DEFEAT, EVENT_PRODUCTION_ALLOWED};
 use vera20k_wasm_ext::{
     ActionParams, Area, ClauseSubject, Export, Fault, FindPage, Invalid, Limits,
-    MAX_NOTIFIES_PER_FRAME, ModuleState, NAME_ACTION_KIND, NAME_ANIM, NAME_COUNTRY,
+    MAX_NOTIFIES_PER_FRAME, ModuleState, NAME_ACTION_KIND, NAME_ANIM, NAME_ARMOR, NAME_COUNTRY,
     NAME_MODULE_EVENT, NAME_NOTIFY, NAME_PARTICLE_SYSTEM, NAME_PROJECTILE, NAME_PROPERTY,
     NAME_STRING, NAME_SUPER_WEAPON, NAME_TEAM_TYPE, NAME_TECHNO_TYPE, NAME_VARIABLE,
     NAME_VOXEL_ANIM, NAME_WARHEAD, NAME_WEAPON, Order, Query, SCOPE_CELLS, SCOPE_HOUSES,
@@ -1083,6 +1083,7 @@ pub(crate) fn has_kind(rules: &RuleSet, table: i32, id: i32) -> bool {
                 | NAME_VOXEL_ANIM
                 | NAME_PARTICLE_SYSTEM
                 | NAME_SUPER_WEAPON
+                | NAME_ARMOR
                 | NAME_COUNTRY
                 | NAME_TEAM_TYPE
                 | NAME_VARIABLE
@@ -1116,6 +1117,10 @@ fn rules_name_id(rules: &RuleSet, kind: i32, name: &str) -> Option<Option<i32>> 
         NAME_SUPER_WEAPON => rules
             .super_weapon_index(name)
             .and_then(|i| i32::try_from(i).ok()),
+        // The scenario's armor names, one ID per `ArmorId` (appendix 8.1).
+        NAME_ARMOR => rules
+            .armor_id(name)
+            .and_then(|index| i32::try_from(index).ok()),
         // The AnimType array position stock action 41 and `SpawnAnim` take;
         // the first of a repeated name, as the native name search finds it.
         NAME_ANIM => (0..)
@@ -1155,6 +1160,9 @@ fn rules_id_name(rules: &RuleSet, kind: i32, id: i32) -> Option<Option<&str>> {
             .ok()
             .and_then(|i| rules.super_weapon_order.get(i))
             .map(String::as_str),
+        // `ArmorId` order: retail's eleven, then an Ares `[ArmorTypes]`
+        // catalog (appendix 8.1 kind 8).
+        NAME_ARMOR => usize::try_from(id).ok().and_then(|i| rules.armor_name(i)),
         NAME_ANIM => rules.anim_type_name_by_index(id),
         NAME_VOXEL_ANIM => usize::try_from(id)
             .ok()
@@ -1703,6 +1711,33 @@ const READABLE: &[&str] = &[
     "Engage",
     "Buildable",
     "ProductionQueued",
+    // Objects (props.rs, RFC 0002 section 7 unit fields).
+    "SubCell",
+    "BuildProgress",
+    "QueuedMission",
+    "SuspendedMission",
+    "ArchiveTarget",
+    "WeaponCooldownFrames",
+    "Weapon",
+    "SecondaryWeaponType",
+    "SightRange",
+    "SensorRange",
+    "DetectsCloak",
+    "DetectsDisguise",
+    "RallyPoint",
+    "PrimaryFactory",
+    "Repairing",
+    "Selling",
+    "MindControlledBy",
+    "SpawnCount",
+    "SlaveCount",
+    "IronCurtainFrames",
+    "EmpFrames",
+    "BerserkFrames",
+    "Temporal",
+    "ForceShieldFrames",
+    "HarvestState",
+    "Dock",
     // Strings (props.rs): a type's name, the multiplayer mode.
     "Name",
     "GameMode",
@@ -1805,6 +1840,13 @@ const MODIFIABLE: (&str, &str) = ("ArmorMultiplier", "PowerOutage");
 fn property_id_range((first, last): (&str, &str)) -> std::ops::RangeInclusive<i32> {
     let id = |name| vera20k_wasm_ext::property_id(name).unwrap_or(-1);
     id(first)..=id(last)
+}
+
+/// A native mission selector as the `Mission`, `QueuedMission` and
+/// `SuspendedMission` properties report it: 255 for the `-1` no-mission
+/// sentinel (appendix 8.3), else the raw value.
+pub(super) fn mission_number(raw: i32) -> i64 {
+    if raw == -1 { 255 } else { i64::from(raw) }
 }
 
 impl Reader<'_> {
@@ -1976,10 +2018,7 @@ impl Reader<'_> {
                 crate::sim::combat::veterancy::VeterancyRank::Elite => 2,
             },
             // `None` (255) for no mission (appendix 8.3).
-            "Mission" => match entity.mission.current().raw() {
-                -1 => 255,
-                raw => i64::from(raw),
-            },
+            "Mission" => mission_number(entity.mission.current().raw()),
             "Ammo" => match entity.ammo() {
                 Some(ammo) => i64::from(ammo.current()),
                 None => return (0, Status::Unsupported),

@@ -3174,12 +3174,12 @@ pub struct MatchStatistics {
 mod statistics_tests;
 
 impl MatchStatistics {
-    #[cfg(test)]
+    /// The Kills column's two halves (RFC 0002 section 7 reports them
+    /// separately as `units_killed`/`buildings_killed`).
     pub const fn units_killed(&self) -> u32 {
         self.units_killed
     }
 
-    #[cfg(test)]
     pub const fn buildings_killed(&self) -> u32 {
         self.buildings_killed
     }

@@ -12,59 +12,50 @@
 //! object and cell the gate shows a spectator with `sees_whole_map`.
 
 use vera20k_core::headless_scenario::HeadlessScenario;
-use vera20k_core::map::entities::EntityCategory;
-use vera20k_core::rules::ruleset::SideIdx;
 use vera20k_core::sim::ext_modules::client_reads::{self, ClientView};
-use vera20k_core::sim::ext_modules::{client_cell_ref, house_ref};
-use vera20k_core::sim::intern::InternedId;
-use vera20k_core::sim::production::{
-    BuildDisabledReason, BuildQueueState, ProductionCategory, build_options_for_owner,
-    queue_view_for_owner, ready_buildings_for_owner,
-};
-use vera20k_core::sim::superweapon::{
-    SuperTimerView, ares_timer_visible, super_timer_views, superweapon_views_for_owner,
-};
-use vera20k_core::sim::vision::FoggedDrawKind;
-use vera20k_core::sim::world::Simulation;
 use vera20k_wasm_ext::{
-    Area, FACTORY_KINDS, MAX_SCAN, NAME_COUNTRY, NAME_OVERLAY, NAME_TECHNO_TYPE, Query,
-    SCOPE_OBJECTS, Status, property_id,
+    Area, MAX_SCAN, NAME_ARMOR, NAME_TECHNO_TYPE, NAME_WEAPON, Query, SCOPE_OBJECTS, Status,
+    property_id,
 };
 
 use crate::proto;
 
-use super::{CellFrame, Reader, seat_view};
+use super::{CellFrame, Reader, effects, map, player, seat_view};
 
 /// Results per `find` page. Lists are completed by paging, never truncated.
 const FIND_PAGE: usize = 512;
 
-/// RFC 0001 appendix 8.1 name kind 8 (`Armor`); `name_of` answers
-/// `Unsupported` for it today, so `Unit::armor` is absent (reported).
-const NAME_ARMOR: i32 = 8;
-
 /// The seat's house and objects, and the map as it sees them.
 ///
 /// `player_common` is present for a seat only; the whole-map reader has no
-/// house state.
+/// house state. `projectiles` also lists the projectiles in sight. Events
+/// and alerts are the session's reports (`raw::reports`), filled in by the
+/// caller.
 pub(crate) fn observe(
     scenario: &HeadlessScenario,
     reader: Reader,
     frame: CellFrame,
+    projectiles: bool,
 ) -> (Option<proto::PlayerCommon>, proto::ObservationRaw) {
     let view = seat_view(scenario, reader);
     let player_common = match reader {
-        Reader::Seat(player_id) => Some(player_common(scenario, &view, player_id)),
+        Reader::Seat(player_id) => Some(player::player_common(scenario, &view, player_id)),
         Reader::WholeMap => None,
     };
     let player = match reader {
-        Reader::Seat(player_id) => Some(player_raw(scenario, &view, player_id)),
+        Reader::Seat(player_id) => Some(player::player_raw(scenario, &view, player_id)),
         Reader::WholeMap => None,
     };
     let units = units(&view, reader);
-    let map_state = map_state(scenario, reader, &view, frame);
+    let map_state = map::map_state(scenario, reader, &view, frame);
     let snapshots = match reader {
-        Reader::Seat(player_id) => snapshots(scenario.sim(), player_id),
+        Reader::Seat(player_id) => map::snapshots(scenario.sim(), player_id),
         Reader::WholeMap => Vec::new(),
+    };
+    let projectiles = if projectiles {
+        effects::projectiles(scenario, reader)
+    } else {
+        Vec::new()
     };
     (
         player_common,
@@ -73,13 +64,17 @@ pub(crate) fn observe(
             units,
             map_state: Some(map_state),
             snapshots,
+            events: Vec::new(),
+            alerts: Vec::new(),
+            effects: effects::effects(scenario, reader),
+            projectiles,
         },
     )
 }
 
 /// One property of `reference` as this reader may read it; `None` whenever
 /// the gate is not `Ok` (hidden, refused, unsupported, gone).
-fn read(view: &ClientView<'_>, reference: i64, name: &str) -> Option<i64> {
+pub(super) fn read(view: &ClientView<'_>, reference: i64, name: &str) -> Option<i64> {
     let prop = property_id(name)?;
     match client_reads::get(view, reference, prop) {
         Ok((value, Status::Ok)) => Some(value),
@@ -88,19 +83,25 @@ fn read(view: &ClientView<'_>, reference: i64, name: &str) -> Option<i64> {
 }
 
 /// A reported reference's rules ID: `name_of` under the gate.
-fn type_name(view: &ClientView<'_>, reference: i64) -> Option<String> {
-    let (kind, id) = type_reference(reference)?;
-    if kind != NAME_TECHNO_TYPE {
+pub(super) fn type_name(view: &ClientView<'_>, reference: i64) -> Option<String> {
+    name_of_kind(view, reference, NAME_TECHNO_TYPE)
+}
+
+/// A reported reference's rules ID for name kind `kind` (`name_of` under the
+/// gate); the protocol reports a type's string, never its dense ID.
+fn name_of_kind(view: &ClientView<'_>, reference: i64, kind: i32) -> Option<String> {
+    let (found, id) = type_reference(reference)?;
+    if found != kind {
         return None;
     }
-    match client_reads::name_of(view, NAME_TECHNO_TYPE, i32::try_from(id).ok()?) {
+    match client_reads::name_of(view, kind, i32::try_from(id).ok()?) {
         Ok((name, Status::Ok)) if !name.is_empty() => Some(name),
         _ => None,
     }
 }
 
 /// A type reference's name kind and ID (RFC 0001 "References", kind 1).
-fn type_reference(reference: i64) -> Option<(i32, u32)> {
+pub(super) fn type_reference(reference: i64) -> Option<(i32, u32)> {
     if reference <= 0 || reference >> 48 != 1 {
         return None;
     }
@@ -109,7 +110,7 @@ fn type_reference(reference: i64) -> Option<(i32, u32)> {
 }
 
 /// A house reference's index (kind 0, bit 47 over the house array index).
-fn house_index(reference: i64) -> Option<u32> {
+pub(super) fn house_index(reference: i64) -> Option<u32> {
     const HOUSE_REF_BIT: i64 = 1 << 47;
     if reference <= 0 || reference >> 48 != 0 || reference & HOUSE_REF_BIT == 0 {
         return None;
@@ -118,7 +119,7 @@ fn house_index(reference: i64) -> Option<u32> {
 }
 
 /// A cell reference's packed cell (kind 2, `x << 16 | y`).
-fn cell_reference(reference: i64) -> Option<proto::CellPoint> {
+pub(super) fn cell_reference(reference: i64) -> Option<proto::CellPoint> {
     if reference <= 0 || reference >> 48 != 2 {
         return None;
     }
@@ -130,24 +131,24 @@ fn cell_reference(reference: i64) -> Option<proto::CellPoint> {
 
 /// An object reference's tag (kind 0, a creation serial below the house and
 /// superweapon bits).
-fn object_tag(reference: i64) -> Option<u64> {
+pub(super) fn object_tag(reference: i64) -> Option<u64> {
     const OBJECT_LIMIT: i64 = 1 << 46;
     (reference > 0 && reference < OBJECT_LIMIT).then_some(reference as u64)
 }
 
-fn cell_point(x: u16, y: u16) -> proto::CellPoint {
+pub(super) fn cell_point(x: u16, y: u16) -> proto::CellPoint {
     proto::CellPoint {
         x: u32::from(x),
         y: u32::from(y),
     }
 }
 
-fn clamp_i32(value: i64) -> i32 {
+pub(super) fn clamp_i32(value: i64) -> i32 {
     i32::try_from(value).unwrap_or(if value < 0 { i32::MIN } else { i32::MAX })
 }
 
 /// `Relation` (RFC 0001 appendix 8.3 enum 9) as the protocol's `Alliance`.
-fn alliance(relation: i64) -> Option<i32> {
+pub(super) fn alliance(relation: i64) -> Option<i32> {
     Some(match relation {
         0 => proto::Alliance::Self_ as i32,
         1 => proto::Alliance::Ally as i32,
@@ -162,7 +163,7 @@ fn alliance(relation: i64) -> Option<i32> {
 /// `Relation` is `own` on an object (RFC 0001 appendix 7.1), so another
 /// house's object cannot answer it; the house property is public and gives
 /// the same answer for the owner, which is what `Unit::alliance` means.
-fn owner_alliance(view: &ClientView<'_>, owner_reference: i64) -> i32 {
+pub(super) fn owner_alliance(view: &ClientView<'_>, owner_reference: i64) -> i32 {
     read(view, owner_reference, "Relation")
         .and_then(alliance)
         .unwrap_or(proto::Alliance::Unspecified as i32)
@@ -174,27 +175,79 @@ fn units(view: &ClientView<'_>, reader: Reader) -> Vec<proto::Unit> {
         Reader::Seat(player_id) => Some(player_id),
         Reader::WholeMap => None,
     };
-    let mut units = Vec::new();
+    let query = Query {
+        scope: SCOPE_OBJECTS,
+        area: Area::Map,
+        type_ref: 0,
+        owner: 0,
+        viewpoint: 0,
+        after: 0,
+        clauses: Vec::new(),
+        max_scan: MAX_SCAN,
+    };
+    let mut units: Vec<proto::Unit> = find_all(view, &query)
+        .iter()
+        .filter_map(|&reference| unit(view, reference, seat))
+        .collect();
+    let Some(seat) = seat else {
+        return units;
+    };
+    // The own links report one another (RFC 0002 section 7 `passengers` and
+    // `mind_controlling`): each own object already carries its gated
+    // `Transport` and `MindControlledBy` link, so one pass over the seat's
+    // own objects files them under the object they name. That is the same
+    // relation a client module finds with a `Transport = t` clause, without
+    // a scan per carrier.
+    let index: std::collections::HashMap<u64, usize> = units
+        .iter()
+        .enumerate()
+        .map(|(index, unit)| (unit.tag, index))
+        .collect();
+    let mut passengers = vec![Vec::new(); units.len()];
+    let mut controlling = vec![Vec::new(); units.len()];
+    for unit in &units {
+        if unit.owner != seat {
+            continue;
+        }
+        if let Some(transport) = unit.transport
+            && let Some(&carrier) = index.get(&transport)
+            && units[carrier].owner == seat
+            && let (Some(health), Some(health_max)) = (unit.health, unit.health_max)
+        {
+            passengers[carrier].push(proto::Passenger {
+                tag: unit.tag,
+                unit_type: unit.unit_type.clone(),
+                health,
+                health_max,
+            });
+        }
+        if let Some(controller) = unit.mind_controlled_by
+            && let Some(&owner) = index.get(&controller)
+            && units[owner].owner == seat
+        {
+            controlling[owner].push(unit.tag);
+        }
+    }
+    for (position, unit) in units.iter_mut().enumerate() {
+        unit.passengers = std::mem::take(&mut passengers[position]);
+        unit.mind_controlling = std::mem::take(&mut controlling[position]);
+    }
+    units
+}
+
+/// Every reference a `find` query returns under this reader's gate, by
+/// creation order (which is tag order). Lists are completed by paging, never
+/// truncated.
+fn find_all(view: &ClientView<'_>, query: &Query) -> Vec<i64> {
+    let mut references = Vec::new();
     let mut after = 0i64;
     loop {
-        let query = Query {
-            scope: SCOPE_OBJECTS,
-            area: Area::Map,
-            type_ref: 0,
-            owner: 0,
-            viewpoint: 0,
-            after,
-            clauses: Vec::new(),
-            max_scan: MAX_SCAN,
-        };
-        let Ok((page, Status::Ok)) = client_reads::find(view, &query, FIND_PAGE) else {
+        let mut page_query = query.clone();
+        page_query.after = after;
+        let Ok((page, Status::Ok)) = client_reads::find(view, &page_query, FIND_PAGE) else {
             break;
         };
-        for &(_, reference) in &page.found {
-            if let Some(unit) = unit(view, reference, seat) {
-                units.push(unit);
-            }
-        }
+        references.extend(page.found.iter().map(|&(_, reference)| reference));
         let next = match page.resume {
             Some(resume) => resume,
             None if page.found.len() == FIND_PAGE => match page.found.last() {
@@ -208,7 +261,7 @@ fn units(view: &ClientView<'_>, reader: Reader) -> Vec<proto::Unit> {
         }
         after = next;
     }
-    units
+    references
 }
 
 /// One object as this reader may read it. Every field is set only when its
@@ -262,28 +315,65 @@ fn unit(view: &ClientView<'_>, reference: i64, seat: Option<u32>) -> Option<prot
         unit.weapon_ready = read(view, reference, "WeaponReady").map(|value| value != 0);
         unit.ammo = read(view, reference, "Ammo").map(clamp_i32);
         unit.storage = read(view, reference, "Storage").map(clamp_i32);
-        unit.transport = read(view, reference, "Transport").and_then(object_tag);
+        unit.transport = linked(view, reference, "Transport");
         unit.passenger_count = read(view, reference, "PassengerCount").map(clamp_i32);
         unit.transport_space_left = read(view, reference, "TransportSpaceLeft").map(clamp_i32);
         unit.cloaked = read(view, reference, "Cloaked").map(|value| value != 0);
         unit.moving = read(view, reference, "Moving").map(|value| value != 0);
         unit.deployed = read(view, reference, "Deployed").map(|value| value != 0);
         unit.online = read(view, reference, "Online").map(|value| value != 0);
-        unit.parasite = read(view, reference, "Parasite").and_then(object_tag);
+        unit.parasite = linked(view, reference, "Parasite");
         unit.disguise_type =
             read(view, reference, "DisguiseType").and_then(|value| type_name(view, value));
         unit.disguise_owner = read(view, reference, "DisguiseOwner").and_then(house_index);
         unit.layer = read(view, reference, "Layer").map(clamp_i32);
-        // `Armor` reads the armor's ID; no name kind resolves it today, so
-        // the protocol's string stays absent rather than guessing.
+        // `Armor` reads the armor's ID; name kind 8 resolves it (appendix
+        // 8.1), the retail eleven then an Ares `[ArmorTypes]` catalog.
         unit.armor = read(view, reference, "Armor")
             .and_then(|value| i32::try_from(value).ok())
             .and_then(|id| match client_reads::name_of(view, NAME_ARMOR, id) {
                 Ok((name, Status::Ok)) if !name.is_empty() => Some(name),
                 _ => None,
             });
+        unit.sub_cell = read(view, reference, "SubCell").map(clamp_i32);
+        unit.build_progress = read(view, reference, "BuildProgress").map(clamp_i32);
+        unit.queued_mission = read(view, reference, "QueuedMission").map(clamp_i32);
+        unit.suspended_mission = read(view, reference, "SuspendedMission").map(clamp_i32);
+        unit.archive_target = target(view, read(view, reference, "ArchiveTarget"));
+        unit.weapon_cooldown_frames = read(view, reference, "WeaponCooldownFrames").map(clamp_i32);
+        unit.weapon = read(view, reference, "Weapon")
+            .and_then(|value| name_of_kind(view, value, NAME_WEAPON));
+        unit.secondary_weapon = read(view, reference, "SecondaryWeaponType")
+            .and_then(|value| name_of_kind(view, value, NAME_WEAPON));
+        unit.sight_range = read(view, reference, "SightRange").map(clamp_i32);
+        unit.sensor_range = read(view, reference, "SensorRange").map(clamp_i32);
+        unit.detects_cloak = read(view, reference, "DetectsCloak").map(|value| value != 0);
+        unit.detects_disguise = read(view, reference, "DetectsDisguise").map(|value| value != 0);
+        unit.rally_point = target(view, read(view, reference, "RallyPoint"));
+        unit.primary_factory = read(view, reference, "PrimaryFactory").map(|value| value != 0);
+        unit.repairing = read(view, reference, "Repairing").map(|value| value != 0);
+        unit.selling = read(view, reference, "Selling").map(|value| value != 0);
+        unit.mind_controlled_by = linked(view, reference, "MindControlledBy");
+        unit.spawn_count = read(view, reference, "SpawnCount").map(clamp_i32);
+        unit.slave_count = read(view, reference, "SlaveCount").map(clamp_i32);
+        unit.iron_curtain_frames = read(view, reference, "IronCurtainFrames").map(clamp_i32);
+        unit.emp_frames = read(view, reference, "EmpFrames").map(clamp_i32);
+        unit.berserk_frames = read(view, reference, "BerserkFrames").map(clamp_i32);
+        unit.temporal = read(view, reference, "Temporal").map(|value| value != 0);
+        unit.force_shield_frames = read(view, reference, "ForceShieldFrames").map(clamp_i32);
+        unit.harvest_state = read(view, reference, "HarvestState").map(clamp_i32);
+        unit.dock = linked(view, reference, "Dock");
     }
     Some(unit)
+}
+
+/// An own object's link to another object, reported only when the seat can
+/// read that object now (RFC 0002 section 6, "References out of sight"): an
+/// enemy controller or parasite out of sight gives no tag.
+fn linked(view: &ClientView<'_>, reference: i64, name: &str) -> Option<u64> {
+    let value = read(view, reference, name)?;
+    let tag = object_tag(value)?;
+    client_reads::sees_object(view, value).then_some(tag)
 }
 
 /// `X`, `Y` and `Z` in leptons, when all three read.
@@ -314,375 +404,16 @@ fn target(view: &ClientView<'_>, value: Option<i64>) -> Option<proto::Target> {
     })
 }
 
-/// The seat's house: what its sidebar and the in-game Diplomacy screen show.
-fn player_common(
-    scenario: &HeadlessScenario,
-    view: &ClientView<'_>,
-    player_id: u32,
-) -> proto::PlayerCommon {
-    let house = house_ref(player_id as usize);
-    let value = |name: &str| read(view, house, name).unwrap_or(0);
-    let country = read(view, house, "Country")
-        .and_then(|reference| {
-            let (kind, id) = type_reference(reference)?;
-            if kind != NAME_COUNTRY {
-                return None;
-            }
-            match client_reads::name_of(view, NAME_COUNTRY, i32::try_from(id).ok()?) {
-                Ok((name, Status::Ok)) if !name.is_empty() => Some(name),
-                _ => None,
-            }
-        })
-        .unwrap_or_default();
-    // The gate has no `Side`, `Kills` or `Losses` reader yet (RFC 0001
-    // appendix 7.5 marks them `later`). They are the seat's own house's, which
-    // its sidebar art and Diplomacy screen show, so they come from the house's
-    // owner: `HouseClass::Side` (`+0x0C`, via the country's `Side=`) and the
-    // score counters `MatchStatistics::{kills, losses}`.
-    let sim = scenario.sim();
-    let rules = &scenario.runtime.resources.rules;
-    let state = sim
-        .houses()
-        .order()
-        .get(player_id as usize)
-        .and_then(|id| sim.houses().get(id));
-    let side = state
-        .and_then(|state| u8::try_from(state.side_index()).ok())
-        .and_then(|index| rules.side_name(SideIdx(index)))
-        .unwrap_or_default()
-        .to_owned();
-    let (kills, losses) = state.map_or((0, 0), |state| {
-        (state.stats().kills(), state.stats().losses())
-    });
-    proto::PlayerCommon {
-        player_id,
-        credits: clamp_i32(value("Money")),
-        power_output: clamp_i32(value("PowerOutput")),
-        power_drain: clamp_i32(value("PowerDrain")),
-        low_power: value("LowPower") != 0,
-        tech_level: clamp_i32(value("TechLevel")),
-        kills: i32::try_from(kills).unwrap_or(i32::MAX),
-        losses: i32::try_from(losses).unwrap_or(i32::MAX),
-        country,
-        side,
-    }
-}
-
-/// The seat's own sidebar and score projections, from the engine's public
-/// owners (production views, build options, ready buildings, superweapons,
-/// timers, relations) and `HouseTracking`'s type counts.
-fn player_raw(
-    scenario: &HeadlessScenario,
-    view: &ClientView<'_>,
-    player_id: u32,
-) -> proto::PlayerRaw {
-    let sim = scenario.sim();
-    let rules = &scenario.runtime.resources.rules;
-    let house_value = house_ref(player_id as usize);
-    let house = sim.houses().order().get(player_id as usize).copied();
-    let owner = house.map_or("", |id| sim.interner().try_resolve(id).unwrap_or_default());
-    let timers = superweapon_timers(scenario);
-
-    let production = production(scenario, view, house_value, owner);
-    let build_options = build_options_for_owner(sim, rules, owner)
-        .into_iter()
-        .filter_map(|option| {
-            let type_name = sim.interner().try_resolve(option.type_id)?;
-            Some(proto::BuildOption {
-                r#type: type_name.to_owned(),
-                enabled: option.enabled,
-                cost: option.cost,
-                at_build_limit: option.at_build_limit,
-                reason: disabled_reason(option.reason),
-                factory_kind: factory_kind(option.queue_category)
-                    .unwrap_or_default()
-                    .to_owned(),
-            })
-        })
-        .collect();
-    let ready_buildings = ready_buildings_for_owner(sim.interner(), sim.production(), rules, owner)
-        .into_iter()
-        .filter_map(|ready| sim.interner().try_resolve(ready.type_id).map(str::to_owned))
-        .collect();
-    let superweapons = house
-        .map(|id| superweapon_views_for_owner(sim, rules, &id))
-        .unwrap_or_default()
-        .into_iter()
-        .map(|superweapon| {
-            let recharge_frames = timers
-                .iter()
-                .find(|timer| {
-                    Some(timer.owner()) == house && timer.sw_type() == superweapon.type_id
-                })
-                .map_or(0, |timer| timer.recharge_frames());
-            proto::SuperWeaponState {
-                r#type: superweapon.display_name,
-                ready: superweapon.is_ready,
-                charge_percent: clamp_i32((superweapon.progress * 100.0).round() as i64),
-                recharge_frames,
-                suspended: !superweapon.is_online,
-            }
-        })
-        .collect();
-    let relations = (0..sim.houses().order().len())
-        .filter_map(|index| {
-            let alliance = alliance(read(view, house_ref(index), "Relation")?)?;
-            Some(proto::Relation {
-                player_id: index as u32,
-                alliance,
-            })
-        })
-        .collect();
-    let type_counts = house.map_or_else(Vec::new, |house| type_counts(scenario, house));
-    proto::PlayerRaw {
-        production,
-        build_options,
-        ready_buildings,
-        superweapons,
-        superweapon_timers: timers
-            .into_iter()
-            .filter_map(|timer| {
-                Some(proto::SuperWeaponTimer {
-                    player_id: sim.houses().index_of(timer.owner())? as u32,
-                    r#type: sim.interner().try_resolve(timer.sw_type())?.to_owned(),
-                    frames_left: timer.frames_left(),
-                })
-            })
-            .collect(),
-        relations,
-        type_counts,
-    }
-}
-
-/// One row for each `Factory.<Kind>` in the game's kind order: the type in
-/// production, its progress and ready flag through the gate, and the queued
-/// types behind it from `queue_view_for_owner`.
-fn production(
-    scenario: &HeadlessScenario,
-    view: &ClientView<'_>,
-    house: i64,
-    owner: &str,
-) -> Vec<proto::Production> {
-    let sim = scenario.sim();
-    let rules = &scenario.runtime.resources.rules;
-    let queued = queue_view_for_owner(sim, rules, owner);
-    FACTORY_KINDS
-        .into_iter()
-        .map(|kind| {
-            let property = |field: &str| read(view, house, &format!("Factory.{kind}.{field}"));
-            let type_name = property("Type")
-                .and_then(|reference| type_name(view, reference))
-                .unwrap_or_default();
-            let queued = queued
-                .iter()
-                .filter(|item| factory_kind(item.queue_category) == Some(kind))
-                .filter(|item| matches!(item.state, BuildQueueState::Queued))
-                .filter_map(|item| sim.interner().try_resolve(item.type_id).map(str::to_owned))
-                .collect();
-            proto::Production {
-                factory_kind: kind.to_owned(),
-                r#type: type_name,
-                progress_percent: clamp_i32(property("Progress").unwrap_or(0)),
-                ready: property("Ready").is_some_and(|value| value != 0),
-                queued,
-            }
-        })
-        .collect()
-}
-
-/// The protocol's factory kind name for a production category; `Ship` is
-/// RFC 0001's `Naval` slot (`FACTORY_KINDS`).
-fn factory_kind(category: ProductionCategory) -> Option<&'static str> {
-    Some(match category {
-        ProductionCategory::Building => FACTORY_KINDS[0],
-        ProductionCategory::Defense => FACTORY_KINDS[1],
-        ProductionCategory::Infantry => FACTORY_KINDS[2],
-        ProductionCategory::Vehicle => FACTORY_KINDS[3],
-        ProductionCategory::Ship => FACTORY_KINDS[4],
-        ProductionCategory::Aircraft => FACTORY_KINDS[5],
-    })
-}
-
-fn disabled_reason(reason: Option<BuildDisabledReason>) -> String {
-    match reason {
-        None => String::new(),
-        Some(BuildDisabledReason::NoFactory) => "NoFactory".to_owned(),
-        Some(BuildDisabledReason::CannotBuild) => "CannotBuild".to_owned(),
-        Some(BuildDisabledReason::NoReadyFactory) => "NoReadyFactory".to_owned(),
-        Some(BuildDisabledReason::AtBuildLimit) => "AtBuildLimit".to_owned(),
-    }
-}
-
-/// The seat's own objects by type, as `HouseTracking` counts them
-/// (`HouseClass+0x5500`, `+0x5514`, `+0x5528`, `+0x553C`).
-fn type_counts(scenario: &HeadlessScenario, house: InternedId) -> Vec<proto::TypeCount> {
-    let sim = scenario.sim();
-    let rules = &scenario.runtime.resources.rules;
-    let Some(state) = sim.houses().get(&house) else {
-        return Vec::new();
-    };
-    let tracking = state.tracking();
-    let mut counts = Vec::new();
-    for object in rules.all_objects() {
-        let Some(type_id) = sim.interner().get(&object.id) else {
-            continue;
-        };
-        let category = match object.category {
-            vera20k_core::rules::object_type::ObjectCategory::Infantry => EntityCategory::Infantry,
-            vera20k_core::rules::object_type::ObjectCategory::Vehicle => EntityCategory::Unit,
-            vera20k_core::rules::object_type::ObjectCategory::Aircraft => EntityCategory::Aircraft,
-            vera20k_core::rules::object_type::ObjectCategory::Building => EntityCategory::Structure,
-        };
-        let count = tracking.owned_count(category, type_id);
-        if count != 0 {
-            counts.push(proto::TypeCount {
-                r#type: object.id.clone(),
-                count,
-            });
-        }
-    }
-    counts
-}
-
-/// The on-screen superweapon timers the seat sees: `super_timer_views`,
-/// filtered as the timer dock filters them (Ares `SW.TimerVisibility` when
-/// the rules are read the Ares way, and a campaign type still at its full
-/// recharge).
-fn superweapon_timers(scenario: &HeadlessScenario) -> Vec<SuperTimerView> {
-    let sim = scenario.sim();
-    let rules = &scenario.runtime.resources.rules;
-    let campaign = !sim.session().game_mode_nonzero();
-    super_timer_views(sim, rules)
-        .into_iter()
-        .filter(|timer| {
-            !(campaign && timer.on_hold() && timer.frames_left() == timer.recharge_frames())
-        })
-        .filter(|timer| {
-            !rules.ares_form()
-                || ares_timer_visible(
-                    sim.interner(),
-                    sim.session(),
-                    sim.house_alliances(),
-                    rules,
-                    *timer,
-                )
-        })
-        .collect()
-}
-
-/// The map as this reader sees it now, in `frame`: the seat's fog planes and
-/// the overlay, ore and obstruction of cells in current sight (RFC 0002
-/// section 7).
-///
-/// In sight (2) is `FogState::shows_objects_to` with `current_sight_only`,
-/// the plane owner the gate's own cell-sight decision reads; explored (1) is
-/// the gate's `Revealed` cell property, its `shows_objects_to` with the
-/// current-sight flag off. A spectator with the whole map sees every cell.
-fn map_state(
-    scenario: &HeadlessScenario,
-    reader: Reader,
-    view: &ClientView<'_>,
-    frame: CellFrame,
-) -> proto::MapState {
-    let sim = scenario.sim();
-    let terrain = sim.resolved_terrain();
-    let seat = match reader {
-        Reader::Seat(player_id) => sim.houses().order().get(player_id as usize).copied(),
-        Reader::WholeMap => None,
-    };
-    let len = frame.len();
-    let mut visibility = vec![0u8; len];
-    let mut ore = vec![0u32; len];
-    let mut overlay = vec![0u32; len];
-    let mut obstructed = vec![0u8; len];
-    for (index, (rx, ry)) in frame.cells().enumerate() {
-        let reference = client_cell_ref(rx, ry);
-        let in_sight = match reader {
-            // The spectator's gate admits every cell of the map.
-            Reader::WholeMap => read(view, reference, "Obstructed").is_some(),
-            Reader::Seat(_) => {
-                seat.is_some_and(|house| sim.fog().shows_objects_to(house, rx, ry, true, terrain))
-            }
-        };
-        if in_sight {
-            visibility[index] = 2;
-            obstructed[index] =
-                u8::from(read(view, reference, "Obstructed").is_some_and(|value| value != 0));
-            ore[index] = read(view, reference, "Ore")
-                .and_then(|value| u32::try_from(value).ok())
-                .unwrap_or(0);
-            overlay[index] = read(view, reference, "Overlay")
-                .and_then(overlay_index)
-                .unwrap_or(0);
-        } else if read(view, reference, "Revealed").is_some_and(|value| value != 0) {
-            visibility[index] = 1;
-        }
-    }
-    proto::MapState {
-        visibility: Some(frame.grid8(visibility)),
-        ore: Some(frame.grid32(&ore)),
-        overlay: Some(frame.grid32(&overlay)),
-        obstructed: Some(frame.grid8(obstructed)),
-    }
-}
-
-/// The protocol's overlay value: the overlay type index plus one, or 0 for
-/// none (RFC 0002 section 7, `MapState.overlay`).
-fn overlay_index(reference: i64) -> Option<u32> {
-    if reference == 0 {
-        return Some(0);
-    }
-    let (kind, id) = type_reference(reference)?;
-    (kind == NAME_OVERLAY).then(|| id.saturating_add(1))
-}
-
-/// The buildings the seat remembers under Fog of War: the viewer's frozen
-/// records (`vision::fog_objects`, the native `FoggedObjectClass` drawings).
-/// The record's source object id is dropped; a snapshot is no object.
-fn snapshots(sim: &Simulation, player_id: u32) -> Vec<proto::Snapshot> {
-    let Some(&viewer) = sim.houses().order().get(player_id as usize) else {
-        return Vec::new();
-    };
-    let mut snapshots: Vec<proto::Snapshot> = sim
-        .fog()
-        .fogged_objects()
-        .values()
-        .filter(|record| record.viewer == viewer)
-        .filter_map(|record| {
-            let drawing = record.drawing.as_ref()?;
-            let type_ref = drawing
-                .records
-                .iter()
-                .find(|draw| draw.kind == FoggedDrawKind::Building)?
-                .type_ref;
-            let type_name = sim.interner().try_resolve(type_ref)?;
-            if type_name.is_empty() {
-                return None;
-            }
-            let owner = sim.houses().index_of(drawing.owner)? as u32;
-            let &(rx, ry) = record.occupied_cells.first()?;
-            Some(proto::Snapshot {
-                unit_type: type_name.to_owned(),
-                owner,
-                cell: Some(cell_point(rx, ry)),
-            })
-        })
-        .collect();
-    snapshots.sort_by(|a, b| {
-        let cell =
-            |snapshot: &proto::Snapshot| snapshot.cell.map_or((0, 0), |cell| (cell.x, cell.y));
-        (a.owner, cell(a), a.unit_type.as_str()).cmp(&(b.owner, cell(b), b.unit_type.as_str()))
-    });
-    snapshots
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
 
     use vera20k_core::sim::ext_modules::client_reads::{self, ClientView};
     use vera20k_core::sim::ext_modules::house_ref;
-    use vera20k_wasm_ext::{NAME_TECHNO_TYPE, Status, property_id};
+    use vera20k_wasm_ext::{
+        Area, Clause, ClauseSubject, MAX_SCAN, NAME_ARMOR, NAME_TECHNO_TYPE, NAME_WEAPON, Op,
+        Query, SCOPE_OBJECTS, Status, property_id,
+    };
 
     use crate::proto;
     use crate::raw::{Reader, fixture, seat_view, start};
@@ -699,6 +430,32 @@ mod tests {
         }
     }
 
+    /// The objects whose `property` reads `tag`, by a `find` the test writes
+    /// itself (`Transport = t`, `MindControlledBy = c`), by tag.
+    fn linked(view: &ClientView<'_>, property: &str, tag: u64) -> Vec<u64> {
+        let prop = property_id(property).expect("a property");
+        let query = Query {
+            scope: SCOPE_OBJECTS,
+            area: Area::Map,
+            type_ref: 0,
+            owner: 0,
+            viewpoint: 0,
+            after: 0,
+            clauses: vec![Clause {
+                subject: ClauseSubject::Property(prop),
+                op: Op::Eq,
+                value: i64::try_from(tag).expect("a tag fits an i64"),
+            }],
+            max_scan: MAX_SCAN,
+        };
+        let (page, status) = client_reads::find(view, &query, 512).expect("a valid query");
+        assert_eq!(status, Status::Ok);
+        page.found
+            .iter()
+            .filter_map(|&(_, reference)| super::object_tag(reference))
+            .collect()
+    }
+
     /// `Relation` (RFC 0001 appendix 8.3 enum 9) as the protocol encodes it,
     /// written out here so the test does not reuse the implementation's map.
     fn alliance(relation: i64) -> i32 {
@@ -712,7 +469,7 @@ mod tests {
     }
 
     /// Appendix 7.1's `own` object properties the raw interface reports.
-    const OWN_ONLY: [&str; 22] = [
+    const OWN_ONLY: [&str; 48] = [
         "Facing",
         "TurretFacing",
         "Rank",
@@ -735,6 +492,32 @@ mod tests {
         "DisguiseOwner",
         "Layer",
         "Armor",
+        "SubCell",
+        "BuildProgress",
+        "QueuedMission",
+        "SuspendedMission",
+        "ArchiveTarget",
+        "WeaponCooldownFrames",
+        "Weapon",
+        "SecondaryWeaponType",
+        "SightRange",
+        "SensorRange",
+        "DetectsCloak",
+        "DetectsDisguise",
+        "RallyPoint",
+        "PrimaryFactory",
+        "Repairing",
+        "Selling",
+        "MindControlledBy",
+        "SpawnCount",
+        "SlaveCount",
+        "IronCurtainFrames",
+        "EmpFrames",
+        "BerserkFrames",
+        "Temporal",
+        "ForceShieldFrames",
+        "HarvestState",
+        "Dock",
     ];
 
     /// Every field an observation reports for the seat equals
@@ -747,7 +530,7 @@ mod tests {
             let mut scenario = fixture::alamo();
             fixture::run(&mut scenario, 300);
             let frame = start::cell_frame(&scenario);
-            let (common, raw) = observe(&scenario, Reader::Seat(0), frame);
+            let (common, raw) = observe(&scenario, Reader::Seat(0), frame, false);
             let view = seat_view(&scenario, Reader::Seat(0));
             let common = common.expect("a seat reads its house");
             assert_eq!(common.player_id, 0);
@@ -835,6 +618,23 @@ mod tests {
                             unit.transport_space_left.map(i64::from),
                         ),
                         ("Layer", unit.layer.map(i64::from)),
+                        ("SubCell", unit.sub_cell.map(i64::from)),
+                        ("BuildProgress", unit.build_progress.map(i64::from)),
+                        ("QueuedMission", unit.queued_mission.map(i64::from)),
+                        ("SuspendedMission", unit.suspended_mission.map(i64::from)),
+                        (
+                            "WeaponCooldownFrames",
+                            unit.weapon_cooldown_frames.map(i64::from),
+                        ),
+                        ("SightRange", unit.sight_range.map(i64::from)),
+                        ("SensorRange", unit.sensor_range.map(i64::from)),
+                        ("SpawnCount", unit.spawn_count.map(i64::from)),
+                        ("SlaveCount", unit.slave_count.map(i64::from)),
+                        ("IronCurtainFrames", unit.iron_curtain_frames.map(i64::from)),
+                        ("EmpFrames", unit.emp_frames.map(i64::from)),
+                        ("BerserkFrames", unit.berserk_frames.map(i64::from)),
+                        ("ForceShieldFrames", unit.force_shield_frames.map(i64::from)),
+                        ("HarvestState", unit.harvest_state.map(i64::from)),
                     ] {
                         assert_eq!(
                             reported,
@@ -849,6 +649,12 @@ mod tests {
                         ("Moving", unit.moving),
                         ("Deployed", unit.deployed),
                         ("Online", unit.online),
+                        ("DetectsCloak", unit.detects_cloak),
+                        ("DetectsDisguise", unit.detects_disguise),
+                        ("PrimaryFactory", unit.primary_factory),
+                        ("Repairing", unit.repairing),
+                        ("Selling", unit.selling),
+                        ("Temporal", unit.temporal),
                     ] {
                         assert_eq!(
                             reported,
@@ -857,17 +663,19 @@ mod tests {
                             unit.tag
                         );
                     }
-                    assert_eq!(
-                        unit.transport,
-                        gate(&view, reference, "Transport").and_then(super::object_tag)
-                    );
-                    assert_eq!(
-                        unit.parasite,
-                        gate(&view, reference, "Parasite").and_then(super::object_tag)
-                    );
-                    for (name, reported) in
-                        [("Target", &unit.target), ("Destination", &unit.destination)]
-                    {
+                    let link = |name: &str| {
+                        gate(&view, reference, name)
+                            .filter(|&value| client_reads::sees_object(&view, value))
+                            .and_then(super::object_tag)
+                    };
+                    assert_eq!(unit.transport, link("Transport"));
+                    assert_eq!(unit.parasite, link("Parasite"));
+                    for (name, reported) in [
+                        ("Target", &unit.target),
+                        ("Destination", &unit.destination),
+                        ("ArchiveTarget", &unit.archive_target),
+                        ("RallyPoint", &unit.rally_point),
+                    ] {
                         let value = gate(&view, reference, name);
                         match (reported, value) {
                             (None, None) => {}
@@ -906,6 +714,82 @@ mod tests {
                             }
                         }
                     }
+                    assert_eq!(
+                        unit.armor,
+                        gate(&view, reference, "Armor")
+                            .and_then(|value| i32::try_from(value).ok())
+                            .and_then(|id| match client_reads::name_of(&view, NAME_ARMOR, id) {
+                                Ok((name, Status::Ok)) if !name.is_empty() => Some(name),
+                                _ => None,
+                            }),
+                        "Armor of {}",
+                        unit.tag
+                    );
+                    for (name, reported) in [
+                        ("Weapon", &unit.weapon),
+                        ("SecondaryWeaponType", &unit.secondary_weapon),
+                    ] {
+                        let expected = gate(&view, reference, name).and_then(|value| {
+                            let (kind, id) = super::type_reference(value)?;
+                            assert_eq!(kind, NAME_WEAPON, "{name} of {}", unit.tag);
+                            match client_reads::name_of(&view, NAME_WEAPON, i32::try_from(id).ok()?)
+                            {
+                                Ok((name, Status::Ok)) if !name.is_empty() => Some(name),
+                                _ => None,
+                            }
+                        });
+                        assert_eq!(reported, &expected, "{name} of {}", unit.tag);
+                    }
+                    assert_eq!(
+                        unit.mind_controlled_by,
+                        link("MindControlledBy"),
+                        "mind_controlled_by of {}",
+                        unit.tag
+                    );
+                    assert_eq!(unit.dock, link("Dock"), "dock of {}", unit.tag);
+                    let expected_passengers = linked(&view, "Transport", unit.tag);
+                    assert_eq!(
+                        unit.passengers
+                            .iter()
+                            .map(|passenger| passenger.tag)
+                            .collect::<Vec<_>>(),
+                        expected_passengers,
+                        "passengers of {}",
+                        unit.tag
+                    );
+                    for passenger in &unit.passengers {
+                        let reference = i64::try_from(passenger.tag).expect("a tag fits an i64");
+                        assert_eq!(
+                            Some(passenger.unit_type.as_str()),
+                            gate(&view, reference, "Type")
+                                .and_then(|value| super::type_name(&view, value))
+                                .as_deref(),
+                            "passenger type of {}",
+                            unit.tag
+                        );
+                        assert_eq!(
+                            Some(i64::from(passenger.health)),
+                            gate(&view, reference, "Health")
+                                .map(clamp_i32)
+                                .map(i64::from),
+                            "passenger health of {}",
+                            unit.tag
+                        );
+                        assert_eq!(
+                            Some(i64::from(passenger.health_max)),
+                            gate(&view, reference, "Strength")
+                                .map(clamp_i32)
+                                .map(i64::from),
+                            "passenger health_max of {}",
+                            unit.tag
+                        );
+                    }
+                    assert_eq!(
+                        unit.mind_controlling,
+                        linked(&view, "MindControlledBy", unit.tag),
+                        "mind_controlling of {}",
+                        unit.tag
+                    );
                 } else {
                     for name in OWN_ONLY {
                         assert_eq!(
@@ -936,7 +820,35 @@ mod tests {
                             && unit.disguise_type.is_none()
                             && unit.disguise_owner.is_none()
                             && unit.layer.is_none()
-                            && unit.armor.is_none(),
+                            && unit.armor.is_none()
+                            && unit.sub_cell.is_none()
+                            && unit.build_progress.is_none()
+                            && unit.queued_mission.is_none()
+                            && unit.suspended_mission.is_none()
+                            && unit.archive_target.is_none()
+                            && unit.weapon_cooldown_frames.is_none()
+                            && unit.passengers.is_empty()
+                            && unit.weapon.is_none()
+                            && unit.secondary_weapon.is_none()
+                            && unit.sight_range.is_none()
+                            && unit.sensor_range.is_none()
+                            && unit.detects_cloak.is_none()
+                            && unit.detects_disguise.is_none()
+                            && unit.rally_point.is_none()
+                            && unit.primary_factory.is_none()
+                            && unit.repairing.is_none()
+                            && unit.selling.is_none()
+                            && unit.mind_controlled_by.is_none()
+                            && unit.mind_controlling.is_empty()
+                            && unit.spawn_count.is_none()
+                            && unit.slave_count.is_none()
+                            && unit.iron_curtain_frames.is_none()
+                            && unit.emp_frames.is_none()
+                            && unit.berserk_frames.is_none()
+                            && unit.temporal.is_none()
+                            && unit.force_shield_frames.is_none()
+                            && unit.harvest_state.is_none()
+                            && unit.dock.is_none(),
                         "an enemy unit carries an own-only field ({})",
                         unit.tag
                     );
@@ -955,8 +867,8 @@ mod tests {
             let mut scenario = fixture::alamo();
             fixture::run(&mut scenario, 1);
             let frame = start::cell_frame(&scenario);
-            let (seat_common, seat) = observe(&scenario, Reader::Seat(0), frame);
-            let (whole_common, whole) = observe(&scenario, Reader::WholeMap, frame);
+            let (seat_common, seat) = observe(&scenario, Reader::Seat(0), frame, false);
+            let (whole_common, whole) = observe(&scenario, Reader::WholeMap, frame, false);
             assert!(seat_common.is_some(), "a seat has a PlayerCommon");
             assert!(whole_common.is_none(), "the whole map has no player state");
             assert!(seat.player.is_some());
@@ -1017,15 +929,15 @@ mod tests {
             let left_frame = start::cell_frame(&left);
             let right_frame = start::cell_frame(&right);
             assert_eq!(left_frame, right_frame, "one map, one frame");
-            let (left_common, left_raw) = observe(&left, Reader::Seat(0), left_frame);
-            let (right_common, right_raw) = observe(&right, Reader::Seat(0), right_frame);
+            let (left_common, left_raw) = observe(&left, Reader::Seat(0), left_frame, false);
+            let (right_common, right_raw) = observe(&right, Reader::Seat(0), right_frame, false);
             assert_eq!(left_common, right_common);
             assert_eq!(left_raw, right_raw);
 
-            let (spectator_common, spectator) = observe(&left, Reader::WholeMap, left_frame);
+            let (spectator_common, spectator) = observe(&left, Reader::WholeMap, left_frame, false);
             assert!(spectator_common.is_none());
             assert!(spectator.player.is_none());
-            let (again_common, again_raw) = observe(&left, Reader::Seat(0), left_frame);
+            let (again_common, again_raw) = observe(&left, Reader::Seat(0), left_frame, false);
             assert_eq!(
                 left_common, again_common,
                 "a privileged read changes nothing"

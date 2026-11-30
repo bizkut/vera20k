@@ -403,6 +403,8 @@ message RequestObservation {
   // Read the whole map as a spectator, not as the seat. Only in a match
   // created with `allow_whole_map_view`; never part of a seat's policy input.
   bool disable_fog = 2;
+  // Also list the projectiles in sight (`ObservationRaw.projectiles`).
+  bool projectiles = 3;
 }
 
 enum Result {
@@ -446,6 +448,19 @@ message ResponseObservation {
   repeated ExecutedAction actions = 4;
   // The seat's actions the game refused when it executed them.
   repeated ActionError action_errors = 5;
+  // The numbers of the reports (actions, errors, events, alerts) this
+  // observation carries.
+  ReportRange report = 6;
+}
+
+// The seat's reports are numbered from 0 in the order they happen.
+// An observation carries those from `begin` to `end` (exclusive): the ones
+// since the seat's previous observation. `history_lost` says the server
+// dropped some before `begin` because nobody observed for too long.
+message ReportRange {
+  uint64 begin = 1;
+  uint64 end = 2;
+  bool history_lost = 3;
 }
 
 // ---------------------------------------------------------------------------

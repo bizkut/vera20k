@@ -13,10 +13,16 @@
 //! - [`query`]: read-only questions answered by the game's own owners.
 
 pub(crate) mod act;
+pub(crate) mod alerts;
 pub(crate) mod data;
+pub(crate) mod effects;
+pub(crate) mod events;
 pub(crate) mod ledger;
+pub(crate) mod map;
 pub(crate) mod observe;
+pub(crate) mod player;
 pub(crate) mod query;
+pub(crate) mod reports;
 pub(crate) mod start;
 
 use vera20k_core::headless_scenario::HeadlessScenario;

@@ -556,10 +556,10 @@ impl BerserkState {
         self.active
     }
 
-    /// The time left. The Psychedelic arm and the countdown use the field;
-    /// tests read it through this.
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) const fn timer(self) -> i32 {
+    /// The time left (`Techno+0x29C`). The Psychedelic arm and the countdown
+    /// write it; the `BerserkFrames` property (RFC 0001 appendix 7.1) reads
+    /// it.
+    pub const fn timer(self) -> i32 {
         self.timer
     }
 

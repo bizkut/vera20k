@@ -97,11 +97,42 @@ pub struct RadarEventRequest {
     /// Isometric cell of the event.
     pub rx: u16,
     pub ry: u16,
+    /// The house the event is about, when the producer names exactly one.
+    ///
+    /// Native creates the event in the local player's radar array, so the
+    /// caller's own `PlayerPtr`/`IsHumanPlayer` test decides who sees it. The
+    /// shared simulation holds every house, and a caller that per-viewer
+    /// gating cannot carry (the bridge-repair hut's and the all-client
+    /// superweapon impacts) names its house here instead: the per-viewer
+    /// announcement filter ([`crate::sim::announcements`]) and the alert's
+    /// `player_id` then read it. `None` for an event every client admits and
+    /// for one whose audience is two houses (a capture, an infiltration).
+    pub house: Option<crate::sim::intern::InternedId>,
 }
 
 impl RadarEventRequest {
     pub const fn new(event_type: RadarEventType, rx: u16, ry: u16) -> Self {
-        Self { event_type, rx, ry }
+        Self {
+            event_type,
+            rx,
+            ry,
+            house: None,
+        }
+    }
+
+    /// The same request, about `house` (see [`Self::house`]).
+    pub const fn for_house(
+        event_type: RadarEventType,
+        house: crate::sim::intern::InternedId,
+        rx: u16,
+        ry: u16,
+    ) -> Self {
+        Self {
+            event_type,
+            rx,
+            ry,
+            house: Some(house),
+        }
     }
 }
 

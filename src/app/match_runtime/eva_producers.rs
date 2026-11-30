@@ -1,13 +1,13 @@
-//! The listener-side halves of the sim-emitted EVA lines, and the
-//! `VoxClass::PlayEVA @ 0x00752700` call-site census that scopes them.
+//! The app-side EVA call-site census and the click-handler lines.
 //!
 //! The sim emits a named event for every gamemd site whose predicate is a sim
-//! fact (`SimSoundEvent`); this module turns those into `GameSoundEvent::Eva`
-//! requests by applying the gates gamemd evaluates against `PlayerPtr`
-//! (`0x00A83D4C`) — the local player the sim cannot see — and the two jump
-//! tables that pick a line per superweapon. Lines gamemd speaks inside the
-//! click handler itself (before its `EventClass` is queued) are app events
-//! and live next to the click: `crate::app::input::sidebar_eva`,
+//! fact (`SimSoundEvent`); `sound_dispatch` turns those into
+//! `GameSoundEvent::Eva` requests. The per-viewer gates and the tables that
+//! pick a line per superweapon, capture and infiltration moved to
+//! [`crate::sim::announcements`] (RFC 0002 E6), so the machine API reports
+//! the same lines. Lines gamemd speaks inside the click handler itself
+//! (before its `EventClass` is queued) are app events and live next to the
+//! click: `crate::app::input::sidebar_eva`,
 //! `crate::app::input::commands::place_ready_building_at_cell`,
 //! `crate::app::input::context_order` (rally).
 //!
@@ -57,7 +57,8 @@
 //!   `QueueVoice(CaptureEvaEvent)`) → TechBuildingLost / BuildingCaptured /
 //!   per-type capture line (sim event).
 //! - `BuildingClass::Infiltrate 0x00457288..0x0045758B` → the infiltration
-//!   family (sim event, app radar admission; [`infiltration_eva_events`]).
+//!   family (sim event, app radar admission;
+//!   [`crate::sim::announcements::infiltration_eva_events`]).
 //! - `SuperClass::AI_Ready 0x006CBE63` → `*Ready` (sim event, table below);
 //!   `BuildingClass::OnConstructionComplete 0x00446995` → `*Detected` (sim
 //!   event, table below); `SuperClass::Launch` ×7 → `*Activated` (landed).
@@ -118,321 +119,11 @@
 //! ## Dependency rules
 //! - App-side; may read `sim` state and `rules`, never mutate the sim.
 
-use crate::map::houses::{HouseAllianceMap, is_allied_with};
 use crate::rules::object_type::ObjectType;
-use crate::rules::superweapon_type::SuperWeaponKind;
-use crate::sim::spy_infiltration::InfiltrationEffect;
-
-#[derive(Clone, Copy)]
-pub(crate) enum SuperWeaponEvaStage {
-    Ready,
-    Activated,
-    Detected,
-}
-
-/// Ares Ready hooks10035070/100350D0, detection100349D0 and common
-/// Launch10032FC3 select the retained EVA ordinal, when the Rules were read
-/// the Ares way (`ares`, `RuleSet::ares_form`). New handlers suppress stock
-/// fallbacks even for -1; unported stock redirects keep their old owner.
-pub(crate) fn resolved_superweapon_eva<'a>(
-    sw: &'a crate::rules::superweapon_type::SuperWeaponType,
-    stage: SuperWeaponEvaStage,
-    stock: Option<&'static str>,
-    ares: bool,
-) -> Option<&'a str> {
-    if ares && let Some(eva) = sw.ares_eva() {
-        return match stage {
-            SuperWeaponEvaStage::Ready => eva.ready(),
-            SuperWeaponEvaStage::Activated => eva.activated(),
-            SuperWeaponEvaStage::Detected => eva.detected(),
-        };
-    }
-    stock
-}
 
 /// `EVA_NewRallyPointEstablished` (string `0x00818E58`), spoken at
 /// `0x00443A69` by the click handler.
 pub(crate) const EVA_NEW_RALLY_POINT_ESTABLISHED: &str = "EVA_NewRallyPointEstablished";
-/// String `0x00819030`.
-pub(crate) const EVA_STRUCTURE_SOLD: &str = "EVA_StructureSold";
-/// String `0x00818F18`.
-pub(crate) const EVA_REPAIRING: &str = "EVA_Repairing";
-/// String `0x00818FAC`.
-pub(crate) const EVA_BUILDING_CAPTURED: &str = "EVA_BuildingCaptured";
-/// String `0x00818FC4` (a game Ares plays in plays the type's `LostEvaEvent`).
-pub(crate) const EVA_TECH_BUILDING_LOST: &str = "EVA_TechBuildingLost";
-/// String `0x00824B70`.
-pub(crate) const EVA_PLAYER_DEFEATED: &str = "EVA_PlayerDefeated";
-/// String `0x008191E4`.
-const EVA_RADAR_SABOTAGED: &str = "EVA_RadarSabotaged";
-/// String `0x008191C4`.
-const EVA_BUILDING_INF_RADAR_SABOTAGED: &str = "EVA_BuildingInfRadarSabotaged";
-/// String `0x008191B0`.
-const EVA_POWER_SABOTAGED: &str = "EVA_PowerSabotaged";
-/// String `0x00819198`.
-const EVA_BUILDING_INFILTRATED: &str = "EVA_BuildingInfiltrated";
-/// String `0x0081917C`.
-const EVA_ENEMY_BASE_POWERED_DOWN: &str = "EVA_EnemyBasePoweredDown";
-/// String `0x0081916C`.
-const EVA_CASH_STOLEN: &str = "EVA_CashStolen";
-/// String `0x00819150`.
-const EVA_BUILDING_INF_CASH_STOLEN: &str = "EVA_BuildingInfCashStolen";
-/// String `0x00819138`.
-const EVA_TECHNOLOGY_STOLEN: &str = "EVA_TechnologyStolen";
-/// String `0x0081911C`.
-const EVA_NEW_TECHNOLOGY_ACQUIRED: &str = "EVA_NewTechnologyAcquired";
-
-/// `SuperClass::AI_Ready @ 0x006CBCA0`: `0x006CBDD7 MOV EAX,[Type+0xB4]`
-/// (`Type=`), `CMP EAX,0xB ; JA skip`, then the `0x006CBEA8` jump table. Read
-/// from the table bytes: 0 → `0x8424D4`, 1 → `0x8424BC`, 2 → `0x84248C`,
-/// 3 → `0x842458`, 4 → `0x006CBE68` (no line), 5/6 → `0x842440`,
-/// 7 → `0x842470`, 8 → `0x84242C`, 9 → `0x842414`, 10 → `0x8424A4`,
-/// 11 → `0x8423FC`. `SuperClass::AI_Charging` (call site `0x006CC179`)
-/// shares the same case → string map.
-pub(crate) fn super_weapon_ready_event(kind: SuperWeaponKind) -> Option<&'static str> {
-    Some(match kind {
-        SuperWeaponKind::MultiMissile => "EVA_NuclearMissileReady",
-        SuperWeaponKind::IronCurtain => "EVA_IronCurtainReady",
-        SuperWeaponKind::LightningStorm => "EVA_LightningStormReady",
-        SuperWeaponKind::ChronoSphere => "EVA_ChronosphereReady",
-        SuperWeaponKind::ChronoWarp
-        | SuperWeaponKind::NoEffect
-        | SuperWeaponKind::GenericWarhead
-        | SuperWeaponKind::UnitDelivery
-        | SuperWeaponKind::HunterSeeker
-        | SuperWeaponKind::Protect
-        | SuperWeaponKind::Battery
-        | SuperWeaponKind::SonarPulse
-        | SuperWeaponKind::EMPulse
-        | SuperWeaponKind::Firestorm
-        | SuperWeaponKind::DropPod
-        // VERA's tag is past the `JA`. RESIDUAL: Firestorm speaks a Super's
-        // `RechargeVoice=` (read at 0x60D19B..0x60D1A3), a Tiberian Sun speech file;
-        // VERA reads none of those voice keys.
-        | SuperWeaponKind::IonCannon => return None,
-        SuperWeaponKind::ParaDrop | SuperWeaponKind::AmerParaDrop => "EVA_ReinforcementsReady",
-        SuperWeaponKind::PsychicDominator => "EVA_PsychicDominatorReady",
-        SuperWeaponKind::SpyPlane => "EVA_SpyPlaneReady",
-        SuperWeaponKind::GeneticConverter => "EVA_GeneticMutatorReady",
-        SuperWeaponKind::ForceShield => "EVA_ForceShieldReady",
-        SuperWeaponKind::PsychicReveal => "EVA_PsychicRevealReady",
-    })
-}
-
-/// `BuildingClass::OnConstructionComplete @ 0x00445F80`: `0x0044693D MOV
-/// EAX,[Type+0x16F0]` (the `SuperWeapon=` **list index**, not `Type=`),
-/// `CMP EAX,0x9 ; JA skip`, `JMP [EAX*4+0x00446FC0]`. Table bytes:
-/// 0 → `0x0044694F` (`0x818F00`), 1 → `0x0044695B` (`0x818EE8`),
-/// 2 → `0x00446967` (`0x818ED0`, the misnamed `EVA_WeatherDeviceReady`),
-/// 3 → `0x0044698B` (`0x818E78`), 4/5/6/8 → `0x0044699A` (no line),
-/// 7 → `0x00446973` (`0x818EB0`), 9 → `0x0044697F` (`0x818E94`). Stock
-/// `[SuperWeaponTypes]` order puts NukeSpecial, IronCurtainSpecial,
-/// LightningStormSpecial, ChronoSphereSpecial, ..., PsychicDominatorSpecial
-/// (7), ..., GeneticConverterSpecial (9) on exactly those slots.
-pub(crate) fn super_weapon_detected_event(
-    kind: SuperWeaponKind,
-    list_index: usize,
-) -> Option<&'static str> {
-    // Extension types have no stock construction announcement, even when a
-    // mod places one in an early SuperWeaponTypes slot.
-    // Native44693D dispatches by registry ordinal, including ctor Type=-1.
-    // GenericWarhead also uses a negative tag, so test extension identity.
-    if kind.is_extension() {
-        return None;
-    }
-    match list_index {
-        0 => Some("EVA_NuclearSiloDetected"),
-        1 => Some("EVA_IronCurtainDetected"),
-        2 => Some("EVA_WeatherDeviceReady"),
-        3 => Some("EVA_ChronosphereDetected"),
-        7 => Some("EVA_PsychicDominatorDetected"),
-        9 => Some("EVA_GeneticMutatorDetected"),
-        _ => None,
-    }
-}
-
-/// The listener gates of the `*Detected` block (`0x004468AD..0x00446935`),
-/// evaluated by the machine that hears the line:
-/// - `0x004468B3 CALL 0x0050B6F0` — the building's owner is the local player
-///   → silent;
-/// - `0x004468CD CALL HouseClass::IsAlliedWith(owner, PlayerPtr)` — the
-///   owner counts the local player as an ally → silent;
-/// - `0x004468DA MOV EAX,[0xA8B538]` — the local player was defeated
-///   (`MPlayer_Defeated 0x004FC205` sets it) → silent;
-/// - `0x004468E7 MOV EAX,[0xA8B238]` — `GameMode == 0` (campaign) → silent;
-/// - `0x004468FA..0x00446935` — the superweapon's `AuxBuilding=` is set and
-///   the building's owner owns none of it → silent.
-pub(crate) fn super_weapon_detected_allowed(
-    alliances: &HouseAllianceMap,
-    owner_name: &str,
-    local_name: &str,
-    local_defeated: bool,
-    game_mode_nonzero: bool,
-    aux_building_satisfied: bool,
-) -> bool {
-    !owner_name.eq_ignore_ascii_case(local_name)
-        && !is_allied_with(alliances, owner_name, local_name)
-        && !local_defeated
-        && game_mode_nonzero
-        && aux_building_satisfied
-}
-
-/// The lines the capture block speaks on the local machine
-/// (`BuildingClass::ChangeOwner 0x004483FB..0x0044848F`), in native order:
-/// a `NeedsEngineer=` building says `tech_lost_event` (`EVA_TechBuildingLost`,
-/// when Ares plays the type's `LostEvaEvent`, hook `0x0044840B`) when the OLD
-/// owner is local (`0x00448415`) and then queues the type's
-/// `CaptureEvaEvent=` when the NEW owner is local (`0x0044842F..0x00448459`);
-/// any other building says `EVA_BuildingCaptured` once the radar event was
-/// accepted (`0x0044847C`) — for whichever side is local (the outer gate
-/// `0x004483C6/0x004483D1` already required one of them to be).
-pub(crate) fn capture_eva_events(
-    tech_building: bool,
-    radar_accepted: bool,
-    capture_eva_event: Option<&str>,
-    tech_lost_event: Option<&str>,
-    local_is_old_owner: bool,
-    local_is_new_owner: bool,
-) -> Vec<String> {
-    let mut lines = Vec::new();
-    if !(local_is_old_owner || local_is_new_owner) {
-        return lines;
-    }
-    if tech_building {
-        if local_is_old_owner && let Some(event) = tech_lost_event {
-            lines.push(event.to_string());
-        }
-        if local_is_new_owner && let Some(event) = capture_eva_event {
-            lines.push(event.to_string());
-        }
-    } else if radar_accepted {
-        lines.push(EVA_BUILDING_CAPTURED.to_string());
-    }
-    lines
-}
-
-/// The lines `BuildingClass::Infiltrate` (`0x004571E0`) speaks on the local
-/// machine, in native order. Every line but the owner's superweapon one
-/// (`0x0045738D..0x004573B7`) needs `radar_accepted`: its radar event
-/// (`0x0045722F CreateRadarEvent(9)`), created only when the owner or the
-/// spy's house is local (`0x004571FE`, `0x0045720E`). The owner's Spy
-/// Satellite silences both radar lines (`0x0045726C`, `0x004572A2`).
-pub(crate) fn infiltration_eva_events(
-    effect: InfiltrationEffect,
-    radar_accepted: bool,
-    local_is_owner: bool,
-    local_is_infiltrator: bool,
-) -> Vec<String> {
-    let owner = local_is_owner && radar_accepted;
-    let infiltrator = local_is_infiltrator && radar_accepted;
-    let mut lines: Vec<&str> = Vec::new();
-    match effect {
-        InfiltrationEffect::Radar { owner_spy_sat } => {
-            if owner && !owner_spy_sat {
-                lines.push(EVA_RADAR_SABOTAGED);
-            }
-            if infiltrator && !owner_spy_sat {
-                lines.push(EVA_BUILDING_INF_RADAR_SABOTAGED);
-            }
-        }
-        // `0x004572ED..0x00457347`: the owner's line, else the spy's two.
-        InfiltrationEffect::Power => {
-            if owner {
-                lines.push(EVA_POWER_SABOTAGED);
-            } else if infiltrator {
-                lines.extend([EVA_BUILDING_INFILTRATED, EVA_ENEMY_BASE_POWERED_DOWN]);
-            }
-        }
-        InfiltrationEffect::Tech | InfiltrationEffect::Factory => {
-            if owner {
-                lines.push(EVA_TECHNOLOGY_STOLEN);
-            }
-            if infiltrator {
-                lines.extend([EVA_BUILDING_INFILTRATED, EVA_NEW_TECHNOLOGY_ACQUIRED]);
-            }
-        }
-        InfiltrationEffect::SuperWeapon => {
-            if local_is_owner || infiltrator {
-                lines.push(EVA_BUILDING_INFILTRATED);
-            }
-        }
-        InfiltrationEffect::Cash => {
-            if owner {
-                lines.push(EVA_CASH_STOLEN);
-            }
-            if infiltrator {
-                lines.push(EVA_BUILDING_INF_CASH_STOLEN);
-            }
-        }
-        InfiltrationEffect::None => {}
-        // Ares 3.0 10012000 (hook 0x004571E0): each arm's lines in its
-        // order, every one behind the radar event.
-        InfiltrationEffect::Ares(arms) => {
-            let either = owner || infiltrator;
-            if let Some(owner_spy_sat) = arms.radar_reset
-                && !owner_spy_sat
-            {
-                if owner {
-                    lines.push(EVA_RADAR_SABOTAGED);
-                }
-                if infiltrator {
-                    lines.push(EVA_BUILDING_INF_RADAR_SABOTAGED);
-                }
-            }
-            if arms.power_outage {
-                if owner {
-                    lines.push(EVA_POWER_SABOTAGED);
-                }
-                if infiltrator {
-                    lines.extend([EVA_BUILDING_INFILTRATED, EVA_ENEMY_BASE_POWERED_DOWN]);
-                }
-            }
-            if arms.tech_stolen {
-                if owner {
-                    lines.push(EVA_TECHNOLOGY_STOLEN);
-                }
-                if infiltrator {
-                    lines.extend([EVA_BUILDING_INFILTRATED, EVA_NEW_TECHNOLOGY_ACQUIRED]);
-                }
-            }
-            if arms.undo_reverse_engineer {
-                if owner {
-                    lines.push(EVA_BUILDING_INFILTRATED);
-                }
-                if infiltrator {
-                    lines.push(EVA_BUILDING_INFILTRATED);
-                }
-            }
-            for applied in [arms.supers_reset, arms.super_granted] {
-                if applied && either {
-                    lines.push(EVA_BUILDING_INFILTRATED);
-                }
-            }
-            if arms.cash_stolen {
-                if owner {
-                    lines.push(EVA_CASH_STOLEN);
-                }
-                if infiltrator {
-                    lines.push(EVA_BUILDING_INF_CASH_STOLEN);
-                }
-            }
-            if arms.veterancy_stolen {
-                if owner {
-                    lines.push(EVA_TECHNOLOGY_STOLEN);
-                }
-                if infiltrator {
-                    lines.extend([EVA_BUILDING_INFILTRATED, EVA_NEW_TECHNOLOGY_ACQUIRED]);
-                }
-            }
-            for revealed in [arms.production_revealed, arms.radar_revealed] {
-                if revealed && either {
-                    lines.push(EVA_BUILDING_INFILTRATED);
-                }
-            }
-        }
-    }
-    lines.into_iter().map(str::to_string).collect()
-}
 
 /// `BuildingClass::SetRallyPoint 0x00443A45..0x00443A5D`: the rally click
 /// announces unless the factory is a `ConstructionYard=` (`Type+0x16B9`) or
@@ -446,6 +137,13 @@ pub(crate) fn rally_point_announces(obj: &ObjectType) -> bool {
 #[cfg(all(test, tests_app_match))]
 mod tests {
     use super::*;
+
+    use crate::map::houses::HouseAllianceMap;
+    use crate::rules::superweapon_type::SuperWeaponKind;
+    use crate::sim::announcements::{
+        EVA_BUILDING_CAPTURED, EVA_TECH_BUILDING_LOST, capture_eva_events, infiltration_eva_events,
+        super_weapon_detected_allowed, super_weapon_detected_event, super_weapon_ready_event,
+    };
 
     #[test]
     fn ready_table_follows_the_type_index_jump_table() {

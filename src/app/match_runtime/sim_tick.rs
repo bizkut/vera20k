@@ -516,7 +516,7 @@ pub(crate) fn start_verdict_theme(
 /// The result's own EVA line, spoken through the shared `VoxClass` owner.
 ///
 /// `HouseClass::Flag_To_Win 0x004FCBA9` / `Flag_To_Lose 0x004FCDA1` say it with
-/// `EDX = -1`; [`crate::app::match_runtime::sound_dispatch::outcome_eva_event`]
+/// `EDX = -1`; [`crate::sim::announcements::outcome_eva_event`]
 /// owns that selection for the simulation's event, and this replays the same
 /// selection when the frame's delivery withheld the original for a clip
 /// ([`crate::app::commander_feedback::withholds_verdict_line`]).
@@ -529,7 +529,7 @@ pub(crate) fn play_outcome_eva(
     let campaign = sim_runtime
         .runtime()
         .is_none_or(|runtime| runtime.simulation.session().uses_campaign_world());
-    let event = crate::app::match_runtime::sound_dispatch::outcome_eva_event(outcome, campaign);
+    let event = crate::sim::announcements::outcome_eva_event(outcome, campaign);
     let (Some(sfx), Some(catalog), Some(assets)) = (
         audio.sfx_player.as_mut(),
         process_assets.audio_catalog(),
@@ -2944,7 +2944,7 @@ fn frame_hud_messages(
     local_owner: Option<&str>,
 ) -> Vec<crate::app::input::messages::HudMessage> {
     let events = &output.sound_events;
-    let mut messages = super::sound_dispatch::hud_messages(events, sim.interner(), local_owner);
+    let mut messages = super::sound_dispatch::hud_messages(events, sim.client_world(), local_owner);
     if rules.ares_form() {
         messages.extend(super::sound_dispatch::ares_superweapon_messages(
             events,

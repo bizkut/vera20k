@@ -1788,7 +1788,7 @@ fn a_factory_product_reconnects_to_its_ordered_transport_after_clearance() {
         }
         // Headless advance_tick has no local sidebar and intentionally emits
         // no mobile PLACE. Supply the real Strip owner through its frame seam.
-        let visits = sim.production.factories().strip_visits_for_test(owner);
+        let visits = sim.production.factories().strip_visits(owner);
         let output = sim
             .advance_app_frame(
                 &commands,

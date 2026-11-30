@@ -255,7 +255,7 @@ fn stock_plant_gain_and_sale_preserve_tank_debt_and_settle_current_price() {
                 .simulation
                 .production
                 .factories()
-                .strip_visits_for_test(owner);
+                .strip_visits(owner);
             scene
                 .runtime
                 .advance_frame(

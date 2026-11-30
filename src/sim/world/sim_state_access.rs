@@ -466,6 +466,16 @@ impl Simulation {
         self.zone_grid.as_ref()
     }
 
+    /// Keep the current zone topology as the frame-0 baseline RFC 0002's
+    /// `TerrainChange` compares against. The headless loader calls it once,
+    /// after the scenario's post-map step, so a zone changed by starting
+    /// objects or crates counts as frame 0, not as a change.
+    pub fn capture_frame_zero_zones(&mut self) {
+        if let Some(zones) = self.zone_grid.as_mut() {
+            zones.capture_frame_zero();
+        }
+    }
+
     pub fn resolved_terrain(&self) -> Option<&ResolvedTerrainGrid> {
         self.resolved_terrain.as_ref()
     }

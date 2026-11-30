@@ -79,6 +79,57 @@ pub struct StartRaw {
     /// The theater ("TEMPERATE", "SNOW", "URBAN", ...).
     #[prost(string, tag = "13")]
     pub theater: ::prost::alloc::string::String,
+    /// `\[Map\] LocalSize`: the part of the map the screen scrolls over.
+    #[prost(message, optional, tag = "14")]
+    pub local_size: ::core::option::Option<Rect>,
+    /// 8 bits: the cell's ramp (slope) number, 0 for flat.
+    #[prost(message, optional, tag = "15")]
+    pub ramp: ::core::option::Option<ImageData>,
+    /// Bridge deck cells at frame 0: a second surface over the cell.
+    #[prost(message, repeated, tag = "16")]
+    pub bridges: ::prost::alloc::vec::Vec<BridgeDeck>,
+    /// Each tunnel tube's entry and exit (`map::tubes`).
+    #[prost(message, repeated, tag = "17")]
+    pub tunnels: ::prost::alloc::vec::Vec<Tunnel>,
+    /// `\[Basic\] Name` and `Author`; the map's player limits and its game modes
+    /// (the Skirmish map list's record).
+    #[prost(string, tag = "18")]
+    pub map_name: ::prost::alloc::string::String,
+    #[prost(string, tag = "19")]
+    pub author: ::prost::alloc::string::String,
+    #[prost(uint32, tag = "20")]
+    pub min_players: u32,
+    #[prost(uint32, tag = "21")]
+    pub max_players: u32,
+    #[prost(string, repeated, tag = "22")]
+    pub modes: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+}
+/// A rectangle of cells.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct Rect {
+    #[prost(uint32, tag = "1")]
+    pub x: u32,
+    #[prost(uint32, tag = "2")]
+    pub y: u32,
+    #[prost(uint32, tag = "3")]
+    pub width: u32,
+    #[prost(uint32, tag = "4")]
+    pub height: u32,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct BridgeDeck {
+    #[prost(message, optional, tag = "1")]
+    pub cell: ::core::option::Option<CellPoint>,
+    /// The deck's level, in the same steps as `terrain_height`.
+    #[prost(int32, tag = "2")]
+    pub level: i32,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct Tunnel {
+    #[prost(message, optional, tag = "1")]
+    pub entry: ::core::option::Option<CellPoint>,
+    #[prost(message, optional, tag = "2")]
+    pub exit: ::core::option::Option<CellPoint>,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct SpeedTypeGrid {
@@ -131,6 +182,26 @@ pub struct PlayerCommon {
     pub country: ::prost::alloc::string::String,
     #[prost(string, tag = "10")]
     pub side: ::prost::alloc::string::String,
+    /// The house's color scheme (`\[Colors\]` name).
+    #[prost(string, tag = "11")]
+    pub color: ::prost::alloc::string::String,
+    /// Credits spent so far this match.
+    #[prost(int32, tag = "12")]
+    pub spent_credits: i32,
+    /// The radar shows the map.
+    #[prost(bool, tag = "13")]
+    pub radar_online: bool,
+    /// The score's split of `losses` and `kills`, and objects built.
+    #[prost(int32, tag = "14")]
+    pub units_lost: i32,
+    #[prost(int32, tag = "15")]
+    pub buildings_lost: i32,
+    #[prost(int32, tag = "16")]
+    pub built: i32,
+    #[prost(int32, tag = "17")]
+    pub units_killed: i32,
+    #[prost(int32, tag = "18")]
+    pub buildings_killed: i32,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct ObservationRaw {
@@ -145,6 +216,18 @@ pub struct ObservationRaw {
     /// remembers them.
     #[prost(message, repeated, tag = "4")]
     pub snapshots: ::prost::alloc::vec::Vec<Snapshot>,
+    /// What happened since the last observation, oldest first; see
+    /// `ResponseObservation.report` for the numbering.
+    #[prost(message, repeated, tag = "5")]
+    pub events: ::prost::alloc::vec::Vec<Event>,
+    #[prost(message, repeated, tag = "6")]
+    pub alerts: ::prost::alloc::vec::Vec<Alert>,
+    /// Area effects the screen shows now.
+    #[prost(message, repeated, tag = "7")]
+    pub effects: ::prost::alloc::vec::Vec<Effect>,
+    /// Projectiles in sight, with `RequestObservation.projectiles`.
+    #[prost(message, repeated, tag = "8")]
+    pub projectiles: ::prost::alloc::vec::Vec<Projectile>,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct PlayerRaw {
@@ -168,6 +251,38 @@ pub struct PlayerRaw {
     /// The seat's objects by type, as the game counts them.
     #[prost(message, repeated, tag = "7")]
     pub type_counts: ::prost::alloc::vec::Vec<TypeCount>,
+    /// By category: owned, and of those on the map.
+    #[prost(message, repeated, tag = "8")]
+    pub category_counts: ::prost::alloc::vec::Vec<CategoryCount>,
+    /// Factories by kind, harvesters and refineries, as the house counts them.
+    #[prost(message, repeated, tag = "9")]
+    pub factories: ::prost::alloc::vec::Vec<FactoryCount>,
+    #[prost(int32, tag = "10")]
+    pub harvesters: i32,
+    #[prost(int32, tag = "11")]
+    pub refineries: i32,
+    /// Harvesters doing nothing, and factory kinds the seat could build with
+    /// and is not building: SC2's idle counts, derived by the server.
+    #[prost(int32, tag = "12")]
+    pub idle_harvesters: i32,
+    #[prost(int32, tag = "13")]
+    pub idle_factories: i32,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct CategoryCount {
+    #[prost(enumeration = "UnitCategory", tag = "1")]
+    pub category: i32,
+    #[prost(int32, tag = "2")]
+    pub owned: i32,
+    #[prost(int32, tag = "3")]
+    pub on_map: i32,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct FactoryCount {
+    #[prost(string, tag = "1")]
+    pub factory_kind: ::prost::alloc::string::String,
+    #[prost(int32, tag = "2")]
+    pub count: i32,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct Production {
@@ -185,6 +300,12 @@ pub struct Production {
     /// The queue after the one in production, in order.
     #[prost(string, repeated, tag = "5")]
     pub queued: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
+    /// Production on hold (the sidebar's "on hold").
+    #[prost(bool, tag = "6")]
+    pub held: bool,
+    /// The building that produces it.
+    #[prost(uint64, optional, tag = "7")]
+    pub factory: ::core::option::Option<u64>,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct BuildOption {
@@ -261,7 +382,7 @@ pub mod target {
 /// One object the seat can read. An own object carries every field the game
 /// has for it; another house's carries what the seat's screen shows of it,
 /// and the fields it does not are absent.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+#[derive(Clone, PartialEq, ::prost::Message)]
 pub struct Unit {
     /// The object's tag: its creation serial, never reused.
     #[prost(uint64, tag = "1")]
@@ -343,9 +464,88 @@ pub struct Unit {
     pub layer: ::core::option::Option<i32>,
     #[prost(string, optional, tag = "35")]
     pub armor: ::core::option::Option<::prost::alloc::string::String>,
+    /// Own objects only, unless noted, from here.
+    /// Which infantry spot of the cell (0 center, 1 to 4).
+    #[prost(int32, optional, tag = "36")]
+    pub sub_cell: ::core::option::Option<i32>,
+    /// A building's build-up, 0 to 100.
+    #[prost(int32, optional, tag = "37")]
+    pub build_progress: ::core::option::Option<i32>,
+    #[prost(int32, optional, tag = "38")]
+    pub queued_mission: ::core::option::Option<i32>,
+    #[prost(int32, optional, tag = "39")]
+    pub suspended_mission: ::core::option::Option<i32>,
+    /// A building's archived object or cell.
+    #[prost(message, optional, tag = "40")]
+    pub archive_target: ::core::option::Option<Target>,
+    /// Frames until the weapon has rearmed.
+    #[prost(int32, optional, tag = "41")]
+    pub weapon_cooldown_frames: ::core::option::Option<i32>,
+    #[prost(message, repeated, tag = "42")]
+    pub passengers: ::prost::alloc::vec::Vec<Passenger>,
+    /// The weapons it fires now, as its type, veterancy and state resolve them.
+    #[prost(string, optional, tag = "43")]
+    pub weapon: ::core::option::Option<::prost::alloc::string::String>,
+    #[prost(string, optional, tag = "44")]
+    pub secondary_weapon: ::core::option::Option<::prost::alloc::string::String>,
+    /// In cells.
+    #[prost(int32, optional, tag = "45")]
+    pub sight_range: ::core::option::Option<i32>,
+    #[prost(int32, optional, tag = "46")]
+    pub sensor_range: ::core::option::Option<i32>,
+    #[prost(bool, optional, tag = "47")]
+    pub detects_cloak: ::core::option::Option<bool>,
+    #[prost(bool, optional, tag = "48")]
+    pub detects_disguise: ::core::option::Option<bool>,
+    /// A factory's rally point, the primary factory of its kind, repairing,
+    /// being sold.
+    #[prost(message, optional, tag = "49")]
+    pub rally_point: ::core::option::Option<Target>,
+    #[prost(bool, optional, tag = "50")]
+    pub primary_factory: ::core::option::Option<bool>,
+    #[prost(bool, optional, tag = "51")]
+    pub repairing: ::core::option::Option<bool>,
+    #[prost(bool, optional, tag = "52")]
+    pub selling: ::core::option::Option<bool>,
+    #[prost(uint64, optional, tag = "53")]
+    pub mind_controlled_by: ::core::option::Option<u64>,
+    #[prost(uint64, repeated, tag = "54")]
+    pub mind_controlling: ::prost::alloc::vec::Vec<u64>,
+    #[prost(int32, optional, tag = "55")]
+    pub spawn_count: ::core::option::Option<i32>,
+    #[prost(int32, optional, tag = "56")]
+    pub slave_count: ::core::option::Option<i32>,
+    /// Timed states, in frames left.
+    #[prost(int32, optional, tag = "57")]
+    pub iron_curtain_frames: ::core::option::Option<i32>,
+    #[prost(int32, optional, tag = "58")]
+    pub emp_frames: ::core::option::Option<i32>,
+    #[prost(int32, optional, tag = "59")]
+    pub berserk_frames: ::core::option::Option<i32>,
+    #[prost(bool, optional, tag = "60")]
+    pub temporal: ::core::option::Option<bool>,
+    #[prost(int32, optional, tag = "61")]
+    pub force_shield_frames: ::core::option::Option<i32>,
+    /// A harvester's cycle (the native mission state) and the refinery it docks
+    /// with.
+    #[prost(int32, optional, tag = "62")]
+    pub harvest_state: ::core::option::Option<i32>,
+    #[prost(uint64, optional, tag = "63")]
+    pub dock: ::core::option::Option<u64>,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct Passenger {
+    #[prost(uint64, tag = "1")]
+    pub tag: u64,
+    #[prost(string, tag = "2")]
+    pub unit_type: ::prost::alloc::string::String,
+    #[prost(int32, tag = "3")]
+    pub health: i32,
+    #[prost(int32, tag = "4")]
+    pub health_max: i32,
 }
 /// The map as the seat sees it now, in the cell frame of `StartRaw`.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+#[derive(Clone, PartialEq, ::prost::Message)]
 pub struct MapState {
     /// 8 bits: 0 shrouded, 1 explored, 2 in sight.
     #[prost(message, optional, tag = "1")]
@@ -360,6 +560,116 @@ pub struct MapState {
     /// in sight.
     #[prost(message, optional, tag = "4")]
     pub obstructed: ::core::option::Option<ImageData>,
+    /// 32 bits: gem amount on cells in sight (`ore` is ore and gems together).
+    #[prost(message, optional, tag = "5")]
+    pub gems: ::core::option::Option<ImageData>,
+    /// 32 bits: radiation level on cells in sight.
+    #[prost(message, optional, tag = "6")]
+    pub radiation: ::core::option::Option<ImageData>,
+    /// 8 bits: 1 where a crate lies, on cells in sight.
+    #[prost(message, optional, tag = "7")]
+    pub crate_: ::core::option::Option<ImageData>,
+    /// Cells in sight whose height, land type or zones differ from `StartRaw`.
+    #[prost(message, repeated, tag = "8")]
+    pub terrain_changes: ::prost::alloc::vec::Vec<TerrainChange>,
+    /// 8 bits: 1 where an enemy gap generator covers the cell from the seat.
+    #[prost(message, optional, tag = "9")]
+    pub gap_cover: ::core::option::Option<ImageData>,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct TerrainChange {
+    #[prost(message, optional, tag = "1")]
+    pub cell: ::core::option::Option<CellPoint>,
+    #[prost(int32, tag = "2")]
+    pub height: i32,
+    #[prost(uint32, tag = "3")]
+    pub land_type: u32,
+    /// The cell's zone numbers, in `StartRaw.zones` order.
+    #[prost(uint32, repeated, tag = "4")]
+    pub zones: ::prost::alloc::vec::Vec<u32>,
+}
+/// A forwarded simulation event about the seat's own objects (RFC 0001
+/// section 10, `SimEvent`), or a death or ownership change of an object the
+/// seat saw.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct Event {
+    #[prost(uint64, tag = "1")]
+    pub sequence: u64,
+    #[prost(uint64, tag = "2")]
+    pub game_loop: u64,
+    #[prost(enumeration = "EventKind", tag = "3")]
+    pub kind: i32,
+    /// The object the event is about; 0 for a house event.
+    #[prost(uint64, tag = "4")]
+    pub subject: u64,
+    /// The other object (the attacker, the killer), when the seat can read it.
+    #[prost(uint64, optional, tag = "5")]
+    pub other: ::core::option::Option<u64>,
+    /// The record's values (damage, the refused command and reason, ...).
+    #[prost(int64, tag = "6")]
+    pub value: i64,
+    #[prost(int64, tag = "7")]
+    pub value2: i64,
+    #[prost(message, optional, tag = "8")]
+    pub cell: ::core::option::Option<CellPoint>,
+    /// The subject's type, for a death the seat saw.
+    #[prost(string, tag = "9")]
+    pub unit_type: ::prost::alloc::string::String,
+    #[prost(uint32, optional, tag = "10")]
+    pub owner: ::core::option::Option<u32>,
+}
+/// An announcement the player hears or a radar event the player sees.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct Alert {
+    #[prost(uint64, tag = "1")]
+    pub sequence: u64,
+    #[prost(uint64, tag = "2")]
+    pub game_loop: u64,
+    #[prost(enumeration = "AlertKind", tag = "3")]
+    pub kind: i32,
+    #[prost(message, optional, tag = "4")]
+    pub cell: ::core::option::Option<CellPoint>,
+    /// The type the alert names (the unit lost or ready, the superweapon).
+    #[prost(string, tag = "5")]
+    pub unit_type: ::prost::alloc::string::String,
+    /// The house it is about (a defeated player, a superweapon's owner).
+    #[prost(uint32, optional, tag = "6")]
+    pub player_id: ::core::option::Option<u32>,
+    /// A trigger's text (its string-table label).
+    #[prost(string, tag = "7")]
+    pub text: ::prost::alloc::string::String,
+    /// The EVA event the game plays, as `eva.ini` names it.
+    #[prost(string, tag = "8")]
+    pub eva: ::prost::alloc::string::String,
+}
+/// An area effect the screen shows.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct Effect {
+    #[prost(enumeration = "EffectKind", tag = "1")]
+    pub kind: i32,
+    /// The cells it covers, when it covers cells.
+    #[prost(message, repeated, tag = "2")]
+    pub cells: ::prost::alloc::vec::Vec<CellPoint>,
+    #[prost(message, optional, tag = "3")]
+    pub center: ::core::option::Option<CellPoint>,
+    #[prost(int32, tag = "4")]
+    pub radius_cells: i32,
+    #[prost(uint32, optional, tag = "5")]
+    pub owner: ::core::option::Option<u32>,
+    #[prost(enumeration = "Alliance", tag = "6")]
+    pub alliance: i32,
+    /// Frames until it ends, when the game counts them.
+    #[prost(int32, optional, tag = "7")]
+    pub frames_left: ::core::option::Option<i32>,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct Projectile {
+    #[prost(string, tag = "1")]
+    pub r#type: ::prost::alloc::string::String,
+    #[prost(message, optional, tag = "2")]
+    pub pos: ::core::option::Option<Point>,
+    #[prost(uint32, optional, tag = "3")]
+    pub owner: ::core::option::Option<u32>,
 }
 /// A building remembered under Fog of War: no tag, no health, not a target.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -383,7 +693,7 @@ pub struct Action {
     /// Chosen by the client and echoed in every result.
     #[prost(uint32, tag = "1")]
     pub action_id: u32,
-    #[prost(oneof = "action::Action", tags = "2, 3, 4")]
+    #[prost(oneof = "action::Action", tags = "2, 3, 4, 5")]
     pub action: ::core::option::Option<action::Action>,
 }
 /// Nested message and enum types in `Action`.
@@ -396,6 +706,8 @@ pub mod action {
         Cheer(super::ActionCheer),
         #[prost(message, tag = "4")]
         Resign(super::ActionResign),
+        #[prost(message, tag = "5")]
+        Diplomacy(super::ActionDiplomacy),
     }
 }
 /// One row of the game's command table (RFC 0001 appendix 8.3).
@@ -408,7 +720,8 @@ pub struct ActionRawOrder {
     /// 16 UnloadPassengers, 17 CaptureBuilding, 18 PlantC4,
     /// 19 LaunchSuperWeapon, 20 ToggleInfantryDeploy, 21 ForceAttackCell,
     /// 22 SellWallAtCell, 23 Scatter, 24 TogglePrimaryFactory, 25 Enter,
-    /// 26 Harvest, 27 TakeProduct.
+    /// 26 Harvest, 27 TakeProduct, 28 SetOnline, 29 ArchiveObject,
+    /// 30 CancelAllProduction, 31 CycleProducer.
     #[prost(uint32, tag = "1")]
     pub command: u32,
     /// The seat's objects, where the row takes a unit list.
@@ -433,7 +746,9 @@ pub mod action_raw_order {
         /// The rules ID of the type or superweapon the row takes.
         #[prost(string, tag = "4")]
         Type(::prost::alloc::string::String),
-        /// Row 27: factory kind 2 Infantry, 3 Vehicle, 4 Naval, 5 Aircraft.
+        /// The row's number value: row 27 the factory kind (2 Infantry,
+        /// 3 Vehicle, 4 Naval, 5 Aircraft), row 31 the factory kind (0 to 5),
+        /// row 28 1 for on line and 0 for off line.
         #[prost(uint32, tag = "5")]
         FactoryKind(u32),
     }
@@ -472,6 +787,8 @@ pub struct ExecutedAction {
     pub action: ::core::option::Option<Action>,
     #[prost(uint64, repeated, tag = "4")]
     pub unit_tags: ::prost::alloc::vec::Vec<u64>,
+    #[prost(uint64, tag = "5")]
+    pub sequence: u64,
 }
 /// An action the game refused when it executed it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
@@ -487,6 +804,15 @@ pub struct ActionError {
     pub unit_tag: ::core::option::Option<u64>,
     #[prost(uint32, tag = "5")]
     pub command: u32,
+    #[prost(uint64, tag = "6")]
+    pub sequence: u64,
+}
+/// Toggle the seat's stance toward a house (`Command::Ally`), where the
+/// game's own Diplomacy input admits it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ActionDiplomacy {
+    #[prost(uint32, tag = "1")]
+    pub player_id: u32,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct RequestData {
@@ -502,6 +828,10 @@ pub struct RequestData {
     /// land types, missions, factory kinds, overlays.
     #[prost(bool, tag = "5")]
     pub names: bool,
+    /// The order table as one ability per (command, value), for tools that
+    /// want SC2's shape.
+    #[prost(bool, tag = "6")]
+    pub abilities: bool,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct ResponseData {
@@ -518,6 +848,29 @@ pub struct ResponseData {
     pub superweapons: ::prost::alloc::vec::Vec<SuperWeaponData>,
     #[prost(message, repeated, tag = "6")]
     pub names: ::prost::alloc::vec::Vec<NameTable>,
+    #[prost(message, repeated, tag = "7")]
+    pub abilities: ::prost::alloc::vec::Vec<Ability>,
+}
+/// One (command, value) of the order table: `Move`, `Produce_GAPOWR`,
+/// `Place_GAPOWR`, `Launch_NukeSpecial`, ...
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct Ability {
+    /// Fixed for `rules_hash`.
+    #[prost(uint32, tag = "1")]
+    pub ability_id: u32,
+    #[prost(string, tag = "2")]
+    pub name: ::prost::alloc::string::String,
+    /// The `ActionRawOrder.command` row.
+    #[prost(uint32, tag = "3")]
+    pub command: u32,
+    /// The row's value: a rules ID, or the number `ActionRawOrder.factory_kind`
+    /// carries (rows 27, 28 and 31).
+    #[prost(string, tag = "4")]
+    pub r#type: ::prost::alloc::string::String,
+    #[prost(uint32, tag = "5")]
+    pub factory_kind: u32,
+    #[prost(enumeration = "AbilityTarget", tag = "6")]
+    pub target: i32,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct UnitTypeData {
@@ -899,6 +1252,195 @@ impl UnitCategory {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
 #[repr(i32)]
+pub enum EventKind {
+    Unspecified = 0,
+    Commanded = 1,
+    OrderRefused = 2,
+    TakeDamage = 3,
+    Killed = 4,
+    Birth = 5,
+    AttackedBy = 6,
+    /// Another house's object the seat saw died.
+    SeenDied = 7,
+    /// An object the seat saw, or its own, changed owner (a capture).
+    OwnerChanged = 8,
+}
+impl EventKind {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "EVENT_KIND_UNSPECIFIED",
+            Self::Commanded => "EVENT_KIND_COMMANDED",
+            Self::OrderRefused => "EVENT_KIND_ORDER_REFUSED",
+            Self::TakeDamage => "EVENT_KIND_TAKE_DAMAGE",
+            Self::Killed => "EVENT_KIND_KILLED",
+            Self::Birth => "EVENT_KIND_BIRTH",
+            Self::AttackedBy => "EVENT_KIND_ATTACKED_BY",
+            Self::SeenDied => "EVENT_KIND_SEEN_DIED",
+            Self::OwnerChanged => "EVENT_KIND_OWNER_CHANGED",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "EVENT_KIND_UNSPECIFIED" => Some(Self::Unspecified),
+            "EVENT_KIND_COMMANDED" => Some(Self::Commanded),
+            "EVENT_KIND_ORDER_REFUSED" => Some(Self::OrderRefused),
+            "EVENT_KIND_TAKE_DAMAGE" => Some(Self::TakeDamage),
+            "EVENT_KIND_KILLED" => Some(Self::Killed),
+            "EVENT_KIND_BIRTH" => Some(Self::Birth),
+            "EVENT_KIND_ATTACKED_BY" => Some(Self::AttackedBy),
+            "EVENT_KIND_SEEN_DIED" => Some(Self::SeenDied),
+            "EVENT_KIND_OWNER_CHANGED" => Some(Self::OwnerChanged),
+            _ => None,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum AlertKind {
+    Unspecified = 0,
+    UnitLost = 1,
+    BaseUnderAttack = 2,
+    HarvesterUnderAttack = 3,
+    AllyUnderAttack = 4,
+    InsufficientFunds = 5,
+    LowPower = 6,
+    ConstructionComplete = 7,
+    UnitReady = 8,
+    CannotDeployHere = 9,
+    NewConstructionOptions = 10,
+    BuildingCaptured = 11,
+    TechBuildingLost = 12,
+    SuperweaponReady = 13,
+    SuperweaponDetected = 14,
+    SuperweaponActivated = 15,
+    PlayerDefeated = 16,
+    NewRallyPoint = 17,
+    StructureSold = 18,
+    Repairing = 19,
+    Promoted = 20,
+    TriggerText = 21,
+    Timer = 22,
+    /// Another EVA announcement; `eva` names it.
+    Other = 23,
+}
+impl AlertKind {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "ALERT_KIND_UNSPECIFIED",
+            Self::UnitLost => "ALERT_KIND_UNIT_LOST",
+            Self::BaseUnderAttack => "ALERT_KIND_BASE_UNDER_ATTACK",
+            Self::HarvesterUnderAttack => "ALERT_KIND_HARVESTER_UNDER_ATTACK",
+            Self::AllyUnderAttack => "ALERT_KIND_ALLY_UNDER_ATTACK",
+            Self::InsufficientFunds => "ALERT_KIND_INSUFFICIENT_FUNDS",
+            Self::LowPower => "ALERT_KIND_LOW_POWER",
+            Self::ConstructionComplete => "ALERT_KIND_CONSTRUCTION_COMPLETE",
+            Self::UnitReady => "ALERT_KIND_UNIT_READY",
+            Self::CannotDeployHere => "ALERT_KIND_CANNOT_DEPLOY_HERE",
+            Self::NewConstructionOptions => "ALERT_KIND_NEW_CONSTRUCTION_OPTIONS",
+            Self::BuildingCaptured => "ALERT_KIND_BUILDING_CAPTURED",
+            Self::TechBuildingLost => "ALERT_KIND_TECH_BUILDING_LOST",
+            Self::SuperweaponReady => "ALERT_KIND_SUPERWEAPON_READY",
+            Self::SuperweaponDetected => "ALERT_KIND_SUPERWEAPON_DETECTED",
+            Self::SuperweaponActivated => "ALERT_KIND_SUPERWEAPON_ACTIVATED",
+            Self::PlayerDefeated => "ALERT_KIND_PLAYER_DEFEATED",
+            Self::NewRallyPoint => "ALERT_KIND_NEW_RALLY_POINT",
+            Self::StructureSold => "ALERT_KIND_STRUCTURE_SOLD",
+            Self::Repairing => "ALERT_KIND_REPAIRING",
+            Self::Promoted => "ALERT_KIND_PROMOTED",
+            Self::TriggerText => "ALERT_KIND_TRIGGER_TEXT",
+            Self::Timer => "ALERT_KIND_TIMER",
+            Self::Other => "ALERT_KIND_OTHER",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "ALERT_KIND_UNSPECIFIED" => Some(Self::Unspecified),
+            "ALERT_KIND_UNIT_LOST" => Some(Self::UnitLost),
+            "ALERT_KIND_BASE_UNDER_ATTACK" => Some(Self::BaseUnderAttack),
+            "ALERT_KIND_HARVESTER_UNDER_ATTACK" => Some(Self::HarvesterUnderAttack),
+            "ALERT_KIND_ALLY_UNDER_ATTACK" => Some(Self::AllyUnderAttack),
+            "ALERT_KIND_INSUFFICIENT_FUNDS" => Some(Self::InsufficientFunds),
+            "ALERT_KIND_LOW_POWER" => Some(Self::LowPower),
+            "ALERT_KIND_CONSTRUCTION_COMPLETE" => Some(Self::ConstructionComplete),
+            "ALERT_KIND_UNIT_READY" => Some(Self::UnitReady),
+            "ALERT_KIND_CANNOT_DEPLOY_HERE" => Some(Self::CannotDeployHere),
+            "ALERT_KIND_NEW_CONSTRUCTION_OPTIONS" => Some(Self::NewConstructionOptions),
+            "ALERT_KIND_BUILDING_CAPTURED" => Some(Self::BuildingCaptured),
+            "ALERT_KIND_TECH_BUILDING_LOST" => Some(Self::TechBuildingLost),
+            "ALERT_KIND_SUPERWEAPON_READY" => Some(Self::SuperweaponReady),
+            "ALERT_KIND_SUPERWEAPON_DETECTED" => Some(Self::SuperweaponDetected),
+            "ALERT_KIND_SUPERWEAPON_ACTIVATED" => Some(Self::SuperweaponActivated),
+            "ALERT_KIND_PLAYER_DEFEATED" => Some(Self::PlayerDefeated),
+            "ALERT_KIND_NEW_RALLY_POINT" => Some(Self::NewRallyPoint),
+            "ALERT_KIND_STRUCTURE_SOLD" => Some(Self::StructureSold),
+            "ALERT_KIND_REPAIRING" => Some(Self::Repairing),
+            "ALERT_KIND_PROMOTED" => Some(Self::Promoted),
+            "ALERT_KIND_TRIGGER_TEXT" => Some(Self::TriggerText),
+            "ALERT_KIND_TIMER" => Some(Self::Timer),
+            "ALERT_KIND_OTHER" => Some(Self::Other),
+            _ => None,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum EffectKind {
+    Unspecified = 0,
+    LightningStorm = 1,
+    PsychicDominator = 2,
+    NuclearStrike = 3,
+    Chronosphere = 4,
+    IronCurtain = 5,
+    RadiationSite = 6,
+    PsychicReveal = 7,
+    GapGenerator = 8,
+}
+impl EffectKind {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "EFFECT_KIND_UNSPECIFIED",
+            Self::LightningStorm => "EFFECT_KIND_LIGHTNING_STORM",
+            Self::PsychicDominator => "EFFECT_KIND_PSYCHIC_DOMINATOR",
+            Self::NuclearStrike => "EFFECT_KIND_NUCLEAR_STRIKE",
+            Self::Chronosphere => "EFFECT_KIND_CHRONOSPHERE",
+            Self::IronCurtain => "EFFECT_KIND_IRON_CURTAIN",
+            Self::RadiationSite => "EFFECT_KIND_RADIATION_SITE",
+            Self::PsychicReveal => "EFFECT_KIND_PSYCHIC_REVEAL",
+            Self::GapGenerator => "EFFECT_KIND_GAP_GENERATOR",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "EFFECT_KIND_UNSPECIFIED" => Some(Self::Unspecified),
+            "EFFECT_KIND_LIGHTNING_STORM" => Some(Self::LightningStorm),
+            "EFFECT_KIND_PSYCHIC_DOMINATOR" => Some(Self::PsychicDominator),
+            "EFFECT_KIND_NUCLEAR_STRIKE" => Some(Self::NuclearStrike),
+            "EFFECT_KIND_CHRONOSPHERE" => Some(Self::Chronosphere),
+            "EFFECT_KIND_IRON_CURTAIN" => Some(Self::IronCurtain),
+            "EFFECT_KIND_RADIATION_SITE" => Some(Self::RadiationSite),
+            "EFFECT_KIND_PSYCHIC_REVEAL" => Some(Self::PsychicReveal),
+            "EFFECT_KIND_GAP_GENERATOR" => Some(Self::GapGenerator),
+            _ => None,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
 pub enum ActionResultCode {
     ActionResultUnspecified = 0,
     ActionResultSuccess = 1,
@@ -972,6 +1514,47 @@ impl ActionResultCode {
             "ACTION_RESULT_CANNOT_PLACE" => Some(Self::ActionResultCannotPlace),
             "ACTION_RESULT_NOT_READY" => Some(Self::ActionResultNotReady),
             "ACTION_RESULT_VETOED" => Some(Self::ActionResultVetoed),
+            _ => None,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum AbilityTarget {
+    Unspecified = 0,
+    None = 1,
+    Cell = 2,
+    Unit = 3,
+    CellOrUnit = 4,
+    CellOrNone = 5,
+    Any = 6,
+}
+impl AbilityTarget {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "ABILITY_TARGET_UNSPECIFIED",
+            Self::None => "ABILITY_TARGET_NONE",
+            Self::Cell => "ABILITY_TARGET_CELL",
+            Self::Unit => "ABILITY_TARGET_UNIT",
+            Self::CellOrUnit => "ABILITY_TARGET_CELL_OR_UNIT",
+            Self::CellOrNone => "ABILITY_TARGET_CELL_OR_NONE",
+            Self::Any => "ABILITY_TARGET_ANY",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "ABILITY_TARGET_UNSPECIFIED" => Some(Self::Unspecified),
+            "ABILITY_TARGET_NONE" => Some(Self::None),
+            "ABILITY_TARGET_CELL" => Some(Self::Cell),
+            "ABILITY_TARGET_UNIT" => Some(Self::Unit),
+            "ABILITY_TARGET_CELL_OR_UNIT" => Some(Self::CellOrUnit),
+            "ABILITY_TARGET_CELL_OR_NONE" => Some(Self::CellOrNone),
+            "ABILITY_TARGET_ANY" => Some(Self::Any),
             _ => None,
         }
     }
@@ -1589,6 +2172,9 @@ pub struct RequestObservation {
     /// created with `allow_whole_map_view`; never part of a seat's policy input.
     #[prost(bool, tag = "2")]
     pub disable_fog: bool,
+    /// Also list the projectiles in sight (`ObservationRaw.projectiles`).
+    #[prost(bool, tag = "3")]
+    pub projectiles: bool,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct PlayerResult {
@@ -1623,6 +2209,23 @@ pub struct ResponseObservation {
     /// The seat's actions the game refused when it executed them.
     #[prost(message, repeated, tag = "5")]
     pub action_errors: ::prost::alloc::vec::Vec<ActionError>,
+    /// The numbers of the reports (actions, errors, events, alerts) this
+    /// observation carries.
+    #[prost(message, optional, tag = "6")]
+    pub report: ::core::option::Option<ReportRange>,
+}
+/// The seat's reports are numbered from 0 in the order they happen.
+/// An observation carries those from `begin` to `end` (exclusive): the ones
+/// since the seat's previous observation. `history_lost` says the server
+/// dropped some before `begin` because nobody observed for too long.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ReportRange {
+    #[prost(uint64, tag = "1")]
+    pub begin: u64,
+    #[prost(uint64, tag = "2")]
+    pub end: u64,
+    #[prost(bool, tag = "3")]
+    pub history_lost: bool,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct RequestAvailableMaps {}

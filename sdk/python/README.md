@@ -1,20 +1,23 @@
 # pyvera
 
 Python client for VERA20k's machine API ([RFC 0002](../../docs/rfcs/0002-machine-api-and-rl-environment.md),
-[protocol](../../docs/api/protocol.md)): start a headless game server, set up a match, step it
-and read its result. It is to VERA20k what `pysc2`'s `lib` and `run_configs` are to StarCraft II.
+[protocol](../../docs/api/protocol.md)): start a headless game server, set up a match, observe
+it, give orders and read its result. It is to VERA20k what `pysc2`'s `lib` and `run_configs` are to
+StarCraft II.
 
-This is the first stage of the plan: one seat against computer houses, stepping and results.
-Observations of the world and actions arrive with the RFC's later phases.
+This is the raw interface for one seat against computer houses. The `pysc2`-style environment
+arrives with the RFC's phase 3.
 
 | Package | Contents |
 | --- | --- |
-| `vera20k_api` | The protocol's messages, generated from `api/proto/vera20k_api/api.proto` and committed |
+| `vera20k_api` | The protocol's messages, generated from `api/proto/vera20k_api/{api,raw}.proto` and committed |
 | `pyvera.lib.protocol` | One connection: a request out, its response back, the game's status |
-| `pyvera.lib.remote_controller` | Every request as a method, with typed errors |
+| `pyvera.lib.remote_controller` | Every request as a method, with typed errors; `raw_order` builds a command row by name |
 | `pyvera.lib.server_process` | Starts `vera20k-server` and holds the administrator's connection |
 | `pyvera.run_configs` | Finds the server program and the game folder |
+| `pyvera.agents.scripted_raw` | A scripted raw bot: builds a base from what its seat sees, trains tanks and attacks |
 | `pyvera.bin.noop_match` | Plays a match in which the seat does nothing, then plays it again (`restart_game`, or a new server) and checks both end in the same state |
+| `pyvera.bin.raw_bot_match` | Plays the scripted bot against a computer and exits 0 when it wins |
 | `pyvera.bin.timing` | Times server start, match creation, restart and stepping |
 
 ## Setup
@@ -52,8 +55,11 @@ with run_configs.get().start() as server:
     created = game.create_game(
         remote_controller.create_request(maps[0].file_name, players, random_seed=1))
     game.join_game(created.seat_tokens[0])       # the same connection takes the seat
+    seen = game.observe().observation             # what the seat's player may see
+    mcv = next(u for u in seen.raw_data.units if u.unit_type.endswith("MCV"))
+    game.act(remote_controller.raw_order("DeployMcv", unit_tags=[mcv.tag]))
     while game.status == pb.STATUS_IN_GAME:
-        game.step(8)                              # eight frames
+        game.step(8)                              # the first step seals the order
     print(game.observe())                         # results and why the match stopped
     game.restart()                                # the same match again, from frame 0
 ```

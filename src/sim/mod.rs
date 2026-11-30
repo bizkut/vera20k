@@ -26,6 +26,7 @@ pub(crate) mod ai_base_building;
 pub(crate) mod ai_base_defense;
 pub(crate) mod ai_base_site;
 pub mod ammo;
+pub mod announcements; // per-viewer announcement and radar-event filter (RFC 0002 E6)
 pub mod anim_class;
 #[cfg(any(test, feature = "test-support"))]
 pub mod arena_fixture;

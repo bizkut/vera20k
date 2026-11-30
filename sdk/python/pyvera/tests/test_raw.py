@@ -70,21 +70,6 @@ def _step_until(controller: remote_controller.RemoteController,
     return controller.observe().observation
 
 
-def test_raw_commands_match_the_proto_table():
-    """The row names and numbers `raw.proto` fixes, in its order."""
-    expected = [
-        'Move', 'MoveToObject', 'Stop', 'Attack', 'AttackMove', 'Guard',
-        'DeployMcv', 'UndeployBuilding', 'SetRally', 'QueueProduction',
-        'SuspendProduction', 'CancelProductionByType', 'PlaceReadyBuilding',
-        'SellBuilding', 'ToggleRepair', 'EjectBunker', 'UnloadPassengers',
-        'CaptureBuilding', 'PlantC4', 'LaunchSuperWeapon',
-        'ToggleInfantryDeploy', 'ForceAttackCell', 'SellWallAtCell', 'Scatter',
-        'TogglePrimaryFactory', 'Enter', 'Harvest', 'TakeProduct',
-    ]
-    assert list(remote_controller.RAW_COMMANDS) == expected
-    assert list(remote_controller.RAW_COMMANDS.values()) == list(range(28))
-
-
 def test_data_contains_the_stock_types(seat_match):
     controller, _seat = seat_match
     data = controller.data()

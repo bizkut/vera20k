@@ -1,14 +1,15 @@
 # Machine API protocol
 
 How a program plays VERA20k without the window: the wire, the roles, the match's statuses and
-every request of protocol version 0.1. The design and its later phases are
+every request of protocol version 0.2. The design and its later phases are
 [RFC 0002](../rfcs/0002-machine-api-and-rl-environment.md); the messages are
-[`api/proto/vera20k_api/api.proto`](../../api/proto/vera20k_api/api.proto), whose comments
-describe each field. A Python client is in [`sdk/python`](../../sdk/python/README.md).
+[`api/proto/vera20k_api/api.proto`](../../api/proto/vera20k_api/api.proto) and
+[`raw.proto`](../../api/proto/vera20k_api/raw.proto), whose comments describe each field. A
+Python client is in [`sdk/python`](../../sdk/python/README.md).
 
-Version 0.1 runs one kind of match: a Skirmish with **one seat** and computer houses, advanced
-frame by frame. It reports the match's setup, frame and result. What a seat sees of the world
-and the orders it gives are later versions.
+Version 0.2 runs one kind of match: a Skirmish with **one seat** and computer houses. The seat
+plays through the [raw interface](#the-raw-interface): it sees what its player's own screen may
+show, gives the game's own orders, and asks the game's read-only questions.
 
 ## The server
 
@@ -56,7 +57,7 @@ cannot read is answered too, with `Response.error` set.
 | Role | How a connection gets it | What it may send |
 | --- | --- | --- |
 | Administrator | `Authorization: Bearer <token>` in the handshake | Everything but `step`, which is the seat's |
-| Seat | `join_game` with the seat's token from `ResponseCreateGame.seat_tokens` | `step`, `observation`, `game_info`, `leave_game`, and what anyone may |
+| Seat | `join_game` with the seat's token from `ResponseCreateGame.seat_tokens` | `step`, `action`, `query`, `observation`, `data`, `game_info`, `leave_game`, and what anyone may |
 | Anyone | — | `ping`, `available_maps`, `join_game` |
 
 One connection can be both: the administrator's connection that `pyvera`'s `ServerProcess`
@@ -86,9 +87,12 @@ Every `Response.status` is the server's status after the request.
 | `join_game` | holder of the token | `INIT_GAME`, or later when the seat's connection has closed | Gives this connection the seat; the match starts |
 | `restart_game` | administrator | `IN_GAME`, `ENDED` | Builds the same setup again at frame 0; the seat stays joined. With no seed it is the same match again |
 | `leave_game` | seat or administrator | a match exists | Drops the match |
-| `game_info` | seat or administrator | a match exists | Map, mode, seed, options, houses, rules hash, versions |
-| `step` | seat | `IN_GAME`, stepped matches | Runs `count` frames (at most 65,536), or fewer when the match stops; returns the frame reached |
-| `observation` | seat or administrator | `IN_GAME`, `ENDED` | The match's frame; once it has stopped, every playing house's result and why it stopped |
+| `game_info` | seat or administrator | a match exists | Map, mode, seed, options, houses, rules hash, versions, and the map at frame 0 (`start_raw`) |
+| `step` | seat | `IN_GAME`, stepped matches | Seals the seat's staged actions, then runs `count` frames (at most 65,536), or fewer when the match stops; returns the frame reached |
+| `action` | seat | `IN_GAME` | Checks a batch of actions and stages it for the next `step` (in a realtime match, the next frame) |
+| `observation` | seat or administrator | `IN_GAME`, `ENDED` | What the seat sees now and its reports since its previous observation; once the match has stopped, every playing house's result and why it stopped |
+| `data` | seat or administrator | a match exists | The rules' static tables: types, weapons, warheads, superweapons, names, abilities |
+| `query` | seat | `IN_GAME`, `ENDED` | Pathing, placement, buildable, engage and superweapon-target answers |
 | `debug` | administrator | matches created with `allow_debug` | `state_hash`: the hash of the whole match state, and of each part of it on request |
 | `quit` | administrator | any | The server answers and exits |
 
@@ -116,7 +120,9 @@ value was wrong.
   before color; a color is redrawn until free) from a stream seeded by `random_seed`.
 - **Options**: any of the screen's options; what is left out keeps the game's default.
   `game_info` reports the values the match plays with.
-- `random_seed`, `realtime`, `max_game_loops`, `allow_debug`.
+- `random_seed`, `realtime`, `max_game_loops`, `allow_debug`, `allow_whole_map_view` (lets
+  `observation.disable_fog` read the whole map) and `action_delay_frames` (the delay `D` of
+  [Timing](#timing), at most 1024).
 
 Two matches created from the same request with the same `random_seed`, on the same build and
 game files, are the same match frame for frame: `debug.state_hash` shows it.
@@ -147,6 +153,82 @@ computers left standing are `RESULT_UNDECIDED`: with several of them, none has w
 `end_reason` is `END_REASON_GAME`, or `END_REASON_LOOP_LIMIT` when `max_game_loops` cut the
 match short (the seat undecided; a computer defeated earlier is `RESULT_DEFEAT`). A stopped
 match takes no more steps; `restart_game`, `create_game` or `leave_game` moves on.
+
+## The raw interface
+
+### What a seat sees
+
+An observation is what the game's read gate lets the seat's player read, the gate RFC 0001's
+client modules read through: the API and a client module never disagree about what a player may
+know. A value the seat may not read is absent, never guessed.
+
+| Part | Contents |
+| --- | --- |
+| `player_common` | The seat's house: credits, power, tech level, country, side, color, score counters |
+| `raw_data.player` | Its sidebar: production by factory kind, build options, ready buildings, superweapons, the timers its screen lists, its stance toward each house, counts |
+| `raw_data.units` | Every object the seat can read, by tag. Another house's object only in sight, with the fields its screen shows (type, owner, health, position, building state; a disguise as worn). Own objects have every field, also inside a transport or a factory: an own object off the map has no `pos` and takes no orders |
+| `raw_data.map_state` | Grids in the cell frame of `start_raw`: shroud and sight, and ore, gems, overlay, obstruction, radiation and crates on cells in sight |
+| `raw_data.snapshots` | Under Fog of War, the buildings the seat remembers |
+| `raw_data.effects`, `projectiles` | Area effects the screen shows; projectiles in sight on request |
+| `raw_data.events`, `alerts`, `actions`, `action_errors` | The seat's reports, below |
+
+`disable_fog` reads the whole map as a spectator instead, in a match created with
+`allow_whole_map_view`. It changes nothing simulated and is meant for value functions and
+debugging, never for a policy's input.
+
+### Actions
+
+`action` carries a batch; each action has a client-chosen `action_id`. Every action is checked
+now and answered in `ResponseAction.result`; the batch is staged whole or not at all, and when one
+action fails its check the valid ones answer `ACTION_RESULT_BATCH_REJECTED`.
+
+An order is a row of the game's command table (RFC 0001 appendix 8.3, rows 0 to 31), with its
+target, value and units; the comment on `ActionRawOrder.command` lists the rows. A named
+target must be readable by the seat now (`ACTION_RESULT_INVALID_TARGET` otherwise, whether it is
+hidden, dead or never existed); the units must be the seat's. When the game executes the order, the
+receiver checks it again as it checks a player's click. The house actions are `cheer`, `resign` and
+`diplomacy`, which is admitted only where the seat's Diplomacy dialog offers an enabled Allies box
+(a human-controlled house still playing) and the match allows changing alliances. A batch that
+would not fit the frame's command list answers `ACTION_RESULT_RATE_LIMITED` whole.
+
+A seat plays with a sidebar strip that lists every factory it runs (`StripClass::AI
+@ 0x006A8DC6`), so production behaves as for a player: completion is announced, a finished
+infantry, vehicle, ship or aircraft leaves its factory by itself, and a finished building waits
+for `PlaceReadyBuilding`.
+
+### Timing
+
+| Frame | What happens to an action staged while the match is at frame F |
+| --- | --- |
+| F | `action` checks it and stages it |
+| F + 1 + D | The seat's next `step` seals it for this frame; the game's command step executes it at the frame's tail, and its result is reported |
+| F + 2 + D | The first frame of its effects |
+
+`D` is the match's `action_delay_frames` (0 by default). An action is reported after it executes,
+so the observation that carries it is later than the one it was decided on.
+
+### Reports
+
+What happened since the seat's previous observation comes in that observation:
+
+| List | Contents |
+| --- | --- |
+| `actions` | The seat's actions that executed: each as it was sent, its frame, and the units it applied to |
+| `action_errors` | Refusals at execution, one for each refused command: the action, the unit, the row, the receiver's reason (`ACTION_RESULT_GONE`, `NOT_READY`, `CANNOT_PLACE`, ...) and the frame |
+| `raw_data.events` | The simulation events RFC 0001 forwards to a player about its own objects (commanded, order refused, damaged, killed, born, attacked), and deaths and captures the seat saw |
+| `raw_data.alerts` | The announcements the seat's player hears and the radar events it sees |
+
+Reports are numbered from 0 in the order the frames produced them; `report` gives the range an
+observation carries. Only the seat's own observations take its reports. A seat that does not
+observe keeps the newest 65,536; `report.history_lost` says when older ones were dropped.
+
+### Data and queries
+
+`data` returns the match's rules as tables whose dense ids hold for its `rules_hash`, and the
+command table as one ability per command and value. `query` answers with the game's own owners:
+whether a unit reaches a cell and how long its pathfinder's route is, which anchors a building may
+take, what the sidebar offers, whether a shooter can engage a target, and whether a superweapon
+may strike a cell. Answers that depend on objects name only objects the seat can read.
 
 ## Changing the protocol
 

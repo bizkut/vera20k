@@ -72,12 +72,10 @@ _DEFENSE_RADIUS_CELLS = 20
 _ENGAGE_RADIUS_CELLS = 12
 # How near its attack point the army counts as arrived.
 _ARRIVED_RADIUS_CELLS = 5
-# `ActionRawOrder.factory_kind` for row 27, TakeProduct.
-_FACTORY_KINDS = {'Infantry': 2, 'Vehicle': 3, 'Naval': 4, 'Aircraft': 5}
 # Spare power a finished base keeps before it builds another plant.
 _POWER_MARGIN = 50
 # Credits kept for tanks and buildings before infantry is trained.
-_INFANTRY_RESERVE = 1500
+_INFANTRY_RESERVE = 2500
 
 
 def choose_faction(common: raw_pb2.PlayerCommon,
@@ -308,7 +306,7 @@ class ScriptedRawBot:
         """The next building the base lacks, power first when it runs short.
 
         The base is a power plant, a refinery, a barracks and a war factory,
-        then more refineries for their miners and a second war factory.
+        then a second war factory and more refineries for their miners.
         """
         if raw.player.ready_buildings:
             return None
@@ -318,8 +316,8 @@ class ScriptedRawBot:
             return None
         wanted = [
             (faction.power, 1), (faction.refinery, 1), (faction.barracks, 1),
-            (faction.factory, 1), (faction.refinery, 2), (faction.refinery, 3),
-            (faction.factory, 2),
+            (faction.factory, 1), (faction.factory, 2), (faction.refinery, 2),
+            (faction.refinery, 3),
         ]
         base_done = all(_building_count(own, name) for name in faction.buildings)
         if base_done and common.power_output < common.power_drain + _POWER_MARGIN:
@@ -345,14 +343,10 @@ class ScriptedRawBot:
             if not _building_count(own, producer):
                 continue
             production = _production(raw.player, kind)
-            if production is not None and production.ready:
-                # A raw seat has no sidebar strip to send the finished unit
-                # out by itself: it takes the product, as the strip would.
-                orders.append(remote_controller.raw_order(
-                    'TakeProduct', factory_kind=_FACTORY_KINDS[kind]))
-                continue
+            # A finished unit leaves its factory by itself, as the seat's
+            # sidebar strip sends it out.
             busy = (production is not None
-                    and (production.type or production.queued))
+                    and (production.type or production.queued or production.ready))
             if busy or common.credits < reserve:
                 continue
             option = _option(raw.player, type_name)

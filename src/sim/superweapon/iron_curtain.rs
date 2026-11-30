@@ -151,7 +151,12 @@ pub(crate) fn launch(
         world,
     });
     sim.sound_events.emit(SimSoundEvent::RadarEvent {
-        radar: RadarEventRequest::new(RadarEventType::ImpactSilent, target_rx, target_ry),
+        radar: RadarEventRequest::for_house(
+            RadarEventType::ImpactSilent,
+            owner,
+            target_rx,
+            target_ry,
+        ),
     });
 
     let mut curtained = 0;

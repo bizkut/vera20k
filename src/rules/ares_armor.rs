@@ -128,6 +128,17 @@ impl ArmorCatalog {
         self.armors.iter().map(|armor| armor.name.as_str())
     }
 
+    /// The name at `index`, the `name_of(Armor, index)` answer.
+    pub(crate) fn name(&self, index: usize) -> Option<&str> {
+        self.armors.get(index).map(|armor| armor.name.as_str())
+    }
+
+    /// The index of a name, case-insensitive, the `lookup(Armor, name)`
+    /// answer; `None` for a name the catalog does not hold.
+    pub(crate) fn index_of(&self, name: &str) -> Option<usize> {
+        self.find(name).map(ArmorId::index)
+    }
+
     pub(crate) fn contains(&self, armor: ArmorId) -> bool {
         armor.index() < self.armors.len()
     }

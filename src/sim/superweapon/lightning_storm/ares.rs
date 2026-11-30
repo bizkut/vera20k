@@ -332,8 +332,9 @@ pub(super) fn start(
     }
     if launch.radar_event() {
         sounds.emit(SimSoundEvent::RadarEvent {
-            radar: RadarEventRequest::new(
+            radar: RadarEventRequest::for_house(
                 RadarEventType::ImpactSilent,
+                super_owner,
                 cell.0 as u16,
                 cell.1 as u16,
             ),

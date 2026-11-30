@@ -95,6 +95,40 @@ message StartRaw {
   repeated TerrainObject terrain_objects = 12;
   // The theater ("TEMPERATE", "SNOW", "URBAN", ...).
   string theater = 13;
+  // `[Map] LocalSize`: the part of the map the screen scrolls over.
+  Rect local_size = 14;
+  // 8 bits: the cell's ramp (slope) number, 0 for flat.
+  ImageData ramp = 15;
+  // Bridge deck cells at frame 0: a second surface over the cell.
+  repeated BridgeDeck bridges = 16;
+  // Each tunnel tube's entry and exit (`map::tubes`).
+  repeated Tunnel tunnels = 17;
+  // `[Basic] Name` and `Author`; the map's player limits and its game modes
+  // (the Skirmish map list's record).
+  string map_name = 18;
+  string author = 19;
+  uint32 min_players = 20;
+  uint32 max_players = 21;
+  repeated string modes = 22;
+}
+
+// A rectangle of cells.
+message Rect {
+  uint32 x = 1;
+  uint32 y = 2;
+  uint32 width = 3;
+  uint32 height = 4;
+}
+
+message BridgeDeck {
+  CellPoint cell = 1;
+  // The deck's level, in the same steps as `terrain_height`.
+  int32 level = 2;
+}
+
+message Tunnel {
+  CellPoint entry = 1;
+  CellPoint exit = 2;
 }
 
 message SpeedTypeGrid {
@@ -133,6 +167,18 @@ message PlayerCommon {
   int32 losses = 8;
   string country = 9;
   string side = 10;
+  // The house's color scheme (`[Colors]` name).
+  string color = 11;
+  // Credits spent so far this match.
+  int32 spent_credits = 12;
+  // The radar shows the map.
+  bool radar_online = 13;
+  // The score's split of `losses` and `kills`, and objects built.
+  int32 units_lost = 14;
+  int32 buildings_lost = 15;
+  int32 built = 16;
+  int32 units_killed = 17;
+  int32 buildings_killed = 18;
 }
 
 message ObservationRaw {
@@ -143,6 +189,14 @@ message ObservationRaw {
   // Under Fog of War: buildings the seat saw and no longer sees, as it
   // remembers them.
   repeated Snapshot snapshots = 4;
+  // What happened since the last observation, oldest first; see
+  // `ResponseObservation.report` for the numbering.
+  repeated Event events = 5;
+  repeated Alert alerts = 6;
+  // Area effects the screen shows now.
+  repeated Effect effects = 7;
+  // Projectiles in sight, with `RequestObservation.projectiles`.
+  repeated Projectile projectiles = 8;
 }
 
 message PlayerRaw {
@@ -159,6 +213,27 @@ message PlayerRaw {
   repeated Relation relations = 6;
   // The seat's objects by type, as the game counts them.
   repeated TypeCount type_counts = 7;
+  // By category: owned, and of those on the map.
+  repeated CategoryCount category_counts = 8;
+  // Factories by kind, harvesters and refineries, as the house counts them.
+  repeated FactoryCount factories = 9;
+  int32 harvesters = 10;
+  int32 refineries = 11;
+  // Harvesters doing nothing, and factory kinds the seat could build with
+  // and is not building: SC2's idle counts, derived by the server.
+  int32 idle_harvesters = 12;
+  int32 idle_factories = 13;
+}
+
+message CategoryCount {
+  UnitCategory category = 1;
+  int32 owned = 2;
+  int32 on_map = 3;
+}
+
+message FactoryCount {
+  string factory_kind = 1;
+  int32 count = 2;
 }
 
 message Production {
@@ -171,6 +246,10 @@ message Production {
   bool ready = 4;
   // The queue after the one in production, in order.
   repeated string queued = 5;
+  // Production on hold (the sidebar's "on hold").
+  bool held = 6;
+  // The building that produces it.
+  optional uint64 factory = 7;
 }
 
 message BuildOption {
@@ -267,6 +346,53 @@ message Unit {
   // Ground, bridge deck, air, underground (RFC 0001 enum `Layer`).
   optional int32 layer = 34;
   optional string armor = 35;
+  // Own objects only, unless noted, from here.
+  // Which infantry spot of the cell (0 center, 1 to 4).
+  optional int32 sub_cell = 36;
+  // A building's build-up, 0 to 100.
+  optional int32 build_progress = 37;
+  optional int32 queued_mission = 38;
+  optional int32 suspended_mission = 39;
+  // A building's archived object or cell.
+  Target archive_target = 40;
+  // Frames until the weapon has rearmed.
+  optional int32 weapon_cooldown_frames = 41;
+  repeated Passenger passengers = 42;
+  // The weapons it fires now, as its type, veterancy and state resolve them.
+  optional string weapon = 43;
+  optional string secondary_weapon = 44;
+  // In cells.
+  optional int32 sight_range = 45;
+  optional int32 sensor_range = 46;
+  optional bool detects_cloak = 47;
+  optional bool detects_disguise = 48;
+  // A factory's rally point, the primary factory of its kind, repairing,
+  // being sold.
+  Target rally_point = 49;
+  optional bool primary_factory = 50;
+  optional bool repairing = 51;
+  optional bool selling = 52;
+  optional uint64 mind_controlled_by = 53;
+  repeated uint64 mind_controlling = 54;
+  optional int32 spawn_count = 55;
+  optional int32 slave_count = 56;
+  // Timed states, in frames left.
+  optional int32 iron_curtain_frames = 57;
+  optional int32 emp_frames = 58;
+  optional int32 berserk_frames = 59;
+  optional bool temporal = 60;
+  optional int32 force_shield_frames = 61;
+  // A harvester's cycle (the native mission state) and the refinery it docks
+  // with.
+  optional int32 harvest_state = 62;
+  optional uint64 dock = 63;
+}
+
+message Passenger {
+  uint64 tag = 1;
+  string unit_type = 2;
+  int32 health = 3;
+  int32 health_max = 4;
 }
 
 // The map as the seat sees it now, in the cell frame of `StartRaw`.
@@ -280,6 +406,133 @@ message MapState {
   // 8 bits: 1 where a building, wall or impassable overlay stands, on cells
   // in sight.
   ImageData obstructed = 4;
+  // 32 bits: gem amount on cells in sight (`ore` is ore and gems together).
+  ImageData gems = 5;
+  // 32 bits: radiation level on cells in sight.
+  ImageData radiation = 6;
+  // 8 bits: 1 where a crate lies, on cells in sight.
+  ImageData crate = 7;
+  // Cells in sight whose height, land type or zones differ from `StartRaw`.
+  repeated TerrainChange terrain_changes = 8;
+  // 8 bits: 1 where an enemy gap generator covers the cell from the seat.
+  ImageData gap_cover = 9;
+}
+
+message TerrainChange {
+  CellPoint cell = 1;
+  int32 height = 2;
+  uint32 land_type = 3;
+  // The cell's zone numbers, in `StartRaw.zones` order.
+  repeated uint32 zones = 4;
+}
+
+// A forwarded simulation event about the seat's own objects (RFC 0001
+// section 10, `SimEvent`), or a death or ownership change of an object the
+// seat saw.
+message Event {
+  uint64 sequence = 1;
+  uint64 game_loop = 2;
+  EventKind kind = 3;
+  // The object the event is about; 0 for a house event.
+  uint64 subject = 4;
+  // The other object (the attacker, the killer), when the seat can read it.
+  optional uint64 other = 5;
+  // The record's values (damage, the refused command and reason, ...).
+  int64 value = 6;
+  int64 value2 = 7;
+  optional CellPoint cell = 8;
+  // The subject's type, for a death the seat saw.
+  string unit_type = 9;
+  optional uint32 owner = 10;
+}
+
+enum EventKind {
+  EVENT_KIND_UNSPECIFIED = 0;
+  EVENT_KIND_COMMANDED = 1;
+  EVENT_KIND_ORDER_REFUSED = 2;
+  EVENT_KIND_TAKE_DAMAGE = 3;
+  EVENT_KIND_KILLED = 4;
+  EVENT_KIND_BIRTH = 5;
+  EVENT_KIND_ATTACKED_BY = 6;
+  // Another house's object the seat saw died.
+  EVENT_KIND_SEEN_DIED = 7;
+  // An object the seat saw, or its own, changed owner (a capture).
+  EVENT_KIND_OWNER_CHANGED = 8;
+}
+
+// An announcement the player hears or a radar event the player sees.
+message Alert {
+  uint64 sequence = 1;
+  uint64 game_loop = 2;
+  AlertKind kind = 3;
+  optional CellPoint cell = 4;
+  // The type the alert names (the unit lost or ready, the superweapon).
+  string unit_type = 5;
+  // The house it is about (a defeated player, a superweapon's owner).
+  optional uint32 player_id = 6;
+  // A trigger's text (its string-table label).
+  string text = 7;
+  // The EVA event the game plays, as `eva.ini` names it.
+  string eva = 8;
+}
+
+enum AlertKind {
+  ALERT_KIND_UNSPECIFIED = 0;
+  ALERT_KIND_UNIT_LOST = 1;
+  ALERT_KIND_BASE_UNDER_ATTACK = 2;
+  ALERT_KIND_HARVESTER_UNDER_ATTACK = 3;
+  ALERT_KIND_ALLY_UNDER_ATTACK = 4;
+  ALERT_KIND_INSUFFICIENT_FUNDS = 5;
+  ALERT_KIND_LOW_POWER = 6;
+  ALERT_KIND_CONSTRUCTION_COMPLETE = 7;
+  ALERT_KIND_UNIT_READY = 8;
+  ALERT_KIND_CANNOT_DEPLOY_HERE = 9;
+  ALERT_KIND_NEW_CONSTRUCTION_OPTIONS = 10;
+  ALERT_KIND_BUILDING_CAPTURED = 11;
+  ALERT_KIND_TECH_BUILDING_LOST = 12;
+  ALERT_KIND_SUPERWEAPON_READY = 13;
+  ALERT_KIND_SUPERWEAPON_DETECTED = 14;
+  ALERT_KIND_SUPERWEAPON_ACTIVATED = 15;
+  ALERT_KIND_PLAYER_DEFEATED = 16;
+  ALERT_KIND_NEW_RALLY_POINT = 17;
+  ALERT_KIND_STRUCTURE_SOLD = 18;
+  ALERT_KIND_REPAIRING = 19;
+  ALERT_KIND_PROMOTED = 20;
+  ALERT_KIND_TRIGGER_TEXT = 21;
+  ALERT_KIND_TIMER = 22;
+  // Another EVA announcement; `eva` names it.
+  ALERT_KIND_OTHER = 23;
+}
+
+// An area effect the screen shows.
+message Effect {
+  EffectKind kind = 1;
+  // The cells it covers, when it covers cells.
+  repeated CellPoint cells = 2;
+  optional CellPoint center = 3;
+  int32 radius_cells = 4;
+  optional uint32 owner = 5;
+  Alliance alliance = 6;
+  // Frames until it ends, when the game counts them.
+  optional int32 frames_left = 7;
+}
+
+enum EffectKind {
+  EFFECT_KIND_UNSPECIFIED = 0;
+  EFFECT_KIND_LIGHTNING_STORM = 1;
+  EFFECT_KIND_PSYCHIC_DOMINATOR = 2;
+  EFFECT_KIND_NUCLEAR_STRIKE = 3;
+  EFFECT_KIND_CHRONOSPHERE = 4;
+  EFFECT_KIND_IRON_CURTAIN = 5;
+  EFFECT_KIND_RADIATION_SITE = 6;
+  EFFECT_KIND_PSYCHIC_REVEAL = 7;
+  EFFECT_KIND_GAP_GENERATOR = 8;
+}
+
+message Projectile {
+  string type = 1;
+  Point pos = 2;
+  optional uint32 owner = 3;
 }
 
 // A building remembered under Fog of War: no tag, no health, not a target.
@@ -306,9 +559,10 @@ message Action {
     ActionRawOrder order = 2;
     ActionCheer cheer = 3;
     ActionResign resign = 4;
+    ActionDiplomacy diplomacy = 5;
   }
-  // diplomacy 5, chat 6, beacon 7, camera_move 8, plan 9.
-  reserved 5, 6, 7, 8, 9;
+  // chat 6, beacon 7, camera_move 8, plan 9.
+  reserved 6, 7, 8, 9;
 }
 
 // One row of the game's command table (RFC 0001 appendix 8.3).
@@ -320,7 +574,8 @@ message ActionRawOrder {
   // 16 UnloadPassengers, 17 CaptureBuilding, 18 PlantC4,
   // 19 LaunchSuperWeapon, 20 ToggleInfantryDeploy, 21 ForceAttackCell,
   // 22 SellWallAtCell, 23 Scatter, 24 TogglePrimaryFactory, 25 Enter,
-  // 26 Harvest, 27 TakeProduct.
+  // 26 Harvest, 27 TakeProduct, 28 SetOnline, 29 ArchiveObject,
+  // 30 CancelAllProduction, 31 CycleProducer.
   uint32 command = 1;
   oneof target {
     CellPoint cell = 2;
@@ -329,7 +584,9 @@ message ActionRawOrder {
   oneof value {
     // The rules ID of the type or superweapon the row takes.
     string type = 4;
-    // Row 27: factory kind 2 Infantry, 3 Vehicle, 4 Naval, 5 Aircraft.
+    // The row's number value: row 27 the factory kind (2 Infantry,
+    // 3 Vehicle, 4 Naval, 5 Aircraft), row 31 the factory kind (0 to 5),
+    // row 28 1 for on line and 0 for off line.
     uint32 factory_kind = 5;
   }
   // The seat's objects, where the row takes a unit list.
@@ -387,6 +644,7 @@ message ExecutedAction {
   uint64 game_loop = 2;
   Action action = 3;
   repeated uint64 unit_tags = 4;
+  uint64 sequence = 5;
 }
 
 // An action the game refused when it executed it.
@@ -397,6 +655,13 @@ message ActionError {
   // The unit the refused command was for, when it was for one.
   optional uint64 unit_tag = 4;
   uint32 command = 5;
+  uint64 sequence = 6;
+}
+
+// Toggle the seat's stance toward a house (`Command::Ally`), where the
+// game's own Diplomacy input admits it.
+message ActionDiplomacy {
+  uint32 player_id = 1;
 }
 
 // ---------------------------------------------------------------------------
@@ -411,6 +676,9 @@ message RequestData {
   // The name tables: armors, countries, sides, speed types, movement zones,
   // land types, missions, factory kinds, overlays.
   bool names = 5;
+  // The order table as one ability per (command, value), for tools that
+  // want SC2's shape.
+  bool abilities = 6;
 }
 
 message ResponseData {
@@ -421,6 +689,32 @@ message ResponseData {
   repeated WarheadData warheads = 4;
   repeated SuperWeaponData superweapons = 5;
   repeated NameTable names = 6;
+  repeated Ability abilities = 7;
+}
+
+// One (command, value) of the order table: `Move`, `Produce_GAPOWR`,
+// `Place_GAPOWR`, `Launch_NukeSpecial`, ...
+message Ability {
+  // Fixed for `rules_hash`.
+  uint32 ability_id = 1;
+  string name = 2;
+  // The `ActionRawOrder.command` row.
+  uint32 command = 3;
+  // The row's value: a rules ID, or the number `ActionRawOrder.factory_kind`
+  // carries (rows 27, 28 and 31).
+  string type = 4;
+  uint32 factory_kind = 5;
+  AbilityTarget target = 6;
+}
+
+enum AbilityTarget {
+  ABILITY_TARGET_UNSPECIFIED = 0;
+  ABILITY_TARGET_NONE = 1;
+  ABILITY_TARGET_CELL = 2;
+  ABILITY_TARGET_UNIT = 3;
+  ABILITY_TARGET_CELL_OR_UNIT = 4;
+  ABILITY_TARGET_CELL_OR_NONE = 5;
+  ABILITY_TARGET_ANY = 6;
 }
 
 message UnitTypeData {

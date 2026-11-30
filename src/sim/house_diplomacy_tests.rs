@@ -794,6 +794,7 @@ fn the_ally_event_toggles_and_announces_for_the_local_house() {
                     formed,
                     line,
                     eva,
+                    ..
                 } => Some((*owner, *other, *formed, *line, *eva)),
                 _ => None,
             })
