@@ -30,11 +30,11 @@ use vera20k_core::sim::ext_modules::ClientOutbox;
 use vera20k_core::sim::ext_modules::client_reads::{self, ClientView};
 use vera20k_core::sim::ext_modules::house_ref;
 use vera20k_core::sim::world::Simulation;
-use vera20k_wasm_ext::EventRecord;
 use vera20k_wasm_ext::triggers::{
     EVENT_ATTACKED_BY, EVENT_BIRTH, EVENT_COMMANDED, EVENT_KILLED, EVENT_ORDER_REFUSED,
     EVENT_TAKE_DAMAGE,
 };
+use vera20k_wasm_ext::{EventRecord, Status, property_id};
 
 use crate::proto;
 
@@ -71,6 +71,8 @@ pub(crate) struct EventState {
     /// The call's own reading, swapped with `seen`; its allocation is the
     /// previous call's, so a quiet frame allocates nothing per object.
     scratch: Vec<SeenObject>,
+    /// The gate's answers for one object, reused across objects.
+    answers: Vec<(i64, Status)>,
 }
 
 /// The entry for `tag` in an ascending `seen` list.
@@ -123,7 +125,12 @@ pub(crate) fn frame_events(
             }
         }
     }
-    seen_now(scenario.sim(), &view, &mut state.scratch);
+    seen_now(
+        scenario.sim(),
+        &view,
+        &mut state.scratch,
+        &mut state.answers,
+    );
     for now in &state.scratch {
         let Some(before) = seen_object(&state.seen, now.tag) else {
             continue;
@@ -230,18 +237,31 @@ fn seen_died(
 
 /// Fills `seen` with every object the seat can read now, ascending by tag:
 /// the gate's `Owner` and `Type` answer only for objects its screen shows
-/// (RFC 0002 section 6).
-fn seen_now(sim: &Simulation, view: &ClientView<'_>, seen: &mut Vec<SeenObject>) {
+/// (RFC 0002 section 6). Both come from one gate read, which decides the
+/// object's sight once.
+fn seen_now(
+    sim: &Simulation,
+    view: &ClientView<'_>,
+    seen: &mut Vec<SeenObject>,
+    answers: &mut Vec<(i64, Status)>,
+) {
     seen.clear();
+    let (Some(owner_id), Some(type_id)) = (property_id("Owner"), property_id("Type")) else {
+        return;
+    };
+    let props = [owner_id, type_id];
     for entity in sim.entities().values_sorted() {
         if !entity.is_alive() {
             continue;
         }
         let tag = entity.stable_id();
-        let Some(owner) = read(view, tag as i64, "Owner").and_then(house_index) else {
+        if client_reads::get_many(view, tag as i64, &props, answers).is_err() {
+            continue;
+        }
+        let &[(owner, Status::Ok), (type_ref, Status::Ok)] = answers.as_slice() else {
             continue;
         };
-        let Some(type_ref) = read(view, tag as i64, "Type") else {
+        let Some(owner) = house_index(owner) else {
             continue;
         };
         seen.push(SeenObject {

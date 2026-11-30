@@ -1107,9 +1107,14 @@ What implementing changed in the plan, and what phase 2 leaves:
   dense `type_id`s hold for a rules hash.
 - **Reports are numbered per frame** in the order actions, refusals, events, alerts; a group
   order whose destination the formation spread rewrites (`0x0064CDA0`) is matched by unit.
-- **Bulk export (E5) is not built.** An observation reads each field through `client_reads::get`
-  (about 50 gated reads per own object, 13 per other house's), and the event stream checks every
-  live object's readability each frame to report deaths the seat saw. `scale_test` has not run.
+- **Bulk export (E5)** is `client_reads::get_many`: one reference's property list, every answer
+  the one `get` gives, with the object's read decision (owner, sight, disguise) made once. An
+  observation reads an object in one call for its `seen` fields and one for its `own` fields,
+  and the event stream's per-frame readability pass in one call per object. `scale_test` (dev
+  profile, 20,132 objects, 11,255 listed for the seat): frame 314–356 ms, observation 238–249
+  ms, event pass 23 ms per frame. The same reads one property at a time took 819 ms against
+  176 ms. What remains is the per-property reader (about 280 ns each: name dispatch and a type
+  lookup per property); dispatch by property ID and the budgets of section 26 are phase 3's.
 - **`paired_world_test`** pins what the public engine allows: two matches from one seed observe
   alike, and a whole-map read changes nothing. Two worlds that differ only in hidden state need the
   debug writes of phase 3.
