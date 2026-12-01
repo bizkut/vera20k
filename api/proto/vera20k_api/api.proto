@@ -450,8 +450,8 @@ enum ScoreType {
   // The house's own Economy score: refinery deposits, kills and captures,
   // the number the end screen starts from.
   SCORE_TYPE_ECONOMY = 1;
-  // A mini-game's: the map's module sets it (atomic actions `SetScore` and
-  // `AddScore`).
+  // A mini-game's, on a map with a `[VeraMiniGame]` section: the map's
+  // module sets it (atomic actions `SetScore` and `AddScore`).
   SCORE_TYPE_CURRICULUM = 2;
 }
 

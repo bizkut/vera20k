@@ -949,6 +949,53 @@ pub struct UnitTypeData {
     pub construction_yard: bool,
     #[prost(bool, tag = "33")]
     pub refinery: bool,
+    /// The weapons of an elite (`ElitePrimary=`, `EliteSecondary=`) and of a
+    /// garrisoned occupant (`OccupyWeapon=`, `EliteOccupyWeapon=`); empty when
+    /// the type names none.
+    #[prost(string, tag = "34")]
+    pub elite_primary_weapon: ::prost::alloc::string::String,
+    #[prost(string, tag = "35")]
+    pub elite_secondary_weapon: ::prost::alloc::string::String,
+    #[prost(string, tag = "36")]
+    pub occupy_weapon: ::prost::alloc::string::String,
+    #[prost(string, tag = "37")]
+    pub elite_occupy_weapon: ::prost::alloc::string::String,
+    /// What its own target scan weighs (`TechnoClass::Calculate_Threat_Score
+    /// @ 0x0070CD10`): the five coefficients, each the type's key or its
+    /// `\[General\] ...Default`, and the inputs other scanners read from it.
+    #[prost(double, tag = "38")]
+    pub my_effectiveness_coefficient: f64,
+    #[prost(double, tag = "39")]
+    pub target_effectiveness_coefficient: f64,
+    #[prost(double, tag = "40")]
+    pub target_special_threat_coefficient: f64,
+    #[prost(double, tag = "41")]
+    pub target_strength_coefficient: f64,
+    #[prost(double, tag = "42")]
+    pub target_distance_coefficient: f64,
+    #[prost(double, tag = "43")]
+    pub special_threat_value: f64,
+    #[prost(int32, tag = "44")]
+    pub threat_posed: i32,
+    /// Leptons; absent when the type sets no `GuardRange=`.
+    #[prost(int32, optional, tag = "45")]
+    pub guard_range: ::core::option::Option<i32>,
+    /// `NavalTargeting=` and `LandTargeting=`, as the rules number them.
+    #[prost(int32, tag = "46")]
+    pub naval_targeting: i32,
+    #[prost(int32, tag = "47")]
+    pub land_targeting: i32,
+    /// Scanners pass over it (`Insignificant=`); it may be targeted at all
+    /// (`LegalTarget=`); it sees through disguises (`DetectDisguise=`); it
+    /// picks targets by itself (`CanPassiveAquire=`).
+    #[prost(bool, tag = "48")]
+    pub insignificant: bool,
+    #[prost(bool, tag = "49")]
+    pub legal_target: bool,
+    #[prost(bool, tag = "50")]
+    pub detect_disguise: bool,
+    #[prost(bool, tag = "51")]
+    pub can_passive_acquire: bool,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct PrerequisiteGroup {
@@ -980,6 +1027,9 @@ pub struct WeaponData {
     pub targets_ground: bool,
     #[prost(bool, tag = "11")]
     pub targets_air: bool,
+    /// `NeverUse=`: a secondary weapon the unit never selects.
+    #[prost(bool, tag = "12")]
+    pub never_use: bool,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct WarheadData {
@@ -988,7 +1038,7 @@ pub struct WarheadData {
     #[prost(string, tag = "2")]
     pub name: ::prost::alloc::string::String,
     /// Damage multiplier for each armor, in the `armors` name table's order,
-    /// in percent.
+    /// in percent (Ares' `Versus.<armor>=` where the game reads it).
     #[prost(int32, repeated, tag = "3")]
     pub verses_percent: ::prost::alloc::vec::Vec<i32>,
     /// Leptons.
@@ -996,6 +1046,16 @@ pub struct WarheadData {
     pub cell_spread: i32,
     #[prost(int32, tag = "5")]
     pub percent_at_max: i32,
+    /// For each armor, in the same order: the warhead may be fired at it
+    /// when ordered, fired back with, and chosen by a unit's own scan (Ares
+    /// `Versus.<armor>.ForceFire`, `.Retaliate`, `.PassiveAcquire`; without
+    /// Ares each follows the multiplier).
+    #[prost(bool, repeated, tag = "6")]
+    pub can_fire: ::prost::alloc::vec::Vec<bool>,
+    #[prost(bool, repeated, tag = "7")]
+    pub can_retaliate: ::prost::alloc::vec::Vec<bool>,
+    #[prost(bool, repeated, tag = "8")]
+    pub can_passively_acquire: ::prost::alloc::vec::Vec<bool>,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct SuperWeaponData {
@@ -1027,7 +1087,7 @@ pub struct RequestQuery {
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct Query {
-    #[prost(oneof = "query::Query", tags = "1, 2, 3, 4, 5")]
+    #[prost(oneof = "query::Query", tags = "1, 2, 3, 4, 5, 8")]
     pub query: ::core::option::Option<query::Query>,
 }
 /// Nested message and enum types in `Query`.
@@ -1044,6 +1104,8 @@ pub mod query {
         Engage(super::QueryEngage),
         #[prost(message, tag = "5")]
         SuperweaponTarget(super::QuerySuperWeaponTarget),
+        #[prost(message, tag = "8")]
+        Threat(super::QueryThreat),
     }
 }
 /// Whether a unit (or a movement zone from a cell) can reach a cell, by the
@@ -1090,6 +1152,23 @@ pub struct QueryEngage {
     #[prost(uint64, tag = "2")]
     pub target_tag: u64,
 }
+/// What the shooter's own target scan makes of each candidate: its Hunt
+/// scan (`TechnoClass::Greatest_Threat @ 0x006F8DF0`, mask 0), which looks
+/// at the whole map. The candidate it would pick from the list is the
+/// admitted one with the highest score. At most 256 candidates.
+///
+/// The score says one thing the seat does not see: it is lower when the
+/// candidate is already aiming at the shooter (the sign of the
+/// `TargetEffectivenessCoefficient` term). That is a named residual of the
+/// `training` profile; the `fair` profile (RFC 0002 phase 8) has no threat
+/// query.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct QueryThreat {
+    #[prost(uint64, tag = "1")]
+    pub shooter_tag: u64,
+    #[prost(uint64, repeated, tag = "2")]
+    pub candidate_tags: ::prost::alloc::vec::Vec<u64>,
+}
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct QuerySuperWeaponTarget {
     #[prost(string, tag = "1")]
@@ -1105,7 +1184,7 @@ pub struct ResponseQuery {
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct QueryResult {
-    #[prost(oneof = "query_result::Result", tags = "1, 2, 3, 4, 5, 6")]
+    #[prost(oneof = "query_result::Result", tags = "1, 2, 3, 4, 5, 7, 6")]
     pub result: ::core::option::Option<query_result::Result>,
 }
 /// Nested message and enum types in `QueryResult`.
@@ -1122,6 +1201,8 @@ pub mod query_result {
         Engage(super::EngageResult),
         #[prost(message, tag = "5")]
         SuperweaponTarget(super::SuperWeaponTargetResult),
+        #[prost(message, tag = "7")]
+        Threat(super::ThreatResult),
         /// The query names an object or cell contents the seat cannot read, or
         /// something unknown: nothing more is said.
         #[prost(string, tag = "6")]
@@ -1173,6 +1254,27 @@ pub struct BuildableResult {
 pub struct EngageResult {
     #[prost(enumeration = "EngageCode", tag = "1")]
     pub code: i32,
+}
+/// One answer for each candidate, in order.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ThreatResult {
+    #[prost(message, repeated, tag = "1")]
+    pub candidates: ::prost::alloc::vec::Vec<ThreatCandidate>,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ThreatCandidate {
+    #[prost(uint64, tag = "1")]
+    pub tag: u64,
+    #[prost(enumeration = "ThreatVerdict", tag = "2")]
+    pub verdict: i32,
+    /// `Calculate_Threat_Score @ 0x0070CD10` after `Evaluate_Candidate
+    /// @ 0x006F7CA0`'s modifiers, when admitted.
+    #[prost(int32, tag = "3")]
+    pub score: i32,
+    /// The weapon slot `What_Weapon_Should_I_Use @ 0x006F3330` selects against
+    /// it (0 primary, 1 secondary, higher for Gattling and deploy weapons).
+    #[prost(int32, tag = "4")]
+    pub weapon_slot: i32,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct SuperWeaponTargetResult {
@@ -1594,6 +1696,42 @@ impl EngageCode {
             "ENGAGE_CODE_ILLEGAL" => Some(Self::Illegal),
             "ENGAGE_CODE_OUT_OF_RANGE" => Some(Self::OutOfRange),
             "ENGAGE_CODE_NO_DAMAGE" => Some(Self::NoDamage),
+            _ => None,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum ThreatVerdict {
+    Unspecified = 0,
+    /// The scan would consider it, at `score`.
+    Admitted = 1,
+    /// The scan passes over it: its weapon cannot fire at it, does no damage
+    /// to its armor, or a gate of the scan refuses it.
+    Refused = 2,
+    /// The seat cannot read the candidate, or it is gone.
+    Unknown = 3,
+}
+impl ThreatVerdict {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "THREAT_VERDICT_UNSPECIFIED",
+            Self::Admitted => "THREAT_VERDICT_ADMITTED",
+            Self::Refused => "THREAT_VERDICT_REFUSED",
+            Self::Unknown => "THREAT_VERDICT_UNKNOWN",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "THREAT_VERDICT_UNSPECIFIED" => Some(Self::Unspecified),
+            "THREAT_VERDICT_ADMITTED" => Some(Self::Admitted),
+            "THREAT_VERDICT_REFUSED" => Some(Self::Refused),
+            "THREAT_VERDICT_UNKNOWN" => Some(Self::Unknown),
             _ => None,
         }
     }
@@ -2977,8 +3115,8 @@ pub enum ScoreType {
     /// The house's own Economy score: refinery deposits, kills and captures,
     /// the number the end screen starts from.
     Economy = 1,
-    /// A mini-game's: the map's module sets it (atomic actions `SetScore` and
-    /// `AddScore`).
+    /// A mini-game's, on a map with a `\[VeraMiniGame\]` section: the map's
+    /// module sets it (atomic actions `SetScore` and `AddScore`).
     Curriculum = 2,
 }
 impl ScoreType {

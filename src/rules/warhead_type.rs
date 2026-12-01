@@ -630,6 +630,15 @@ impl WarheadType {
         }
     }
 
+    /// [`Self::interaction`] by the armor's index in `ArmorId` order
+    /// (`RuleSet::armor_names`): what RFC 0002's static data reports per armor.
+    /// `None` past the armors this warhead holds.
+    pub fn interaction_at(&self, armor_index: usize) -> Option<ArmorInteraction> {
+        let held = self.ares_verses.is_some() || armor_index < self.verses_f64.len();
+        (held && u32::try_from(armor_index).is_ok())
+            .then(|| self.interaction(ArmorId::from_index(armor_index)))
+    }
+
     /// WH+149 controls an Infantry passive-target class shortcut. The
     /// installed Ares75DDCC hook skips its native derivation and clears it;
     /// effective extension entries must never reintroduce that shortcut, so

@@ -8,6 +8,9 @@
 //! - [`Simulation::path_length_for`]: the route `FootClass::Find_Path`'s core
 //!   search would find now, run with the mover emulated as its Mark(0) has
 //!   lifted it (`sim::movement::preview_foot_path`).
+//! - [`Simulation::threat_scores_for`]: what a shooter's own Hunt scan
+//!   (`TechnoClass::Greatest_Threat @ 0x006F8DF0`) makes of each of a list
+//!   of candidates (`sim::combat::greatest_threat::hunt_threats`).
 
 use crate::rules::ruleset::RuleSet;
 use crate::sim::combat::fire_error::FireError;
@@ -57,6 +60,56 @@ impl Simulation {
             target,
         );
         engage_result(error, no_damage, in_range)
+    }
+
+    /// What `shooter`'s own Hunt scan makes of each of `candidates`, in order:
+    /// the threat score when the scan admits it (`Evaluate_Candidate
+    /// @ 0x006F7CA0` around `Calculate_Threat_Score @ 0x0070CD10`) and the
+    /// weapon slot `What_Weapon_Should_I_Use @ 0x006F3330` selects. `None`
+    /// for a candidate that is gone or is the shooter.
+    ///
+    /// Reads only: the scan's Scenario draws stay in its own state, and the
+    /// shared cell Dummy's stamps are detached for the call.
+    pub fn threat_scores_for(
+        &self,
+        rules: &RuleSet,
+        shooter: u64,
+        candidates: &[u64],
+    ) -> Vec<Option<crate::sim::combat::greatest_threat::CandidateThreat>> {
+        let query = || {
+            super::techno_ai::threat_query(
+                self.playfield_bounds(),
+                self.playfield_size_height(),
+                &self.substrate.display,
+                &self.substrate.occupancy,
+                &self.substrate.raw_cell_occupation,
+                &self.substrate.entities,
+                &self.substrate.voxel_anims,
+                &self.interner,
+                &self.type_tech_levels,
+                &self.terrain_objects,
+                &self.session,
+                &self.scenario_rng,
+                &self.fog,
+                &self.house_alliances,
+                &self.active_wave_links,
+                &self.team_script_vm,
+                &self.houses,
+                self.zone_grid.as_ref(),
+                self.path_grid.as_deref(),
+                self.resolved_terrain.as_ref(),
+                self.overlay_grid.as_ref(),
+                &self.power_states,
+                rules,
+                Some(rules.overlay_registry()),
+                shooter,
+                candidates,
+            )
+        };
+        match self.resolved_terrain.as_ref() {
+            Some(terrain) => terrain.shared_cell_dummy().detached_stamps(query).0,
+            None => query(),
+        }
     }
 
     /// The length in cells of the route `unit`'s own pathfinder would find

@@ -1640,17 +1640,158 @@ pub(super) fn threat_scan(
     scan_coord: Option<[i32; 3]>,
 ) -> crate::sim::combat::greatest_threat::ThreatScanOutcome {
     let _area = crate::sim::frame_profile::area(crate::sim::frame_profile::phase::TARGETING);
-    crate::sim::combat::combat_targeting::greatest_threat_for_entity(
-        entities,
+    with_scan_world(
+        playfield_bounds,
+        playfield_size_height,
+        display,
         occupancy,
-        rules,
+        raw_occupation,
+        entities,
+        voxel_anims,
         interner,
-        id,
-        Some(fog),
-        terrain,
-        playfield_bounds.is_some(),
-        mask,
+        type_tech_levels,
+        terrain_objects,
+        session,
+        rng,
+        alliances,
+        active_wave_links,
+        teams,
+        houses,
         zone_grid,
+        path_grid,
+        terrain,
+        overlays,
+        power_states,
+        overlay_registry,
+        |los, world| {
+            crate::sim::combat::combat_targeting::greatest_threat_for_entity(
+                entities,
+                occupancy,
+                rules,
+                interner,
+                id,
+                Some(fog),
+                terrain,
+                playfield_bounds.is_some(),
+                mask,
+                zone_grid,
+                los,
+                Some(world),
+                scan_coord,
+            )
+        },
+    )
+}
+
+/// `id`'s own Hunt scan's verdict on each of `candidates`
+/// ([`crate::sim::combat::combat_targeting::hunt_threats_for_entity`])
+/// against the world as it stands: RFC 0002's `threat` query. Reads only.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::sim::world) fn threat_query(
+    playfield_bounds: Option<PlayfieldBounds>,
+    playfield_size_height: Option<i32>,
+    display: &DisplayLayers,
+    occupancy: &OccupancyGrid,
+    raw_occupation: &RawCellOccupationGrid,
+    entities: &EntityStore,
+    voxel_anims: &VoxelAnimStore,
+    interner: &StringInterner,
+    type_tech_levels: &TypeTechLevels,
+    terrain_objects: &TerrainObjectStore,
+    session: &ScenarioSession,
+    rng: &SimRng,
+    fog: &FogState,
+    alliances: &HouseAlliances,
+    active_wave_links: &ActiveWaveLinks,
+    teams: &TeamScriptVm,
+    houses: &Houses,
+    zone_grid: Option<&ZoneGrid>,
+    path_grid: Option<&crate::sim::pathfinding::PathGrid>,
+    terrain: Option<&ResolvedTerrainGrid>,
+    overlays: Option<&crate::sim::overlay_grid::OverlayGrid>,
+    power_states: &PowerStates,
+    rules: &RuleSet,
+    overlay_registry: Option<&OverlayTypeRegistry>,
+    id: u64,
+    candidates: &[u64],
+) -> Vec<Option<crate::sim::combat::greatest_threat::CandidateThreat>> {
+    with_scan_world(
+        playfield_bounds,
+        playfield_size_height,
+        display,
+        occupancy,
+        raw_occupation,
+        entities,
+        voxel_anims,
+        interner,
+        type_tech_levels,
+        terrain_objects,
+        session,
+        rng,
+        alliances,
+        active_wave_links,
+        teams,
+        houses,
+        zone_grid,
+        path_grid,
+        terrain,
+        overlays,
+        power_states,
+        overlay_registry,
+        |los, world| {
+            crate::sim::combat::combat_targeting::hunt_threats_for_entity(
+                entities,
+                occupancy,
+                rules,
+                interner,
+                id,
+                Some(fog),
+                terrain,
+                playfield_bounds.is_some(),
+                zone_grid,
+                los,
+                Some(world),
+                candidates,
+            )
+        },
+    )
+}
+
+/// The scan's world, as [`threat_scan`] and [`threat_query`] hand it to the
+/// scanner: the line-of-fire inputs and the [`ScanWorld`] GetFireError and
+/// the scan's other reads take.
+///
+/// [`ScanWorld`]: crate::sim::combat::greatest_threat::ScanWorld
+#[allow(clippy::too_many_arguments)]
+fn with_scan_world<R>(
+    playfield_bounds: Option<PlayfieldBounds>,
+    playfield_size_height: Option<i32>,
+    display: &DisplayLayers,
+    occupancy: &OccupancyGrid,
+    raw_occupation: &RawCellOccupationGrid,
+    entities: &EntityStore,
+    voxel_anims: &VoxelAnimStore,
+    interner: &StringInterner,
+    type_tech_levels: &TypeTechLevels,
+    terrain_objects: &TerrainObjectStore,
+    session: &ScenarioSession,
+    rng: &SimRng,
+    alliances: &HouseAlliances,
+    active_wave_links: &ActiveWaveLinks,
+    teams: &TeamScriptVm,
+    houses: &Houses,
+    zone_grid: Option<&ZoneGrid>,
+    path_grid: Option<&crate::sim::pathfinding::PathGrid>,
+    terrain: Option<&ResolvedTerrainGrid>,
+    overlays: Option<&crate::sim::overlay_grid::OverlayGrid>,
+    power_states: &PowerStates,
+    overlay_registry: Option<&OverlayTypeRegistry>,
+    scan: impl FnOnce(
+        crate::sim::combat::line_of_fire::LineOfFireInputs<'_>,
+        crate::sim::combat::greatest_threat::ScanWorld<'_>,
+    ) -> R,
+) -> R {
+    scan(
         crate::sim::combat::line_of_fire::LineOfFireInputs {
             overlay_grid: overlays,
             overlay_registry,
@@ -1659,7 +1800,7 @@ pub(super) fn threat_scan(
                 occupancy, entities,
             )),
         },
-        Some(crate::sim::combat::greatest_threat::ScanWorld {
+        crate::sim::combat::greatest_threat::ScanWorld {
             playfield_bounds,
             playfield_size_height,
             display,
@@ -1681,8 +1822,7 @@ pub(super) fn threat_scan(
             terrain,
             overlays,
             power_states,
-        }),
-        scan_coord,
+        },
     )
 }
 

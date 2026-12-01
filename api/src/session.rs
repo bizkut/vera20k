@@ -2274,4 +2274,185 @@ mod tests {
             assert_eq!(again_observations, observations);
         });
     }
+
+    /// A quick save on a mini-game map keeps its module: the beacon reached
+    /// after the save scores and moves (the module's tally, random stream and
+    /// objects) the same before and after the load, frame by frame.
+    #[test]
+    #[ignore = "requires the retail install: plays the first frames of a mini-game"]
+    fn a_quick_load_continues_a_mini_game_module_to_the_same_hash() {
+        use proto::debug_command::Command;
+        on_game_stack(|| {
+            const FRAMES: usize = 30;
+            let map = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../sdk/python/pyvera/maps/mini_games/MoveToBeacon.map");
+            let mut session = session(&retail_dir());
+            let request::Request::CreateGame(mut create) = skirmish(5) else {
+                unreachable!()
+            };
+            create.map = Some(request_create_game::Map::MapData(proto::MapData {
+                name: "MoveToBeacon.map".into(),
+                data: std::fs::read(&map).expect("the committed mini-game map"),
+            }));
+            create.options = Some(proto::GameOptions {
+                short_game: Some(false),
+                ..Default::default()
+            });
+            let Some(response::Response::CreateGame(created)) =
+                send(&mut session, true, request::Request::CreateGame(create)).response
+            else {
+                panic!("create_game was refused");
+            };
+            assert_eq!(created.error_details, "");
+            let join = request::Request::JoinGame(proto::RequestJoinGame {
+                seat_token: created.seat_tokens[0].clone(),
+            });
+            let Some(response::Response::JoinGame(joined)) =
+                send(&mut session, false, join).response
+            else {
+                panic!("join_game was refused");
+            };
+            step(&mut session, 2);
+            let raw = observe(&mut session).observation.unwrap().raw_data.unwrap();
+            let beacon = raw
+                .units
+                .iter()
+                .find(|unit| unit.alliance == proto::Alliance::Neutral as i32)
+                .expect("the module's beacon");
+            // A GI beside the beacon: the module collects it after the save.
+            let create_unit = request::Request::Debug(proto::RequestDebug {
+                debug: vec![proto::DebugCommand {
+                    command: Some(Command::CreateUnit(proto::DebugCreateUnit {
+                        r#type: "E1".into(),
+                        player_id: joined.player_id,
+                        cell: beacon.cell,
+                        count: 1,
+                    })),
+                }],
+            });
+            send(&mut session, true, create_unit);
+            let Some(response::Response::QuickSave(saved)) = send(
+                &mut session,
+                true,
+                request::Request::QuickSave(proto::RequestQuickSave {}),
+            )
+            .response
+            else {
+                panic!("quick_save was refused");
+            };
+            let score = |observation: &proto::ResponseObservation| {
+                let score = observation.observation.as_ref().unwrap().score.as_ref();
+                score.map(|score| (score.score_type, score.score))
+            };
+            let mut play = |session: &mut Session| {
+                let mut frames = Vec::with_capacity(FRAMES);
+                for _ in 0..FRAMES {
+                    step(session, 1);
+                    frames.push((state_hash(session), observe(session)));
+                }
+                frames
+            };
+            let first = play(&mut session);
+            let (_, last) = first.last().unwrap();
+            assert_eq!(
+                score(last),
+                Some((proto::ScoreType::Curriculum as i32, 1)),
+                "the module scored the beacon"
+            );
+            send(
+                &mut session,
+                true,
+                request::Request::QuickLoad(proto::RequestQuickLoad {}),
+            );
+            assert_eq!(state_hash(&mut session), saved.state_hash);
+            assert_eq!(play(&mut session), first, "every frame as before the load");
+        });
+    }
+
+    /// The `threat` query answers with the dog's Hunt scan: its `ParasiteDog`
+    /// warhead (retail Verses 100% against `none`, 0% against `heavy`)
+    /// admits a GI and refuses a Rhino, which an unscored list would offer
+    /// alike.
+    #[test]
+    #[ignore = "requires the retail install: plays the first frames of a stock map"]
+    fn a_dogs_own_scan_admits_infantry_and_refuses_a_tank() {
+        use proto::debug_command::Command;
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            let seat = start(&mut session, 3);
+            step(&mut session, 2);
+            let raw = observe(&mut session).observation.unwrap().raw_data.unwrap();
+            let mcv = raw
+                .units
+                .iter()
+                .find(|unit| unit.owner == seat && unit.unit_type.ends_with("MCV"))
+                .expect("the seat's MCV")
+                .cell
+                .unwrap();
+            let create = |kind: &str, player_id: u32, dx: i32| proto::DebugCommand {
+                command: Some(Command::CreateUnit(proto::DebugCreateUnit {
+                    r#type: kind.into(),
+                    player_id,
+                    cell: Some(proto::CellPoint {
+                        x: mcv.x.saturating_add_signed(dx),
+                        y: mcv.y,
+                    }),
+                    count: 1,
+                })),
+            };
+            let enemy = 1 - seat;
+            send(
+                &mut session,
+                true,
+                request::Request::Debug(proto::RequestDebug {
+                    debug: vec![
+                        create("DOG", seat, 3),
+                        create("E1", enemy, 5),
+                        create("HTNK", enemy, 6),
+                    ],
+                }),
+            );
+            step(&mut session, 2);
+            let raw = observe(&mut session).observation.unwrap().raw_data.unwrap();
+            let tag = |kind: &str, owner: u32| {
+                raw.units
+                    .iter()
+                    .find(|unit| unit.unit_type == kind && unit.owner == owner)
+                    .unwrap_or_else(|| panic!("{kind} of player {owner} in sight"))
+                    .tag
+            };
+            let (dog, gi, rhino) = (tag("DOG", seat), tag("E1", enemy), tag("HTNK", enemy));
+            let query = request::Request::Query(proto::RequestQuery {
+                queries: vec![proto::Query {
+                    query: Some(proto::query::Query::Threat(proto::QueryThreat {
+                        shooter_tag: dog,
+                        candidate_tags: vec![rhino, gi, u64::MAX],
+                    })),
+                }],
+            });
+            let Some(response::Response::Query(answer)) = send(&mut session, false, query).response
+            else {
+                panic!("query was refused");
+            };
+            let Some(proto::query_result::Result::Threat(threat)) =
+                answer.results[0].result.clone()
+            else {
+                panic!("a threat answer: {answer:?}");
+            };
+            let verdicts: Vec<_> = threat
+                .candidates
+                .iter()
+                .map(|candidate| (candidate.tag, candidate.verdict))
+                .collect();
+            assert_eq!(
+                verdicts,
+                vec![
+                    (rhino, proto::ThreatVerdict::Refused as i32),
+                    (gi, proto::ThreatVerdict::Admitted as i32),
+                    (u64::MAX, proto::ThreatVerdict::Unknown as i32),
+                ]
+            );
+            assert!(threat.candidates[1].score > 0);
+        });
+    }
 }

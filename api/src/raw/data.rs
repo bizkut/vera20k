@@ -28,6 +28,7 @@ pub(crate) fn data(rules: &RuleSet, request: &proto::RequestData) -> proto::Resp
             .all_objects()
             .enumerate()
             .map(|(index, object)| {
+                let weights = object.threat_weights();
                 proto::UnitTypeData {
                     type_id: u32::try_from(index).unwrap_or(u32::MAX),
                     name: object.id.clone(),
@@ -70,6 +71,31 @@ pub(crate) fn data(rules: &RuleSet, request: &proto::RequestData) -> proto::Resp
                     naval: object.naval,
                     construction_yard: object.construction_yard,
                     refinery: object.refinery,
+                    elite_primary_weapon: object.elite_weapon_at(0).unwrap_or_default().to_owned(),
+                    elite_secondary_weapon: object
+                        .elite_weapon_at(1)
+                        .unwrap_or_default()
+                        .to_owned(),
+                    occupy_weapon: object.occupy_weapon.clone().unwrap_or_default(),
+                    elite_occupy_weapon: object.elite_occupy_weapon.clone().unwrap_or_default(),
+                    my_effectiveness_coefficient: weights[0],
+                    target_effectiveness_coefficient: weights[1],
+                    target_special_threat_coefficient: weights[2],
+                    target_strength_coefficient: weights[3],
+                    target_distance_coefficient: weights[4],
+                    special_threat_value: object.special_threat_value,
+                    threat_posed: object.threat_posed,
+                    // `GuardRange=` is held in cells; the field travels in
+                    // leptons.
+                    guard_range: object
+                        .guard_range
+                        .map(|cells| clamped_i32(cells.to_num::<f64>() * 256.0)),
+                    naval_targeting: object.naval_targeting,
+                    land_targeting: object.land_targeting,
+                    insignificant: object.insignificant,
+                    legal_target: object.legal_target,
+                    detect_disguise: object.detect_disguise,
+                    can_passive_acquire: object.can_passive_acquire,
                 }
             })
             .collect();
@@ -96,6 +122,7 @@ pub(crate) fn data(rules: &RuleSet, request: &proto::RequestData) -> proto::Resp
                 warhead: weapon.warhead.clone().unwrap_or_default(),
                 targets_ground,
                 targets_air,
+                never_use: weapon.never_use,
             });
             index = index.saturating_add(1);
         }
@@ -104,16 +131,26 @@ pub(crate) fn data(rules: &RuleSet, request: &proto::RequestData) -> proto::Resp
     if request.warheads {
         let mut warheads = Vec::new();
         let mut index = 0u32;
+        let armors = rules.armor_names().len();
         while let Some(warhead) = rules.warhead_at(index) {
+            // `WarheadTypeClass::interaction` for each armor in `ArmorId`
+            // order: Ares' `Versus.<armor>` record where the game reads one,
+            // else the stock Verses.
+            let interactions: Vec<_> = (0..armors)
+                .filter_map(|armor| warhead.interaction_at(armor))
+                .collect();
             warheads.push(proto::WarheadData {
                 warhead_id: index,
                 name: warhead.id.clone(),
-                // Verses are fractions in `ArmorId` order; the table reports
-                // the same order in percent.
-                verses_percent: warhead
-                    .verses_f64
+                verses_percent: interactions
                     .iter()
-                    .map(|verses| percent(*verses))
+                    .map(|interaction| percent(f64::from_bits(interaction.multiplier().bits())))
+                    .collect(),
+                can_fire: interactions.iter().map(|i| i.can_fire()).collect(),
+                can_retaliate: interactions.iter().map(|i| i.can_retaliate()).collect(),
+                can_passively_acquire: interactions
+                    .iter()
+                    .map(|i| i.can_passively_acquire())
                     .collect(),
                 // `CellSpread=` is stored in cells (`WarheadTypeClass+0x124`);
                 // the field travels in leptons.

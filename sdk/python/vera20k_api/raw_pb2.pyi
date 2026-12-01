@@ -112,6 +112,13 @@ class EngageCode(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     ENGAGE_CODE_ILLEGAL: _ClassVar[EngageCode]
     ENGAGE_CODE_OUT_OF_RANGE: _ClassVar[EngageCode]
     ENGAGE_CODE_NO_DAMAGE: _ClassVar[EngageCode]
+
+class ThreatVerdict(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+    __slots__ = ()
+    THREAT_VERDICT_UNSPECIFIED: _ClassVar[ThreatVerdict]
+    THREAT_VERDICT_ADMITTED: _ClassVar[ThreatVerdict]
+    THREAT_VERDICT_REFUSED: _ClassVar[ThreatVerdict]
+    THREAT_VERDICT_UNKNOWN: _ClassVar[ThreatVerdict]
 ALLIANCE_UNSPECIFIED: Alliance
 ALLIANCE_SELF: Alliance
 ALLIANCE_ALLY: Alliance
@@ -194,6 +201,10 @@ ENGAGE_CODE_OK: EngageCode
 ENGAGE_CODE_ILLEGAL: EngageCode
 ENGAGE_CODE_OUT_OF_RANGE: EngageCode
 ENGAGE_CODE_NO_DAMAGE: EngageCode
+THREAT_VERDICT_UNSPECIFIED: ThreatVerdict
+THREAT_VERDICT_ADMITTED: ThreatVerdict
+THREAT_VERDICT_REFUSED: ThreatVerdict
+THREAT_VERDICT_UNKNOWN: ThreatVerdict
 
 class Size2D(_message.Message):
     __slots__ = ("x", "y")
@@ -938,7 +949,7 @@ class Ability(_message.Message):
     def __init__(self, ability_id: _Optional[int] = ..., name: _Optional[str] = ..., command: _Optional[int] = ..., type: _Optional[str] = ..., factory_kind: _Optional[int] = ..., target: _Optional[_Union[AbilityTarget, str]] = ..., takes_units: _Optional[bool] = ...) -> None: ...
 
 class UnitTypeData(_message.Message):
-    __slots__ = ("type_id", "name", "ui_name", "category", "cost", "strength", "armor", "speed", "speed_type", "movement_zone", "sight", "tech_level", "owners", "required_houses", "forbidden_houses", "prerequisites", "build_limit", "factory_kind", "power", "foundation", "ammo", "passengers", "size", "primary_weapon", "secondary_weapon", "cloakable", "sensors", "deploys_into", "harvester", "engineer", "naval", "construction_yard", "refinery")
+    __slots__ = ("type_id", "name", "ui_name", "category", "cost", "strength", "armor", "speed", "speed_type", "movement_zone", "sight", "tech_level", "owners", "required_houses", "forbidden_houses", "prerequisites", "build_limit", "factory_kind", "power", "foundation", "ammo", "passengers", "size", "primary_weapon", "secondary_weapon", "cloakable", "sensors", "deploys_into", "harvester", "engineer", "naval", "construction_yard", "refinery", "elite_primary_weapon", "elite_secondary_weapon", "occupy_weapon", "elite_occupy_weapon", "my_effectiveness_coefficient", "target_effectiveness_coefficient", "target_special_threat_coefficient", "target_strength_coefficient", "target_distance_coefficient", "special_threat_value", "threat_posed", "guard_range", "naval_targeting", "land_targeting", "insignificant", "legal_target", "detect_disguise", "can_passive_acquire")
     TYPE_ID_FIELD_NUMBER: _ClassVar[int]
     NAME_FIELD_NUMBER: _ClassVar[int]
     UI_NAME_FIELD_NUMBER: _ClassVar[int]
@@ -972,6 +983,24 @@ class UnitTypeData(_message.Message):
     NAVAL_FIELD_NUMBER: _ClassVar[int]
     CONSTRUCTION_YARD_FIELD_NUMBER: _ClassVar[int]
     REFINERY_FIELD_NUMBER: _ClassVar[int]
+    ELITE_PRIMARY_WEAPON_FIELD_NUMBER: _ClassVar[int]
+    ELITE_SECONDARY_WEAPON_FIELD_NUMBER: _ClassVar[int]
+    OCCUPY_WEAPON_FIELD_NUMBER: _ClassVar[int]
+    ELITE_OCCUPY_WEAPON_FIELD_NUMBER: _ClassVar[int]
+    MY_EFFECTIVENESS_COEFFICIENT_FIELD_NUMBER: _ClassVar[int]
+    TARGET_EFFECTIVENESS_COEFFICIENT_FIELD_NUMBER: _ClassVar[int]
+    TARGET_SPECIAL_THREAT_COEFFICIENT_FIELD_NUMBER: _ClassVar[int]
+    TARGET_STRENGTH_COEFFICIENT_FIELD_NUMBER: _ClassVar[int]
+    TARGET_DISTANCE_COEFFICIENT_FIELD_NUMBER: _ClassVar[int]
+    SPECIAL_THREAT_VALUE_FIELD_NUMBER: _ClassVar[int]
+    THREAT_POSED_FIELD_NUMBER: _ClassVar[int]
+    GUARD_RANGE_FIELD_NUMBER: _ClassVar[int]
+    NAVAL_TARGETING_FIELD_NUMBER: _ClassVar[int]
+    LAND_TARGETING_FIELD_NUMBER: _ClassVar[int]
+    INSIGNIFICANT_FIELD_NUMBER: _ClassVar[int]
+    LEGAL_TARGET_FIELD_NUMBER: _ClassVar[int]
+    DETECT_DISGUISE_FIELD_NUMBER: _ClassVar[int]
+    CAN_PASSIVE_ACQUIRE_FIELD_NUMBER: _ClassVar[int]
     type_id: int
     name: str
     ui_name: str
@@ -1005,7 +1034,25 @@ class UnitTypeData(_message.Message):
     naval: bool
     construction_yard: bool
     refinery: bool
-    def __init__(self, type_id: _Optional[int] = ..., name: _Optional[str] = ..., ui_name: _Optional[str] = ..., category: _Optional[_Union[UnitCategory, str]] = ..., cost: _Optional[int] = ..., strength: _Optional[int] = ..., armor: _Optional[str] = ..., speed: _Optional[int] = ..., speed_type: _Optional[str] = ..., movement_zone: _Optional[str] = ..., sight: _Optional[int] = ..., tech_level: _Optional[int] = ..., owners: _Optional[_Iterable[str]] = ..., required_houses: _Optional[_Iterable[str]] = ..., forbidden_houses: _Optional[_Iterable[str]] = ..., prerequisites: _Optional[_Iterable[_Union[PrerequisiteGroup, _Mapping]]] = ..., build_limit: _Optional[int] = ..., factory_kind: _Optional[str] = ..., power: _Optional[int] = ..., foundation: _Optional[_Iterable[_Union[CellPoint, _Mapping]]] = ..., ammo: _Optional[int] = ..., passengers: _Optional[int] = ..., size: _Optional[int] = ..., primary_weapon: _Optional[str] = ..., secondary_weapon: _Optional[str] = ..., cloakable: _Optional[bool] = ..., sensors: _Optional[bool] = ..., deploys_into: _Optional[str] = ..., harvester: _Optional[bool] = ..., engineer: _Optional[bool] = ..., naval: _Optional[bool] = ..., construction_yard: _Optional[bool] = ..., refinery: _Optional[bool] = ...) -> None: ...
+    elite_primary_weapon: str
+    elite_secondary_weapon: str
+    occupy_weapon: str
+    elite_occupy_weapon: str
+    my_effectiveness_coefficient: float
+    target_effectiveness_coefficient: float
+    target_special_threat_coefficient: float
+    target_strength_coefficient: float
+    target_distance_coefficient: float
+    special_threat_value: float
+    threat_posed: int
+    guard_range: int
+    naval_targeting: int
+    land_targeting: int
+    insignificant: bool
+    legal_target: bool
+    detect_disguise: bool
+    can_passive_acquire: bool
+    def __init__(self, type_id: _Optional[int] = ..., name: _Optional[str] = ..., ui_name: _Optional[str] = ..., category: _Optional[_Union[UnitCategory, str]] = ..., cost: _Optional[int] = ..., strength: _Optional[int] = ..., armor: _Optional[str] = ..., speed: _Optional[int] = ..., speed_type: _Optional[str] = ..., movement_zone: _Optional[str] = ..., sight: _Optional[int] = ..., tech_level: _Optional[int] = ..., owners: _Optional[_Iterable[str]] = ..., required_houses: _Optional[_Iterable[str]] = ..., forbidden_houses: _Optional[_Iterable[str]] = ..., prerequisites: _Optional[_Iterable[_Union[PrerequisiteGroup, _Mapping]]] = ..., build_limit: _Optional[int] = ..., factory_kind: _Optional[str] = ..., power: _Optional[int] = ..., foundation: _Optional[_Iterable[_Union[CellPoint, _Mapping]]] = ..., ammo: _Optional[int] = ..., passengers: _Optional[int] = ..., size: _Optional[int] = ..., primary_weapon: _Optional[str] = ..., secondary_weapon: _Optional[str] = ..., cloakable: _Optional[bool] = ..., sensors: _Optional[bool] = ..., deploys_into: _Optional[str] = ..., harvester: _Optional[bool] = ..., engineer: _Optional[bool] = ..., naval: _Optional[bool] = ..., construction_yard: _Optional[bool] = ..., refinery: _Optional[bool] = ..., elite_primary_weapon: _Optional[str] = ..., elite_secondary_weapon: _Optional[str] = ..., occupy_weapon: _Optional[str] = ..., elite_occupy_weapon: _Optional[str] = ..., my_effectiveness_coefficient: _Optional[float] = ..., target_effectiveness_coefficient: _Optional[float] = ..., target_special_threat_coefficient: _Optional[float] = ..., target_strength_coefficient: _Optional[float] = ..., target_distance_coefficient: _Optional[float] = ..., special_threat_value: _Optional[float] = ..., threat_posed: _Optional[int] = ..., guard_range: _Optional[int] = ..., naval_targeting: _Optional[int] = ..., land_targeting: _Optional[int] = ..., insignificant: _Optional[bool] = ..., legal_target: _Optional[bool] = ..., detect_disguise: _Optional[bool] = ..., can_passive_acquire: _Optional[bool] = ...) -> None: ...
 
 class PrerequisiteGroup(_message.Message):
     __slots__ = ("types",)
@@ -1014,7 +1061,7 @@ class PrerequisiteGroup(_message.Message):
     def __init__(self, types: _Optional[_Iterable[str]] = ...) -> None: ...
 
 class WeaponData(_message.Message):
-    __slots__ = ("weapon_id", "name", "damage", "rate_of_fire", "range", "minimum_range", "burst", "projectile", "warhead", "targets_ground", "targets_air")
+    __slots__ = ("weapon_id", "name", "damage", "rate_of_fire", "range", "minimum_range", "burst", "projectile", "warhead", "targets_ground", "targets_air", "never_use")
     WEAPON_ID_FIELD_NUMBER: _ClassVar[int]
     NAME_FIELD_NUMBER: _ClassVar[int]
     DAMAGE_FIELD_NUMBER: _ClassVar[int]
@@ -1026,6 +1073,7 @@ class WeaponData(_message.Message):
     WARHEAD_FIELD_NUMBER: _ClassVar[int]
     TARGETS_GROUND_FIELD_NUMBER: _ClassVar[int]
     TARGETS_AIR_FIELD_NUMBER: _ClassVar[int]
+    NEVER_USE_FIELD_NUMBER: _ClassVar[int]
     weapon_id: int
     name: str
     damage: int
@@ -1037,21 +1085,28 @@ class WeaponData(_message.Message):
     warhead: str
     targets_ground: bool
     targets_air: bool
-    def __init__(self, weapon_id: _Optional[int] = ..., name: _Optional[str] = ..., damage: _Optional[int] = ..., rate_of_fire: _Optional[int] = ..., range: _Optional[int] = ..., minimum_range: _Optional[int] = ..., burst: _Optional[int] = ..., projectile: _Optional[str] = ..., warhead: _Optional[str] = ..., targets_ground: _Optional[bool] = ..., targets_air: _Optional[bool] = ...) -> None: ...
+    never_use: bool
+    def __init__(self, weapon_id: _Optional[int] = ..., name: _Optional[str] = ..., damage: _Optional[int] = ..., rate_of_fire: _Optional[int] = ..., range: _Optional[int] = ..., minimum_range: _Optional[int] = ..., burst: _Optional[int] = ..., projectile: _Optional[str] = ..., warhead: _Optional[str] = ..., targets_ground: _Optional[bool] = ..., targets_air: _Optional[bool] = ..., never_use: _Optional[bool] = ...) -> None: ...
 
 class WarheadData(_message.Message):
-    __slots__ = ("warhead_id", "name", "verses_percent", "cell_spread", "percent_at_max")
+    __slots__ = ("warhead_id", "name", "verses_percent", "cell_spread", "percent_at_max", "can_fire", "can_retaliate", "can_passively_acquire")
     WARHEAD_ID_FIELD_NUMBER: _ClassVar[int]
     NAME_FIELD_NUMBER: _ClassVar[int]
     VERSES_PERCENT_FIELD_NUMBER: _ClassVar[int]
     CELL_SPREAD_FIELD_NUMBER: _ClassVar[int]
     PERCENT_AT_MAX_FIELD_NUMBER: _ClassVar[int]
+    CAN_FIRE_FIELD_NUMBER: _ClassVar[int]
+    CAN_RETALIATE_FIELD_NUMBER: _ClassVar[int]
+    CAN_PASSIVELY_ACQUIRE_FIELD_NUMBER: _ClassVar[int]
     warhead_id: int
     name: str
     verses_percent: _containers.RepeatedScalarFieldContainer[int]
     cell_spread: int
     percent_at_max: int
-    def __init__(self, warhead_id: _Optional[int] = ..., name: _Optional[str] = ..., verses_percent: _Optional[_Iterable[int]] = ..., cell_spread: _Optional[int] = ..., percent_at_max: _Optional[int] = ...) -> None: ...
+    can_fire: _containers.RepeatedScalarFieldContainer[bool]
+    can_retaliate: _containers.RepeatedScalarFieldContainer[bool]
+    can_passively_acquire: _containers.RepeatedScalarFieldContainer[bool]
+    def __init__(self, warhead_id: _Optional[int] = ..., name: _Optional[str] = ..., verses_percent: _Optional[_Iterable[int]] = ..., cell_spread: _Optional[int] = ..., percent_at_max: _Optional[int] = ..., can_fire: _Optional[_Iterable[bool]] = ..., can_retaliate: _Optional[_Iterable[bool]] = ..., can_passively_acquire: _Optional[_Iterable[bool]] = ...) -> None: ...
 
 class SuperWeaponData(_message.Message):
     __slots__ = ("superweapon_id", "name", "kind", "recharge_time", "is_powered", "shows_timer")
@@ -1084,18 +1139,20 @@ class RequestQuery(_message.Message):
     def __init__(self, queries: _Optional[_Iterable[_Union[Query, _Mapping]]] = ...) -> None: ...
 
 class Query(_message.Message):
-    __slots__ = ("pathing", "placement", "buildable", "engage", "superweapon_target")
+    __slots__ = ("pathing", "placement", "buildable", "engage", "superweapon_target", "threat")
     PATHING_FIELD_NUMBER: _ClassVar[int]
     PLACEMENT_FIELD_NUMBER: _ClassVar[int]
     BUILDABLE_FIELD_NUMBER: _ClassVar[int]
     ENGAGE_FIELD_NUMBER: _ClassVar[int]
     SUPERWEAPON_TARGET_FIELD_NUMBER: _ClassVar[int]
+    THREAT_FIELD_NUMBER: _ClassVar[int]
     pathing: QueryPathing
     placement: QueryPlacement
     buildable: QueryBuildable
     engage: QueryEngage
     superweapon_target: QuerySuperWeaponTarget
-    def __init__(self, pathing: _Optional[_Union[QueryPathing, _Mapping]] = ..., placement: _Optional[_Union[QueryPlacement, _Mapping]] = ..., buildable: _Optional[_Union[QueryBuildable, _Mapping]] = ..., engage: _Optional[_Union[QueryEngage, _Mapping]] = ..., superweapon_target: _Optional[_Union[QuerySuperWeaponTarget, _Mapping]] = ...) -> None: ...
+    threat: QueryThreat
+    def __init__(self, pathing: _Optional[_Union[QueryPathing, _Mapping]] = ..., placement: _Optional[_Union[QueryPlacement, _Mapping]] = ..., buildable: _Optional[_Union[QueryBuildable, _Mapping]] = ..., engage: _Optional[_Union[QueryEngage, _Mapping]] = ..., superweapon_target: _Optional[_Union[QuerySuperWeaponTarget, _Mapping]] = ..., threat: _Optional[_Union[QueryThreat, _Mapping]] = ...) -> None: ...
 
 class QueryPathing(_message.Message):
     __slots__ = ("unit_tag", "cell", "to", "movement_zone", "path_length")
@@ -1131,6 +1188,14 @@ class QueryEngage(_message.Message):
     target_tag: int
     def __init__(self, shooter_tag: _Optional[int] = ..., target_tag: _Optional[int] = ...) -> None: ...
 
+class QueryThreat(_message.Message):
+    __slots__ = ("shooter_tag", "candidate_tags")
+    SHOOTER_TAG_FIELD_NUMBER: _ClassVar[int]
+    CANDIDATE_TAGS_FIELD_NUMBER: _ClassVar[int]
+    shooter_tag: int
+    candidate_tags: _containers.RepeatedScalarFieldContainer[int]
+    def __init__(self, shooter_tag: _Optional[int] = ..., candidate_tags: _Optional[_Iterable[int]] = ...) -> None: ...
+
 class QuerySuperWeaponTarget(_message.Message):
     __slots__ = ("type", "cell")
     TYPE_FIELD_NUMBER: _ClassVar[int]
@@ -1146,20 +1211,22 @@ class ResponseQuery(_message.Message):
     def __init__(self, results: _Optional[_Iterable[_Union[QueryResult, _Mapping]]] = ...) -> None: ...
 
 class QueryResult(_message.Message):
-    __slots__ = ("pathing", "placement", "buildable", "engage", "superweapon_target", "unknown")
+    __slots__ = ("pathing", "placement", "buildable", "engage", "superweapon_target", "threat", "unknown")
     PATHING_FIELD_NUMBER: _ClassVar[int]
     PLACEMENT_FIELD_NUMBER: _ClassVar[int]
     BUILDABLE_FIELD_NUMBER: _ClassVar[int]
     ENGAGE_FIELD_NUMBER: _ClassVar[int]
     SUPERWEAPON_TARGET_FIELD_NUMBER: _ClassVar[int]
+    THREAT_FIELD_NUMBER: _ClassVar[int]
     UNKNOWN_FIELD_NUMBER: _ClassVar[int]
     pathing: PathingResult
     placement: PlacementResult
     buildable: BuildableResult
     engage: EngageResult
     superweapon_target: SuperWeaponTargetResult
+    threat: ThreatResult
     unknown: str
-    def __init__(self, pathing: _Optional[_Union[PathingResult, _Mapping]] = ..., placement: _Optional[_Union[PlacementResult, _Mapping]] = ..., buildable: _Optional[_Union[BuildableResult, _Mapping]] = ..., engage: _Optional[_Union[EngageResult, _Mapping]] = ..., superweapon_target: _Optional[_Union[SuperWeaponTargetResult, _Mapping]] = ..., unknown: _Optional[str] = ...) -> None: ...
+    def __init__(self, pathing: _Optional[_Union[PathingResult, _Mapping]] = ..., placement: _Optional[_Union[PlacementResult, _Mapping]] = ..., buildable: _Optional[_Union[BuildableResult, _Mapping]] = ..., engage: _Optional[_Union[EngageResult, _Mapping]] = ..., superweapon_target: _Optional[_Union[SuperWeaponTargetResult, _Mapping]] = ..., threat: _Optional[_Union[ThreatResult, _Mapping]] = ..., unknown: _Optional[str] = ...) -> None: ...
 
 class PathingResult(_message.Message):
     __slots__ = ("reachable", "path_length_cells")
@@ -1208,6 +1275,24 @@ class EngageResult(_message.Message):
     CODE_FIELD_NUMBER: _ClassVar[int]
     code: EngageCode
     def __init__(self, code: _Optional[_Union[EngageCode, str]] = ...) -> None: ...
+
+class ThreatResult(_message.Message):
+    __slots__ = ("candidates",)
+    CANDIDATES_FIELD_NUMBER: _ClassVar[int]
+    candidates: _containers.RepeatedCompositeFieldContainer[ThreatCandidate]
+    def __init__(self, candidates: _Optional[_Iterable[_Union[ThreatCandidate, _Mapping]]] = ...) -> None: ...
+
+class ThreatCandidate(_message.Message):
+    __slots__ = ("tag", "verdict", "score", "weapon_slot")
+    TAG_FIELD_NUMBER: _ClassVar[int]
+    VERDICT_FIELD_NUMBER: _ClassVar[int]
+    SCORE_FIELD_NUMBER: _ClassVar[int]
+    WEAPON_SLOT_FIELD_NUMBER: _ClassVar[int]
+    tag: int
+    verdict: ThreatVerdict
+    score: int
+    weapon_slot: int
+    def __init__(self, tag: _Optional[int] = ..., verdict: _Optional[_Union[ThreatVerdict, str]] = ..., score: _Optional[int] = ..., weapon_slot: _Optional[int] = ...) -> None: ...
 
 class SuperWeaponTargetResult(_message.Message):
     __slots__ = ("legal", "reason")

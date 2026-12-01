@@ -189,7 +189,13 @@ impl ScoreBook {
         let recent_frames = frames.min(GAME_MINUTE_FRAMES);
         let house_value = |name: &str| read(&view, seat_ref, name).unwrap_or(0);
         proto::Score {
-            score_type: proto::ScoreType::Economy as i32,
+            // A mini-game map names its game in `[VeraMiniGame]`
+            // (`sdk/examples/minigames`); its module keeps the score.
+            score_type: if scenario.map.ini.section("VeraMiniGame").is_some() {
+                proto::ScoreType::Curriculum as i32
+            } else {
+                proto::ScoreType::Economy as i32
+            },
             score: state.map_or(0, |state| i64::from(state.economy().score())),
             kills: state.map_or(0, |state| i64::from(state.stats().kills())),
             units_lost: state.map_or(0, |state| i64::from(state.stats().units_lost())),

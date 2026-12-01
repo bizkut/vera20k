@@ -759,6 +759,35 @@ message UnitTypeData {
   bool naval = 31;
   bool construction_yard = 32;
   bool refinery = 33;
+  // The weapons of an elite (`ElitePrimary=`, `EliteSecondary=`) and of a
+  // garrisoned occupant (`OccupyWeapon=`, `EliteOccupyWeapon=`); empty when
+  // the type names none.
+  string elite_primary_weapon = 34;
+  string elite_secondary_weapon = 35;
+  string occupy_weapon = 36;
+  string elite_occupy_weapon = 37;
+  // What its own target scan weighs (`TechnoClass::Calculate_Threat_Score
+  // @ 0x0070CD10`): the five coefficients, each the type's key or its
+  // `[General] ...Default`, and the inputs other scanners read from it.
+  double my_effectiveness_coefficient = 38;
+  double target_effectiveness_coefficient = 39;
+  double target_special_threat_coefficient = 40;
+  double target_strength_coefficient = 41;
+  double target_distance_coefficient = 42;
+  double special_threat_value = 43;
+  int32 threat_posed = 44;
+  // Leptons; absent when the type sets no `GuardRange=`.
+  optional int32 guard_range = 45;
+  // `NavalTargeting=` and `LandTargeting=`, as the rules number them.
+  int32 naval_targeting = 46;
+  int32 land_targeting = 47;
+  // Scanners pass over it (`Insignificant=`); it may be targeted at all
+  // (`LegalTarget=`); it sees through disguises (`DetectDisguise=`); it
+  // picks targets by itself (`CanPassiveAquire=`).
+  bool insignificant = 48;
+  bool legal_target = 49;
+  bool detect_disguise = 50;
+  bool can_passive_acquire = 51;
 }
 
 message PrerequisiteGroup {
@@ -778,17 +807,26 @@ message WeaponData {
   string warhead = 9;
   bool targets_ground = 10;
   bool targets_air = 11;
+  // `NeverUse=`: a secondary weapon the unit never selects.
+  bool never_use = 12;
 }
 
 message WarheadData {
   uint32 warhead_id = 1;
   string name = 2;
   // Damage multiplier for each armor, in the `armors` name table's order,
-  // in percent.
+  // in percent (Ares' `Versus.<armor>=` where the game reads it).
   repeated int32 verses_percent = 3;
   // Leptons.
   int32 cell_spread = 4;
   int32 percent_at_max = 5;
+  // For each armor, in the same order: the warhead may be fired at it
+  // when ordered, fired back with, and chosen by a unit's own scan (Ares
+  // `Versus.<armor>.ForceFire`, `.Retaliate`, `.PassiveAcquire`; without
+  // Ares each follows the multiplier).
+  repeated bool can_fire = 6;
+  repeated bool can_retaliate = 7;
+  repeated bool can_passively_acquire = 8;
 }
 
 message SuperWeaponData {
@@ -821,6 +859,7 @@ message Query {
     QueryBuildable buildable = 3;
     QueryEngage engage = 4;
     QuerySuperWeaponTarget superweapon_target = 5;
+    QueryThreat threat = 8;
   }
   // abilities 6, cursor_action 7 (the seat interface, RFC 0002 phase 5).
   reserved 6, 7;
@@ -855,6 +894,21 @@ message QueryEngage {
   uint64 target_tag = 2;
 }
 
+// What the shooter's own target scan makes of each candidate: its Hunt
+// scan (`TechnoClass::Greatest_Threat @ 0x006F8DF0`, mask 0), which looks
+// at the whole map. The candidate it would pick from the list is the
+// admitted one with the highest score. At most 256 candidates.
+//
+// The score says one thing the seat does not see: it is lower when the
+// candidate is already aiming at the shooter (the sign of the
+// `TargetEffectivenessCoefficient` term). That is a named residual of the
+// `training` profile; the `fair` profile (RFC 0002 phase 8) has no threat
+// query.
+message QueryThreat {
+  uint64 shooter_tag = 1;
+  repeated uint64 candidate_tags = 2;
+}
+
 message QuerySuperWeaponTarget {
   string type = 1;
   CellPoint cell = 2;
@@ -872,6 +926,7 @@ message QueryResult {
     BuildableResult buildable = 3;
     EngageResult engage = 4;
     SuperWeaponTargetResult superweapon_target = 5;
+    ThreatResult threat = 7;
     // The query names an object or cell contents the seat cannot read, or
     // something unknown: nothing more is said.
     string unknown = 6;
@@ -918,6 +973,33 @@ enum EngageCode {
 
 message EngageResult {
   EngageCode code = 1;
+}
+
+// One answer for each candidate, in order.
+message ThreatResult {
+  repeated ThreatCandidate candidates = 1;
+}
+
+message ThreatCandidate {
+  uint64 tag = 1;
+  ThreatVerdict verdict = 2;
+  // `Calculate_Threat_Score @ 0x0070CD10` after `Evaluate_Candidate
+  // @ 0x006F7CA0`'s modifiers, when admitted.
+  int32 score = 3;
+  // The weapon slot `What_Weapon_Should_I_Use @ 0x006F3330` selects against
+  // it (0 primary, 1 secondary, higher for Gattling and deploy weapons).
+  int32 weapon_slot = 4;
+}
+
+enum ThreatVerdict {
+  THREAT_VERDICT_UNSPECIFIED = 0;
+  // The scan would consider it, at `score`.
+  THREAT_VERDICT_ADMITTED = 1;
+  // The scan passes over it: its weapon cannot fire at it, does no damage
+  // to its armor, or a gate of the scan refuses it.
+  THREAT_VERDICT_REFUSED = 2;
+  // The seat cannot read the candidate, or it is gone.
+  THREAT_VERDICT_UNKNOWN = 3;
 }
 
 message SuperWeaponTargetResult {

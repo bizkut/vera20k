@@ -19,6 +19,21 @@ impl ObjectType {
         self.threat_coefficients
     }
 
+    /// The five `Calculate_Threat_Score @ 0x0070CD10` weights as read
+    /// (`MyEffectivenessCoefficient=` ... `TargetDistanceCoefficient=`, each
+    /// defaulting to its `[General] ...Default`), in that order: what
+    /// RFC 0002's static data reports.
+    pub fn threat_weights(&self) -> [f64; 5] {
+        let c = self.threat_coefficients;
+        [
+            c.my_effectiveness(),
+            c.target_effectiveness(),
+            c.target_special_threat(),
+            c.target_strength(),
+            c.target_distance(),
+        ]
+    }
+
     pub(crate) fn project_threat_coefficients(
         &mut self,
         coefficients: super::threat_coefficients::ThreatCoefficients,

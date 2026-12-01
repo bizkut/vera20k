@@ -56,6 +56,9 @@ pub(crate) fn query(
                 Some(proto::query::Query::SuperweaponTarget(target)) => {
                     superweapon_target_answer(sim, rules, &view, house, target)
                 }
+                Some(proto::query::Query::Threat(threat)) => {
+                    threat_answer(sim, rules, &view, seat, threat)
+                }
                 None => unknown(UNKNOWN_QUERY),
             }
         })
@@ -66,6 +69,7 @@ pub(crate) fn query(
 const UNKNOWN_SEAT: &str = "no such seat";
 const UNKNOWN_QUERY: &str = "empty query";
 const UNKNOWN_OBJECT: &str = "object not readable";
+const TOO_MANY_CANDIDATES: &str = "more than 256 candidates";
 const UNKNOWN_CELL: &str = "cell outside the map";
 const UNKNOWN_SIGHT: &str = "cell not in sight";
 const UNKNOWN_TYPE: &str = "unknown type";
@@ -335,6 +339,69 @@ fn engage_answer(
     proto::QueryResult {
         result: Some(proto::query_result::Result::Engage(proto::EngageResult {
             code: code as i32,
+        })),
+    }
+}
+
+/// Candidates one `threat` query may name: its work bound.
+const MAX_THREAT_CANDIDATES: usize = 256;
+
+/// The shooter's own Hunt scan over the candidates
+/// (`Simulation::threat_scores_for`). The shooter must be the seat's; a
+/// candidate the seat cannot read answers `Unknown` and is not scored.
+fn threat_answer(
+    sim: &Simulation,
+    rules: &RuleSet,
+    view: &ClientView<'_>,
+    seat: u32,
+    query: &proto::QueryThreat,
+) -> proto::QueryResult {
+    if readable_owner(view, query.shooter_tag) != Some(house_ref(seat as usize)) {
+        return unknown(UNKNOWN_OBJECT);
+    }
+    if query.candidate_tags.len() > MAX_THREAT_CANDIDATES {
+        return unknown(TOO_MANY_CANDIDATES);
+    }
+    let readable: Vec<u64> = query
+        .candidate_tags
+        .iter()
+        .copied()
+        .filter(|&tag| readable_owner(view, tag).is_some())
+        .collect();
+    let mut verdicts = sim
+        .threat_scores_for(rules, query.shooter_tag, &readable)
+        .into_iter();
+    let candidates = query
+        .candidate_tags
+        .iter()
+        .map(|&tag| {
+            let verdict = if readable_owner(view, tag).is_some() {
+                verdicts.next().flatten()
+            } else {
+                None
+            };
+            match verdict {
+                Some(threat) => proto::ThreatCandidate {
+                    tag,
+                    verdict: if threat.score.is_some() {
+                        proto::ThreatVerdict::Admitted
+                    } else {
+                        proto::ThreatVerdict::Refused
+                    } as i32,
+                    score: threat.score.unwrap_or(0),
+                    weapon_slot: threat.weapon_index,
+                },
+                None => proto::ThreatCandidate {
+                    tag,
+                    verdict: proto::ThreatVerdict::Unknown as i32,
+                    ..Default::default()
+                },
+            }
+        })
+        .collect();
+    proto::QueryResult {
+        result: Some(proto::query_result::Result::Threat(proto::ThreatResult {
+            candidates,
         })),
     }
 }
