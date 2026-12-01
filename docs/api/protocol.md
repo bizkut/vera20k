@@ -1,15 +1,23 @@
 # Machine API protocol
 
 How a program plays VERA20k without the window: the wire, the roles, the match's statuses and
-every request of protocol version 0.2. The design and its later phases are
+every request of protocol version 0.3. The design and its later phases are
 [RFC 0002](../rfcs/0002-machine-api-and-rl-environment.md); the messages are
 [`api/proto/vera20k_api/api.proto`](../../api/proto/vera20k_api/api.proto) and
 [`raw.proto`](../../api/proto/vera20k_api/raw.proto), whose comments describe each field. A
 Python client is in [`sdk/python`](../../sdk/python/README.md).
 
-Version 0.2 runs one kind of match: a Skirmish with **one seat** and computer houses. The seat
+Version 0.3 runs one kind of match: a Skirmish with **one seat** and computer houses. The seat
 plays through the [raw interface](#the-raw-interface): it sees what its player's own screen may
-show, gives the game's own orders, and asks the game's read-only questions.
+show, gives the game's own orders, and asks the game's read-only questions. 0.3 adds to 0.2:
+
+- the seat's [score](#score);
+- the [debug commands](#debug-commands);
+- [quick save and load](#quick-save-and-load);
+- the `threat` query, and the static data's targeting inputs ([Data and
+  queries](#data-and-queries)).
+
+An 0.2 client still works against it: only fields and request kinds were added.
 
 ## The server
 
@@ -92,8 +100,10 @@ Every `Response.status` is the server's status after the request.
 | `action` | seat | `IN_GAME` | Checks a batch of actions and stages it for the next `step` (in a realtime match, the next frame) |
 | `observation` | seat or administrator | `IN_GAME`, `ENDED` | What the seat sees now and its reports since its previous observation; once the match has stopped, every playing house's result and why it stopped |
 | `data` | seat or administrator | a match exists | The rules' static tables: types, weapons, warheads, superweapons, names, abilities |
-| `query` | seat | `IN_GAME`, `ENDED` | Pathing, placement, buildable, engage and superweapon-target answers |
-| `debug` | administrator | matches created with `allow_debug` | `state_hash`: the hash of the whole match state, and of each part of it on request |
+| `query` | seat | `IN_GAME`, `ENDED` | Pathing, placement, buildable, engage, threat and superweapon-target answers |
+| `debug` | administrator | matches created with `allow_debug` | `state_hash` (the hash of the whole match state, and of each part of it on request) and the [debug commands](#debug-commands) |
+| `quick_save` | administrator | `IN_GAME`, `ENDED`, stepped matches, no action staged | Keeps the match as it stands in the server's memory, replacing an earlier quick save; returns its frame and state hash |
+| `quick_load` | administrator | a quick save exists | Returns to the quick save, which stays for another load |
 | `quit` | administrator | any | The server answers and exits |
 
 A request that is not allowed (wrong role, wrong status, unknown kind, a `step` over the limit)
@@ -225,10 +235,66 @@ observe keeps the newest 65,536; `report.history_lost` says when older ones were
 ### Data and queries
 
 `data` returns the match's rules as tables whose dense ids hold for its `rules_hash`, and the
-command table as one ability per command and value. `query` answers with the game's own owners:
-whether a unit reaches a cell and how long its pathfinder's route is, which anchors a building may
-take, what the sidebar offers, whether a shooter can engage a target, and whether a superweapon
-may strike a cell. Answers that depend on objects name only objects the seat can read.
+command table as one ability per command and value.
+
+The tables also carry what the game's own target choice reads:
+- **Each type:**
+  - its elite and occupant weapons;
+  - the five `Calculate_Threat_Score` coefficients (resolved with their `[General]` defaults);
+  - `SpecialThreatValue`, `ThreatPosed`, `GuardRange`, naval and land targeting;
+  - `Insignificant`, `LegalTarget`, `DetectDisguise` and passive acquisition.
+- **Each weapon:** `NeverUse`.
+- **Each warhead, per armor:**
+  - its Verses, Ares' `Versus.<armor>` where the game reads one;
+  - whether it may be fired when ordered, fired back with, and chosen by a unit's own scan.
+
+`query` answers with the game's own owners:
+- whether a unit reaches a cell, and how long its pathfinder's route is;
+- which anchors a building may take;
+- what the sidebar offers;
+- whether a shooter can engage a target;
+- whether a superweapon may strike a cell;
+- `threat`: what a seat unit's own Hunt scan (`TechnoClass::Greatest_Threat @ 0x006F8DF0`) makes of up to 256 candidates. Each answer is admitted with its score, or refused, plus the weapon slot it would use. The admitted candidate with the highest score is the one the scan would pick.
+
+Answers that depend on objects name only objects the seat can read. The `threat` score also
+tells the seat whether a visible candidate already aims at the shooter, because that flips one
+of its terms. Protocol 0.3 has one profile and this is part of it; the `fair` profile of a later
+version has no `threat` query.
+
+### Score
+
+`observation.score` is the seat's score.
+- **The game's own counters:** score, kills and losses, built, credits, spent.
+- **Value:** the army's and the structures' value, at the seat's own prices.
+- **The server's bookkeeping from the frames it ran:**
+  - killed and lost value, priced to the dead object's house;
+  - damage dealt and taken;
+  - frames in low power, of idle factories and of idle harvesters;
+  - actions and effective actions per game minute.
+
+`score_type` is `SCORE_TYPE_CURRICULUM` on a map with a `[VeraMiniGame]` section, whose module
+keeps `score` itself, and `SCORE_TYPE_ECONOMY` otherwise. Collected credits, the collection
+rate and repaired value are reserved (fields 26 to 28): the game reports none of them yet.
+
+### Debug commands
+
+In a match created with `allow_debug`, `debug` applies its commands in order, between frames:
+- `create_unit`, `kill_unit`, `set_unit_value`, `add_credits`;
+- `tech_all`, `instant_build`;
+- `end_game`, `set_score`;
+- `reveal_map`, `trigger_action` (any stock or atomic action);
+- `test_process` (hang, crash or exit, to test a client's watchdog).
+
+Each is a recorded service input: a replay holding it applies it again on the same frame. The
+server writes no replay yet; that comes with replays (RFC 0002 phase 4). Results come back in
+`ResponseDebug`, `applied` saying which applied. Drawing debug shapes waits for a renderer (phase 6).
+
+### Quick save and load
+
+`quick_save` keeps the whole match in memory, its modules' state and the seat's pending actions
+and reports included. After `quick_load` the same actions reach the same state hash on every
+frame as before. The seat reads an observation before it may act again. Saving a match to bytes
+(`save_state`, `load_state`) is reserved for a later version.
 
 ## Changing the protocol
 

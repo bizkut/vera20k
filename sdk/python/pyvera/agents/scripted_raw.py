@@ -17,6 +17,7 @@ from __future__ import annotations
 import dataclasses
 from typing import Iterable
 
+from pyvera.lib import matchups as matchups_lib
 from pyvera.lib import remote_controller
 from vera20k_api import api_pb2 as pb
 from vera20k_api import raw_pb2
@@ -168,7 +169,8 @@ class ScriptedRawBot:
     """
 
     def __init__(self, start_raw: raw_pb2.StartRaw | None = None, *,
-                 attack_group: int = 12) -> None:
+                 attack_group: int = 12,
+                 matchups: matchups_lib.Matchups | None = None) -> None:
         self._starts: list[tuple[int, int]] = []
         self._bounds: tuple[int, int, int, int] | None = None
         if start_raw is not None:
@@ -179,6 +181,16 @@ class ScriptedRawBot:
                 self._bounds = (origin.x, origin.y,
                                 origin.x + size.x, origin.y + size.y)
         self._attack_group = attack_group
+        # The rules' Verses both ways, for what to build against the enemy
+        # types seen; None builds the faction's fixed tank and infantry.
+        # Opt-in: Verses alone ignore cost, damage, rate of fire and range,
+        # and the bot it steers lost seeds its fixed choice wins.
+        self._matchups = matchups
+        # Enemy units seen so far, by type: the most of each seen at once.
+        self._enemy_types: dict[str, int] = {}
+        # The game's read-only queries, for target choice
+        # (`matchups_lib.focus_fire`); set by `take_turn`.
+        self._query: matchups_lib.Query | None = None
         self._faction: Faction | None = None
         self._attack_cell: tuple[int, int] | None = None
         self._last_combat_frame = -_ATTACK_REFRESH_FRAMES * 4
@@ -203,6 +215,7 @@ class ScriptedRawBot:
         the turn is production and combat.
         """
         self._update_faction(observation)
+        self._query = controller.query
         raw = observation.raw_data
         ready = raw.player.ready_buildings[0] if raw.player.ready_buildings else None
         if ready is None:
@@ -258,6 +271,7 @@ class ScriptedRawBot:
             self._last_deploy_frame = observation.game_loop
             return [remote_controller.raw_order(
                 'DeployMcv', unit_tags=[mcv.tag])]
+        self._note_enemies(raw)
         building = self._building_order(faction, own, raw, common)
         orders = [building] if building is not None else []
         orders.extend(self._unit_orders(faction, own, raw, common))
@@ -334,11 +348,14 @@ class ScriptedRawBot:
     def _unit_orders(self, faction: Faction, own: list[raw_pb2.Unit],
                      raw: raw_pb2.ObservationRaw,
                      common: raw_pb2.PlayerCommon) -> list[raw_pb2.ActionRawOrder]:
-        """Tanks always; infantry only with money to spare for them."""
+        """Vehicles always; infantry only with money to spare for them.
+        Each is the best counter to the enemy types seen
+        ([`_counter`]), the faction's own tank and infantry before any."""
         orders = []
         for producer, kind, type_name, reserve in (
-                (faction.factory, 'Vehicle', faction.tank, 0),
-                (faction.barracks, 'Infantry', faction.infantry,
+                (faction.factory, 'Vehicle', self._counter(raw.player, 'Vehicle', faction.tank), 0),
+                (faction.barracks, 'Infantry',
+                 self._counter(raw.player, 'Infantry', faction.infantry),
                  _INFANTRY_RESERVE)):
             if not _building_count(own, producer):
                 continue
@@ -355,6 +372,52 @@ class ScriptedRawBot:
             orders.append(
                 remote_controller.raw_order('QueueProduction', type=type_name))
         return orders
+
+    def _note_enemies(self, raw: raw_pb2.ObservationRaw) -> None:
+        """Remember the most enemy units of each type seen at once."""
+        seen: dict[str, int] = {}
+        for unit in raw.units:
+            if (unit.alliance == raw_pb2.ALLIANCE_ENEMY
+                    and unit.category != raw_pb2.UNIT_CATEGORY_BUILDING):
+                seen[unit.unit_type] = seen.get(unit.unit_type, 0) + 1
+        for type_name, count in seen.items():
+            self._enemy_types[type_name] = max(count, self._enemy_types.get(type_name, 0))
+
+    def _counter(self, player: raw_pb2.PlayerRaw, kind: str, default: str) -> str:
+        """What `kind`'s factory builds next: of the armed types its sidebar
+        offers now, the one whose Verses fare best against the enemy types
+        seen (`Matchups.best_counter`); `default` without matchups or before
+        any enemy is seen."""
+        if self._matchups is None or not self._enemy_types:
+            return default
+        matchups = self._matchups
+        candidates = []
+        for option in player.build_options:
+            unit = matchups.types.get(option.type)
+            if (option.factory_kind != kind or not option.enabled or option.at_build_limit
+                    or unit is None or unit.harvester or unit.engineer
+                    or not matchups.weapons(option.type)):
+                continue
+            candidates.append(option.type)
+        if default in candidates:
+            # The faction's own pick wins ties.
+            candidates.remove(default)
+            candidates.insert(0, default)
+        return matchups.best_counter(candidates, self._enemy_types) or default
+
+    def _attack_orders(self, tags: list[int], targets: list[raw_pb2.Unit]
+                       ) -> list[raw_pb2.ActionRawOrder]:
+        """Each unit at the target its Hunt scan prefers among `targets`
+        (`matchups_lib.focus_fire`): a unit that can hurt none of them is
+        not ordered and keeps the game's own target choice. Without the
+        queries, every unit attack-moves to the first target's cell and the
+        game picks."""
+        if self._query is None:
+            cell = (targets[0].cell.x, targets[0].cell.y)
+            return [remote_controller.raw_order('AttackMove', cell=cell, unit_tags=tags)]
+        groups = matchups_lib.focus_fire(self._query, tags, [unit.tag for unit in targets])
+        return [remote_controller.raw_order('Attack', unit_tag=target, unit_tags=shooters)
+                for target, shooters in groups.items()]
 
     def _combat_orders(self, observation: pb.Observation,
                        own: list[raw_pb2.Unit]) -> list[raw_pb2.ActionRawOrder]:
@@ -392,8 +455,7 @@ class ScriptedRawBot:
                 if frame - self._last_combat_frame < _DEFENSE_REFRESH_FRAMES:
                     return []
                 self._last_combat_frame = frame
-                return [remote_controller.raw_order(
-                    'Attack', unit_tag=near[0].tag, unit_tags=tags)]
+                return self._attack_orders(tags, near)
         if not self._attacking or self._attack_cell is None:
             return []
         front = self._front(combat)
@@ -413,8 +475,7 @@ class ScriptedRawBot:
             if frame - self._last_combat_frame < _COMBAT_REFRESH_FRAMES:
                 return []
             self._last_combat_frame = frame
-            return [remote_controller.raw_order(
-                'Attack', unit_tag=enemy[0].tag, unit_tags=tags)]
+            return self._attack_orders(tags, enemy)
         target = self._attack_cell
         if _distance2(front, target) <= _ARRIVED_RADIUS_CELLS ** 2:
             # Nothing in sight where the enemy started: look for what the

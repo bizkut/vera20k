@@ -11,13 +11,18 @@ def run_loop(agents: Sequence, env: environment.Base, max_frames: int = 0,
              max_episodes: int = 0) -> Iterator[tuple]:
     """Play until `max_frames` agent steps or `max_episodes` episodes (0 is
     no limit), yielding each (time steps, actions) transition. Every agent
-    is set up with its spec and reset at each episode's start."""
+    is set up with its spec (and the environment's `services`, when it has
+    them) and reset at each episode's start."""
     total_frames = 0
     total_episodes = 0
     start = time.monotonic()
+    services = getattr(env, 'services', None)
     for agent, observation_spec, action_spec in zip(
             agents, env.observation_spec(), env.action_spec()):
-        agent.setup(observation_spec, action_spec)
+        if services is None:
+            agent.setup(observation_spec, action_spec)
+        else:
+            agent.setup(observation_spec, action_spec, services)
     try:
         while not max_episodes or total_episodes < max_episodes:
             total_episodes += 1

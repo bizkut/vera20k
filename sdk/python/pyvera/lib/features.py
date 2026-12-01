@@ -142,6 +142,14 @@ _FIXED = {
     'player': (len(Player),),
     'score_cumulative': (len(ScoreCumulative),),
 }
+# `map_*` keys: the `MapState` layers, each an int64 [height, width] grid of
+# the cell frame, row y - origin y, column x - origin x.
+_LAYERS = {
+    'map_visibility': 'visibility',
+    'map_ore': 'ore',
+    'map_obstructed': 'obstructed',
+}
+
 _TABLES = {
     'raw_units': len(FeatureUnit),
     'raw_effects': len(Effect),
@@ -157,6 +165,8 @@ def observation_spec() -> dict[str, tuple]:
     spec: dict[str, tuple] = dict(_FIXED)
     spec.update({key: (None, width) for key, width in _TABLES.items()})
     spec['last_actions'] = (None,)
+    # The seat's map (`MapState`), [y, x] from the cell frame's origin.
+    spec.update({key: (None, None) for key in _LAYERS})
     return spec
 
 
@@ -247,6 +257,9 @@ class Features:
         out['last_actions'] = np.array(
             [self.action_ids.get(action.action_id, -1) for action in response.actions],
             dtype=np.int64)
+        height, width = int(self.cell_frame[3]), int(self.cell_frame[2])
+        for key, field in _LAYERS.items():
+            out[key] = _grid(getattr(raw.map_state, field), height, width)
         out['_response_observation'] = _Thunk(response)
         return out
 
@@ -260,6 +273,15 @@ class _Thunk:
 
     def __call__(self) -> pb.ResponseObservation:
         return self._response
+
+
+def _grid(image: raw_pb2.ImageData, height: int, width: int) -> np.ndarray:
+    """An `ImageData` of the cell frame as int64 [height, width]; zeros
+    when the observation left it out."""
+    dtype = {8: np.uint8, 32: np.dtype('<u4')}.get(image.bits_per_pixel)
+    if dtype is None or len(image.data) != height * width * np.dtype(dtype).itemsize:
+        return np.zeros((height, width), dtype=np.int64)
+    return np.frombuffer(image.data, dtype=dtype).reshape(height, width).astype(np.int64)
 
 
 def _table(rows: list[list[int]], width: int) -> np.ndarray:

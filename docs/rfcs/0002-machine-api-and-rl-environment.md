@@ -3,7 +3,7 @@
 | | |
 | --- | --- |
 | RFC version | 0.5.0 |
-| Status | Draft. Phases 1 and 2 are implemented as protocol 0.2 (one seat against computers, raw interface: [protocol](../api/protocol.md)); phase 2's residuals are listed [below](#phase-2-as-built). Phase 0 is measured and written [below](#phase-0-results). Still open from phase 0, each moved to the phase that builds what it needs: the exchange for several seats (its route is compared with a two-process LAN match, the exchange is not built; phase 4), the checkpoint continuation test, and the budgets' targets with the measurements not yet possible (observation time, checkpoint save and load, memory per worker; phase 3) |
+| Status | Draft. Phases 1 to 3 are implemented as protocol 0.3 (one seat against computers, raw interface, the `pyvera` environment and the mini-games: [protocol](../api/protocol.md), [environment](../api/environment.md), [mini-games](../api/mini_games.md)); each phase's residuals are listed below its as-built section ([2](#phase-2-as-built), [3](#phase-3-as-built)). Phase 0 is measured and written [below](#phase-0-results). Still open from phase 0: the exchange for several seats (phase 4) and the budgets' targets (observation time, checkpoint save and load, memory per worker), which are benchmark runs made when asked for |
 | Created | 2026-11-30 |
 | APIs | `vera:api@0.2` (preview) |
 | References | [s2client-proto](https://github.com/Blizzard/s2client-proto), [pysc2](https://github.com/google-deepmind/pysc2), [RFC 0001](0001-wasm-extension-modules.md) |
@@ -644,11 +644,14 @@ Values are the rules' parsed values, read through the production readers, so a m
 | `placement{type, cells[]}` | per cell: valid, in build area, and the foundation's per-cell validity | `placement_preview_for_owner_with_overlays` | 2 |
 | `buildable{}` | types with enabled, cost, build limit, reason when disabled | `build_options_for_owner`, `buildable_by_player` | 2 |
 | `engage{shooter, target}` | `Ok`, `Illegal`, `OutOfRange`, `NoDamage` | `engage_check` (`sim/world/techno_ai/target_scan.rs`, to open) | 2 |
+| `threat{shooter, candidates[]}` | per candidate: whether the shooter's own target scan admits it (and the fire error when not), the weapon slot it would use, and its threat score; `Unknown` for a candidate the seat cannot read | `greatest_threat.rs` (`Evaluate_Candidate @ 0x006F7CA0`, `Calculate_Threat_Score @ 0x0070CD10`), `combat_weapon.rs` (`What_Weapon_Should_I_Use @ 0x006F3330`), `fire_error.rs` (`GetFireError @ 0x006FC0B0`), through a read-only entry (to add) | 3 |
 | `superweapon_target{type, cell}` | whether the cell is a legal target | superweapon owner | 2 |
 | `abilities{unit}` | commands the unit admits now, with the unit and its type echoed | click-resolution code, per unit | 5 |
 | `cursor_action{selection, target}` | what a click would do | seat interface | 5 |
 
 SC2's "ignore resource requirements" flag is honored for `placement` and `buildable`, as a hypothetical answer.
+
+The `threat` score tells the seat one thing it does not see: whether a visible candidate is already aiming at the shooter, because that flips the sign of the `TargetEffectivenessCoefficient` term. That is a named residual of the `training` profile; the `fair` profile has no `threat` query.
 
 Object-dependent answers are given only for cells in sight, as the cursor behaves over shroud. Path answers are the one exception to "no more than sight": they come from the live map, as the unit's own pathfinder would decide, and so can reveal a change the seat has not seen, exactly as ordering a unit there does in the game. The `fair` profile has no path queries.
 
@@ -774,9 +777,58 @@ The package mirrors `pysc2` module for module, so that code and habits carry ove
 | `lib/proto_diff.py`, `image_differencer.py` | same | test helpers |
 | `run_configs/` | same | finds the game binary, the game folder and builds by identity; replay and map paths |
 | `maps/` | same | registry with per-map defaults (players, episode length, `step_mul`, score index and multiplier); unknown and duplicate names are errors; [section 23](#23-maps-and-mini-games) |
-| `agents/` | `base_agent`, `no_op_agent`, `random_agent`, `scripted_agent` | |
+| `agents/` | `base_agent`, `no_op_agent`, `random_agent`, `scripted_agent` | scripted agents choose targets the way the game does (below) |
+| `lib/matchups.py` | none | target choice from the game's own threat scan, below |
 | `bin/` | below | |
 | `tests/` | [QA plan](#qa-plan) | |
+
+**Target choice (`lib/matchups.py`).** The game already decides, for every kind of unit, which targets a unit may attack, with which weapon, and which it prefers. Scripted agents and bots use that decision rather than a second formula of their own. The decision lives in these owners:
+
+- **Which weapon.** `What_Weapon_Should_I_Use @ 0x006F3330` and `GetWeapon @ 0x0070E140` (`sim/combat/combat_weapon.rs`). These give primary or secondary, the elite weapons, deploy fire, and an occupant's weapon in a garrison.
+  - A warhead with Verses 0 against the target's armor gives way to the other weapon.
+  - `NeverUse=` drops the secondary.
+  - A high-flying target takes the weapon whose projectile is `AA=yes`.
+  - Water targets follow `NavalTargeting=`; land cells follow `LandTargeting=`.
+- **Whether it may fire.** `GetFireError @ 0x006FC0B0` and its per-class overrides (`sim/combat/fire_error.rs`) check:
+  - air or ground by `AA=`/`AG=` (Kratos `AAOnly`), naval and land targeting, and range;
+  - cloak and sensors, and mind control, capture and bomb states;
+  - the target's other states.
+- **Which target it prefers.**
+  - Owners: `TechnoClass::Greatest_Threat @ 0x006F8DF0`, `Evaluate_Candidate @ 0x006F7CA0` and `Calculate_Threat_Score @ 0x0070CD10` (`sim/combat/greatest_threat.rs`).
+  - Before scoring, a candidate must pass:
+    - the passive-acquire gate on the selected warhead (Ares `Versus.<armor>.PassiveAcquire`);
+    - `Insignificant=`, `InvisibleInGame=`, `LegalTarget=` and movement zone;
+    - the house and mission masks;
+    - the fire-error probe.
+  - The score is 100000 plus five terms, each weighted by a coefficient of the scorer's type. Each coefficient defaults to the `[General]` key named after it with `Default` appended.
+    - its own warhead's Verses against the candidate's armor (`MyEffectivenessCoefficient`);
+    - the candidate's Verses against its armor, negative when the candidate already targets it (`TargetEffectivenessCoefficient`);
+    - the candidate's `SpecialThreatValue`, plus `[General] EnemyHouseThreatBonus` for an enemy house (`TargetSpecialThreatCoefficient`);
+    - the candidate's health ratio (`TargetStrengthCoefficient`);
+    - its distance beyond the selected weapon's range (`TargetDistanceCoefficient`).
+  - Fire suppression (`Supress=`, `[CombatDamage] FireSupress`) then halves the score near allied buildings.
+
+So the stock dog attacks infantry and nothing else. Its weapon is `BadTeeth` with warhead `ParasiteDog`, whose Verses are 100% for `none`, `flak` and `plate` and 0% for every vehicle and building armor. Every other unit's choice follows the same owners and its own rules, mods included.
+
+The plan:
+
+- **Expose the inputs.** Static data (section 14) adds, per type:
+  - the five coefficients, resolved with their `[General]` defaults;
+  - `SpecialThreatValue`, `ThreatPosed`, `GuardRange`, `NavalTargeting`, `LandTargeting`;
+  - the elite and occupant weapons;
+  - `Insignificant`, `LegalTarget`, `DetectDisguise` and passive acquisition.
+
+  Per weapon it adds `NeverUse` and the projectile's `AA`/`AG`. Per warhead it adds the Ares `Versus.*` ForceFire, Retaliate and PassiveAcquire flags.
+- **Expose the decision.** The `threat` query (section 15) answers for a batch of candidates with the game's own owners, under the seat's gate and a work bound.
+- **`lib/matchups.py`.**
+  - It ranks the visible enemies for each of the seat's units with one batched `threat` query per decision.
+  - It groups units by their chosen target, so a mixed army splits its fire the way each unit's Hunt scan would. The query scores with the Hunt scan (mask 0) whatever the unit's mission: the scan that looks at the whole map, not the Guard or Area Guard scan the unit may be running.
+  - Its static effectiveness table holds Verses both ways: what a type does to an armor, and what it takes back. It is built from the exposed data, for decisions the scan does not make, such as what to build against the enemy types seen. That table is labelled as derived from the rules, not as the game's decision.
+- **Agents.**
+  - `FocusFire` and the macro bot order each group at its best-ranked target.
+  - A unit the scan admits nothing for is not sent into the attack.
+  - The macro bot weighs its production against the enemy types it has seen with the static table.
+  - Units an agent leaves alone keep the game's own auto-acquisition, which none of this changes.
 
 **`bin/` tools and what each produces.**
 
@@ -1021,6 +1073,7 @@ The tests that define done. Rust tests follow the repository's rules (focused, t
 | `spatial_golden_test` | sample points, bundle ties, clicks against the pick, cliffs, bridges over ground, a fallen bridge, low resolution, the stale-camera refusal |
 | `random_agent_test`, soak | random actions over random formats, maps and players: no crash, no refusal the table cannot explain |
 | `easy_scripted_test` | scripted agents reach the published mini-game scores in raw, spatial and feature-unit variants, in the expected number of steps |
+| `matchups_test` | on the retail rules, the `threat` query agrees with the shooter's Hunt-mask `Greatest_Threat` choice in the same state, and a dog's scan admits infantry and refuses vehicles and buildings. The static table's values match the rules' Verses. A scripted mixed army orders each unit only at targets its own scan admits |
 | `host_remote_agent_test` | agent in a windowed game against built-in AI and against another agent, both seat orders, clean teardown |
 | `keyboard_catalog_test` | every catalog command is an action or listed as presentation-only |
 | `seat_interface_parity` | recorded player input produces the same commands through the client before and after each extraction |
@@ -1038,7 +1091,7 @@ Each phase ends with something that runs. Raw-mode training is possible from pha
 | 0. Foundations | The in-process lockstep exchange and its send policy, pinned against a two-process LAN match by hash; what a reset repeats, measured; baseline timings; checkpoint continuation; the remaining open questions | Results written into this RFC, including the lockstep timing table. [Written](#phase-0-results); the exchange with its comparison is carried to phase 4, and the checkpoint continuation test and the budget targets to phase 3, where their code is built |
 | 1. Protocol and server | E1, the start of E9; lifecycle requests; roles; one participant against computers; `game_info`, `ping`, maps; `remote_controller`, `server_process`, `run_configs` | A no-op agent plays a Skirmish against Easy AI to its result, headless, twice, with equal hashes. [Built](#phase-1-as-built) |
 | 2. Raw interface | E3 to E7; sections 6 to 9, 14, 15 without the click queries, `Plan` and `raw_affects_selection` | `timing_test`, `visibility_test`, `paired_world_test`, `gate_consistency_test`, `order_table_test` pass; a scripted raw bot builds a base and wins against Easy AI |
-| 3. Python environment (raw) | `VeraEnv`, specs, `RAW_FUNCTIONS`, agents, the `bin` tools that need no replay or renderer, score, debug with recorded service inputs, checkpoints, the seven mini-games in raw mode and their baselines; the first stage of section 25 | `pysc2`-style agents run; scripted mini-game scores published; a small learner improves on `MoveToBeacon`; a restored checkpoint continues to the same hash at every frame as the match it was taken from |
+| 3. Python environment (raw) | `VeraEnv`, specs, `RAW_FUNCTIONS`, agents and their damage-effectiveness target choice (`lib/matchups.py`), the `bin` tools that need no replay or renderer, score, debug with recorded service inputs, checkpoints, the seven mini-games in raw mode and their baselines; the first stage of section 25 | `pysc2`-style agents run; `matchups_test` passes; scripted mini-game scores published; a small learner improves on `MoveToBeacon`; a restored checkpoint continues to the same hash at every frame as the match it was taken from |
 | 4. Many seats and replays | E2; the barrier, observers, chat; the rest of E8; `save_replay`, `start_replay`, `replay_info`; the raw label contract; replay tools | `multi_player_test`, `replay_obs_test`, `replay_verify` pass; replays convert to raw samples; a two-process LAN match's replay driven through the exchange reaches its recorded hashes |
 | 5. Seat interface | E10 part by part; interface observations and actions; `Plan`; `abilities` and `cursor_action` queries; `raw_affects_selection`; the interface track | `seat_interface_parity` for every part; `keyboard_catalog_test`; the windowed game plays unchanged |
 | 6. Spatial interface | E11; layers, spatial actions, `FUNCTIONS`, human renderer; the camera variants of the mini-games | Every test of the QA plan for capabilities through this phase passes (converter, live-match and RGB cases run at their own phases); a person plays a match through `renderer_human` |
@@ -1129,6 +1182,67 @@ What implementing changed in the plan, and what phase 2 leaves:
 - **Seat facts from the launch.** The seat's color comes from its launch row
   (`Game_GetLinkedColor @ 0x0069A310`); an official map's title and limits come from the Choose
   Map list.
+
+### Phase 3 as built
+
+Protocol 0.3 adds, to the one-seat raw interface:
+- the seat's score;
+- the debug commands;
+- quick save and load;
+- the `threat` query, and the static data's targeting inputs.
+
+`pyvera` adds the environment (`VeraEnv`, specs, raw functions, agents, `run_loop`), the
+Gymnasium adapter, `SubprocVecEnv` with its watchdog, a PPO learner, the evaluation ladder and
+the tools that need no replay or renderer. The seven mini-games are maps with an embedded module.
+
+| Part | Where | Note |
+| --- | --- | --- |
+| Score | `api/src/raw/score.rs` | Section 13's fields; Curriculum on a map with `[VeraMiniGame]` |
+| Debug | `src/sim/debug_service.rs`, `api/src/session.rs` | `DebugServiceInput`: each command a recorded service input (`RecordedServiceInput::Debug`, `ReplayLog::apply_debug`) through the atomic actions |
+| Checkpoints | `src/sim/checkpoint.rs`, `api/src/session.rs` | `Simulation::checkpoint` with every module's save form, controller, log and client outbox; `quick_save`/`quick_load` keep the seat's ledger, reports, events and score. A restored checkpoint reaches the same hash at every frame, a mini-game's module included |
+| Target choice | `src/sim/combat/greatest_threat.rs` (`prepare_scan`, `hunt_threats`), `Simulation::threat_scores_for`, `api/src/raw/query.rs` | The `threat` query: the shooter's own Hunt scan over named candidates, through `Greatest_Threat`'s preamble and `Evaluate_Candidate`, read-only (its Scenario draws dropped, the cell Dummy's stamps detached) |
+| Environment | `pyvera.env`, `pyvera.lib.{features,actions,matchups}`, `pyvera.maps`, `pyvera.agents`, `pyvera.bin` | [Environment](../api/environment.md) |
+| Mini-games | `sdk/examples/minigames`, `tools/minigame_maps.py`, `sdk/python/pyvera/maps/mini_games/` | [Mini-games](../api/mini_games.md), with the baselines |
+
+What implementing changed in the plan, and what phase 3 leaves:
+
+- **Mini-games as built.** The scenario was tuned so the scripted agents beat random by a wide
+  margin:
+  - The beacon lies 3 to 8 cells from the GI, which walks about 0.4 cells a second.
+  - Markers stand in for crates: parked civilian cars of the neutral house.
+  - The dogs sleep until found.
+  - The computer is kept undefeated by a `Defeat` decision, not by an object of its own.
+  - Matches run with Short Game off, so a house of units alone is not defeated.
+  - `CollectOre` counts only the credits miners unload.
+- **Target choice is the game's.** `lib/matchups.py` asks the `threat` query instead of scoring
+  Verses itself (section 22).
+  - With it, `FocusFire`'s mean scores over the same ten episodes (`bin.agent --seed 7`) rose
+    against focusing the weakest enemy in sight: `FindAndDefeatDogs` 5.9 → 9.4, `DefeatRhinos`
+    8.7 → 14.9, `DefeatConscriptsAndTerrorists` 32.6 → 78.1.
+  - The macro bot won 11 of 14 Alamo seeds (Allied and Soviet, seeds 1 to 7) against Easy AI.
+  - The static Verses table's counter production made the macro bot lose seeds its fixed choice
+    won, so it is opt-in (`raw_bot_match --counters`). Verses alone ignore cost, damage, rate of
+    fire and range.
+- **The `threat` score's residual.** It tells the seat whether a visible candidate already aims
+  at the shooter. It is part of 0.3's one profile; the `fair` profile has no `threat` query.
+- **The learner** improves on `MoveToBeacon`, from a mean score of 0.42 over its first 400
+  episodes to 8.98 over its last 328, in 400,000 steps. On the ladder it scores 9.60, against
+  scripted 9.30 and random 0.30 ([mini-games](../api/mini_games.md#learner)).
+  MoveToBeacon's reward is sparse for a learner: a GI needs many consistent decisions to reach a
+  beacon. The learner trains on a coarser point grid (`point_resolution`) and longer decisions
+  (`step_mul` 16).
+- **Not delivered:**
+  - **Collected credits, collection rate and repaired value** (score fields 26 to 28) are
+    reserved. The game reports none of them: refinery income goes through `give_tiberium` and
+    repairs make no event.
+  - **`save_state`/`load_state`** (bytes) are reserved. The stock snapshot path reseeds the RNG
+    and runs the player-load resets, so it does not continue a match exactly; quick save does.
+  - **Debug `draw`** waits for a renderer (phase 6).
+  - **The server writes no replay** until phase 4, so its debug commands are recorded inputs
+    that no file holds yet.
+  - **`benchmark_observe`, `mem_leak_check` and `check_apm`** stay with the replay tooling
+    (phases 4 and 7), as the parity matrix places them.
+  - **The `fair` profile** and the per-request profile check come with phase 8.
 
 ### Phase 0 results
 
@@ -1229,3 +1343,4 @@ A LAN match starts from its measured response time instead (`initial_multiplayer
 | 0.3.1 | 2026-11-30 | Final pass. Command dispatch order stated as one rule. Build identity wording. The local operator's credential for the windowed seat. Batch validation apart from admission. Scope of the two visibility tests. One-house map reveal named. Phase gates for tools, tests and the raw camera |
 | 0.4.0 | 2026-12-01 | Phases 0 and 1. Protocol 0.1 implemented: the `vera20k-api` crate, `vera20k-server`, `sdk/python` (`vera20k_api`, `pyvera`). Phase 0 results added: timings, what a reset repeats, snapshot cost, the lockstep route in one process compared with a two-process LAN match, and the send-policy table. Open questions 2, 4 and 13 answered, 1, 3 and 12 in part. Phase gates moved: E2 and the exchange's LAN comparison to phase 4; the checkpoint continuation test and the budget targets to phase 3. Changes found by implementing: the protocol folder is `api/proto/vera20k_api`; `generate_map` and random-map setups wait for the process-assets owner (E9); a stopped match reports `END_REASON_GAME` or `END_REASON_LOOP_LIMIT` until the finer reasons have a source; realtime uses the network frame-rate rows; an uploaded map never replaces another map's name |
 | 0.5.0 | 2026-12-02 | Phase 2. Protocol 0.2: the raw interface for one seat (`raw.proto`; `action`, `data`, `query`; observations, reports, `start_raw`). Engine work E3 to E7 as built, the seat's sidebar strip, and the residuals [listed](#phase-2-as-built) |
+| 0.6.0 | 2026-12-03 | Phase 3. Protocol 0.3: score, debug commands as recorded service inputs, quick save and load, the `threat` query and the static data's targeting inputs. `pyvera`'s environment, Gymnasium adapter, vector environment with watchdog, PPO learner, evaluation ladder and tools; the seven mini-games with baselines. Target choice by the game's own scan (`lib/matchups.py`) added to the plan and built. Residuals [listed](#phase-3-as-built) |

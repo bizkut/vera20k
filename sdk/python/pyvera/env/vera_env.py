@@ -13,6 +13,10 @@ multiplied by `score_multiplier`. The first step has reward 0 and discount
 0; a terminated last step has discount 0, and a truncated one keeps
 `discount` unless `discount_zero_after_timeout`.
 
+`map_name` is a `pyvera.maps` name or `Map`: a mini-game's own defaults
+(players, `step_mul`, episode length, score column, options) fill whatever
+the caller leaves as None.
+
 Matches are created without the debug surface; `allow_debug` opts in (an
 administrator's tools: state hashes, debug commands).
 """
@@ -24,12 +28,38 @@ from typing import Any, Sequence
 
 import numpy as np
 
-from pyvera import run_configs
+from pyvera import maps, run_configs
 from pyvera.env import environment
 from pyvera.env.enums import Difficulty
 from pyvera.lib import actions as actions_lib
 from pyvera.lib import features, remote_controller
+from pyvera.lib import matchups as matchups_lib
 from vera20k_api import api_pb2 as pb, raw_pb2
+
+
+class Services:
+    """What `VeraEnv` offers its agents beyond the specs (`BaseAgent.
+    services`): the current match's static tables and its read-only
+    queries. Both follow the environment from match to match."""
+
+    def __init__(self, env: 'VeraEnv') -> None:
+        self._env = env
+
+    @property
+    def static_data(self) -> raw_pb2.ResponseData:
+        """The match's `RequestData`: unit types, weapons, warheads,
+        superweapons, names and abilities, fixed for its rules hash."""
+        return self._env._static_data
+
+    @property
+    def matchups(self) -> 'matchups_lib.Matchups':
+        """`pyvera.lib.matchups.Matchups` over the static data."""
+        return self._env._matchups
+
+    def query(self, queries: Sequence[raw_pb2.Query]) -> raw_pb2.ResponseQuery:
+        """`RequestQuery` now, between steps: pathing, placement,
+        buildable, engage, threat."""
+        return self._env.controller.query(queries)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -49,31 +79,38 @@ class Bot:
 class VeraEnv(environment.Base):
     """A match of `map_name` for one `Agent` and any number of `Bot`s."""
 
-    def __init__(self, *, map_name: str, players: Sequence[Agent | Bot],
-                 step_mul: int = 8, game_steps_per_episode: int = 0,
-                 score_index: int = -1, score_multiplier: float = 1.0,
+    def __init__(self, *, map_name: str | maps.Map,
+                 players: Sequence[Agent | Bot] | None = None,
+                 step_mul: int | None = None, game_steps_per_episode: int | None = None,
+                 score_index: int | None = None, score_multiplier: float | None = None,
                  discount: float = 1.0, discount_zero_after_timeout: bool = False,
                  random_seed: int | None = None,
                  options: pb.GameOptions | None = None,
                  action_delay_frames: int = 0,
                  allow_debug: bool = False,
                  run_config: run_configs.RunConfig | None = None) -> None:
+        spec = map_name if isinstance(map_name, maps.Map) else maps.get(map_name)
+        if players is None:
+            players = [Agent(country=spec.country)] + [Bot() for _ in range(spec.players - 1)]
+        step_mul = spec.step_mul if step_mul is None else step_mul
         agents = [player for player in players if isinstance(player, Agent)]
         if len(agents) != 1:
             # Several seats in one match are RFC 0002 phase 4.
             raise ValueError('VeraEnv plays exactly one Agent')
         if step_mul < 1:
             raise ValueError('step_mul must be at least 1')
-        self._map_name = map_name
+        self._map = spec
         self._players = list(players)
         self._step_mul = step_mul
-        self._game_steps = game_steps_per_episode
-        self._score_index = score_index
-        self._score_multiplier = score_multiplier
+        self._game_steps = (spec.game_steps_per_episode if game_steps_per_episode is None
+                            else game_steps_per_episode)
+        self._score_index = spec.score_index if score_index is None else score_index
+        self._score_multiplier = (spec.score_multiplier if score_multiplier is None
+                                  else score_multiplier)
         self._discount = discount
         self._discount_zero_after_timeout = discount_zero_after_timeout
         self._random = random.Random(random_seed)
-        self._options = options
+        self._options = spec.options() if options is None else options
         self._action_delay = action_delay_frames
         self._allow_debug = allow_debug
         self._server = (run_config or run_configs.get()).start()
@@ -86,6 +123,10 @@ class VeraEnv(environment.Base):
         self._features: features.Features | None = None
         self._functions: actions_lib.Functions | None = None
         self._fresh: pb.ResponseObservation | None = None
+        self._match_info: dict[str, Any] = {}
+        self._static_data = raw_pb2.ResponseData()
+        self._matchups: matchups_lib.Matchups | None = None
+        self.services = Services(self)
         # The first match loads now, so the specs are known before `reset`.
         self._fresh = self._start_match()
 
@@ -97,6 +138,18 @@ class VeraEnv(environment.Base):
     def action_spec(self) -> list[actions_lib.Functions]:
         assert self._functions is not None
         return [self._functions]
+
+    @property
+    def match_info(self) -> dict[str, Any]:
+        """What identifies the current match, for episode logs: build and
+        protocol, rules hash, map and its SHA-256, seed, the resolved
+        players, the interface and its step settings."""
+        return dict(self._match_info)
+
+    def reseed(self, seed: int) -> None:
+        """Draw the next matches' seeds from `seed`; the match already
+        loaded for the next `reset` keeps its own."""
+        self._random = random.Random(seed)
 
     @property
     def controller(self) -> remote_controller.RemoteController:
@@ -165,20 +218,48 @@ class VeraEnv(environment.Base):
                     pb.PLAYER_TYPE_COMPUTER, country=player.country,
                     difficulty=int(player.difficulty)))
         request = remote_controller.create_request(
-            self._map_name, setups, random_seed=self._random.randrange(1, 2**31),
+            self._map.name, setups, random_seed=self._random.randrange(1, 2**31),
             allow_debug=self._allow_debug, options=self._options)
+        if self._map.path is not None:
+            request.ClearField('installed_map')
+            request.map_data.name = self._map.path.name
+            request.map_data.data = self._map.data()
         if self._game_steps:
             # The server truncates too, so the last observation is its own.
             request.max_game_loops = self._game_steps
         request.action_delay_frames = self._action_delay
         created = controller.create_game(request)
         player_id = controller.join_game(created.seat_tokens[0]).player_id
-        data = controller.data(unit_types=True, abilities=True)
+        data = controller.data(unit_types=True, weapons=True, warheads=True,
+                               superweapons=True, names=True, abilities=True)
+        if data.rules_hash != self._static_data.rules_hash or self._matchups is None:
+            self._static_data = data
+            self._matchups = matchups_lib.Matchups(data)
         self._functions = actions_lib.raw_functions(data.abilities)
         self._action_functions = {}
-        start_raw = controller.game_info().start_raw
+        info = controller.game_info()
+        start_raw = info.start_raw
+        self._match_info = {
+            'build': info.build.game_version,
+            'api': info.build.api_version,
+            'rules_hash': f'{info.rules_hash:016x}',
+            'map': info.map.name,
+            'map_sha256': info.map.sha256,
+            'seed': info.random_seed,
+            'players': [
+                {'id': player.player_id, 'type': pb.PlayerType.Name(player.type),
+                 'country': player.country,
+                 'difficulty': pb.Difficulty.Name(player.difficulty)}
+                for player in info.player_info if player.type != pb.PLAYER_TYPE_UNSPECIFIED],
+            'interface': 'raw',
+            'step_mul': self._step_mul,
+            'game_steps_per_episode': self._game_steps,
+            'action_delay_frames': info.action_delay_frames,
+        }
         self._features = features.Features(
             data, start_raw, player_id, self._action_functions)
+        if self._map.warmup_frames:
+            controller.step(self._map.warmup_frames)
         return controller.observe()
 
     def _issue(self, calls: Sequence[actions_lib.FunctionCall]) -> None:

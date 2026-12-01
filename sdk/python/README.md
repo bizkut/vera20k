@@ -5,8 +5,9 @@ Python client for VERA20k's machine API ([RFC 0002](../../docs/rfcs/0002-machine
 it, give orders and read its result. It is to VERA20k what `pysc2`'s `lib` and `run_configs` are to
 StarCraft II.
 
-This is the raw interface for one seat against computer houses. The `pysc2`-style environment
-arrives with the RFC's phase 3.
+This is the raw interface for one seat against computer houses, with a `pysc2`-style
+environment over it ([environment](../../docs/api/environment.md)) and seven
+[mini-games](../../docs/api/mini_games.md).
 
 | Package | Contents |
 | --- | --- |
@@ -15,10 +16,17 @@ arrives with the RFC's phase 3.
 | `pyvera.lib.remote_controller` | Every request as a method, with typed errors; `raw_order` builds a command row by name |
 | `pyvera.lib.server_process` | Starts `vera20k-server` and holds the administrator's connection |
 | `pyvera.run_configs` | Finds the server program and the game folder |
-| `pyvera.agents.scripted_raw` | A scripted raw bot: builds a base from what its seat sees, trains tanks and attacks |
+| `pyvera.env` | `VeraEnv`, `run_loop`, the Gymnasium adapter (`gym`, the `gym` extra) and `SubprocVecEnv` with its watchdog |
+| `pyvera.lib.features`, `actions` | The observation arrays and the raw function table |
+| `pyvera.lib.matchups` | Target choice by the game's own threat scan (`focus_fire`), and the rules' Verses both ways |
+| `pyvera.maps` | The map registry: the seven mini-games (shipped in `pyvera/maps/mini_games/`) and installed maps |
+| `pyvera.agents` | `base_agent`, `no_op_agent`, `random_agent`, the mini-games' `scripted_agent`s and the PPO learner (`ppo`, the `learn` extra) |
+| `pyvera.agents.scripted_raw` | A scripted raw bot: builds a base from what its seat sees, trains tanks and infantry, and attacks with each unit at the target its Hunt scan prefers |
 | `pyvera.bin.noop_match` | Plays a match in which the seat does nothing, then plays it again (`restart_game`, or a new server) and checks both end in the same state |
 | `pyvera.bin.raw_bot_match` | Plays the scripted bot against a computer and exits 0 when it wins |
 | `pyvera.bin.timing` | Times server start, match creation, restart and stepping |
+| `pyvera.bin.agent`, `evaluate`, `train_ppo` | Runs an agent; the fixed evaluation ladder; trains the PPO learner |
+| `pyvera.bin.gen_actions`, `gen_data`, `valid_actions`, `map_list`, `installed_maps` | The function table, the static data, the action count, the registry and the installation's maps |
 
 ## Setup
 

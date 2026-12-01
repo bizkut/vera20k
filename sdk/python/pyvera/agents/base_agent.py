@@ -15,10 +15,16 @@ class BaseAgent:
         self.steps = 0
         self.obs_spec: dict[str, tuple] | None = None
         self.action_spec: actions.Functions | None = None
+        # What the environment offers its agents beyond the specs, when it
+        # offers it (`VeraEnv.services`): the match's static tables and the
+        # read-only queries. None in an environment without them.
+        self.services: Any = None
 
-    def setup(self, obs_spec: dict[str, tuple], action_spec: actions.Functions) -> None:
+    def setup(self, obs_spec: dict[str, tuple], action_spec: actions.Functions,
+              services: Any = None) -> None:
         self.obs_spec = obs_spec
         self.action_spec = action_spec
+        self.services = services
 
     def reset(self) -> None:
         self.episodes += 1
