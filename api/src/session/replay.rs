@@ -55,7 +55,12 @@ impl Recording {
     /// Start the replay of the frame-0 `scenario`, built from `launch`, as
     /// the windowed game starts an offline Skirmish's
     /// (`MatchDiagnostics::get_or_begin_replay`, `retain_replay_startup`).
-    pub(super) fn begin(scenario: &HeadlessScenario, launch: &SkirmishLaunchSession) -> Self {
+    pub(super) fn begin(
+        scenario: &HeadlessScenario,
+        launch: &SkirmishLaunchSession,
+        asset_selection: Option<vera20k_core::mod_launch::ReplayAssetSelection>,
+        rules_digest: &str,
+    ) -> Self {
         let mut log = ReplayLog::new(ReplayHeader::for_match(
             scenario.sim(),
             &scenario.runtime.resources.rules,
@@ -68,7 +73,11 @@ impl Recording {
             &scenario.source,
             scenario.map.ini.content_hash(),
             SIM_TICK_MS,
-            ReplayStartOptions::default(),
+            ReplayStartOptions {
+                asset_selection,
+                rules_digest: Some(rules_digest.to_owned()),
+                ..Default::default()
+            },
         ) {
             Ok(startup) => {
                 log.startup = Some(Box::new(startup));
@@ -400,6 +409,7 @@ impl Session {
                         build_matches: log.build.as_ref() == Some(&current),
                         rules_hash: log.header.rules_hash,
                         has_interface_track: log.interface_track.is_some(),
+                        rules_digest: startup.rules_digest().unwrap_or_default().to_owned(),
                         ..Default::default()
                     }
                 }
@@ -421,9 +431,15 @@ impl Session {
         ) {
             return self.wrong_status(id, "start_replay");
         }
+        // Loading may succeed before a later replay validation fails.
+        let mut ra2 = super::Ra2Selection::new(vera20k_core::util::ra2_launch::enabled());
         let started = self.build_replay(connection, &request);
         let response = match started {
             Ok(game) => {
+                if let Err(error) = self.retire_game() {
+                    return self.refuse(id, error);
+                }
+                ra2.commit();
                 let response = proto::ResponseStartReplay {
                     participant_player_ids: participants(&game),
                     game_loops: game
@@ -577,6 +593,36 @@ impl Session {
             lockstep_timing: None,
             seat_timeout: None,
             observer_token: String::new(),
+            data: startup.asset_selection().map(|selection| {
+                use vera20k_core::util::{
+                    ares_launch::AresSetting, kratos_launch::KratosSetting,
+                    npatch_launch::NpatchSetting,
+                };
+                proto::GameData {
+                    mod_folder: selection
+                        .source_dir()
+                        .map(|path| path.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
+                    ares: match selection.ares() {
+                        AresSetting::Auto => None,
+                        AresSetting::On => Some(true),
+                        AresSetting::Off => Some(false),
+                    },
+                    kratos: match selection.kratos() {
+                        KratosSetting::Auto => None,
+                        KratosSetting::On => Some(true),
+                        KratosSetting::Off => Some(false),
+                    },
+                    npatch: match selection.npatch() {
+                        NpatchSetting::Auto => None,
+                        NpatchSetting::On => Some(true),
+                        NpatchSetting::Off => Some(false),
+                    },
+                    ra2_mode: Some(selection.ra2()),
+                }
+            }),
+            asset_selection: startup.asset_selection().cloned(),
+            rules_digest: startup.rules_digest().unwrap_or_default().to_owned(),
         };
         let interface_labels = tracked_labels(&log);
         Ok(Game {
@@ -728,7 +774,7 @@ impl Session {
             Ok(game_loop) => Ok(game_loop),
             Err(panic) => {
                 self.set_game(None);
-                self.assets = None;
+                self.invalidate_assets();
                 Err(format!(
                     "the replay failed: {}; it was dropped",
                     panic_text(&panic)

@@ -354,7 +354,7 @@ struct SelectedAudioPair {
 }
 
 /// The media-pack branch selected by active `Init_Mix_Files @ 0x00530460`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum MediaArchiveMode {
     /// Normal startup uses the current media index plus one in `%02d` names.
     Numbered { media_index: i32 },

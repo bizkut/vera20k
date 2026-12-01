@@ -72,7 +72,7 @@ sim-world-c-o = [
 sim-world-p-s = ["sim::world::p", "sim::world::q", "sim::world::r", "sim::world::s"]
 sim-world-t-z = ["sim::world"]
 sim-world-techno = ["sim::world::techno"]
-util = ["util"]
+util = ["util", "mod_files", "mod_additions"]
 
 [features]
 # Forwarded by the client only for an explicitly requested browser build.

@@ -5,6 +5,7 @@ import json
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 
 from pyvera.bin import replay_actions
 from pyvera.lib import remote_controller
@@ -117,3 +118,51 @@ def test_decision_labels_use_exact_observation_and_legacy_labels_keep_interval(
     assert samples[1]['observation']['alert_frames'] == [1, 3]
     assert samples[2]['observation']['action_frames'] == [2]
     assert samples[2]['observation']['alert_frames'] == [1, 3]
+
+
+def test_modded_match_replay_requires_the_recorded_mod(retail_server, tmp_path):
+    mod = tmp_path / 'mod'
+    mod.mkdir()
+    manifest = mod / 'mod.ini'
+    manifest.write_text('[Mod]\nName=API test\n')
+    rules = mod / 'MPBattleMD.ini'
+    rules.write_text('[AMCV]\nStrength=1777\n')
+
+    controller = retail_server.controller
+    request = remote_controller.create_request(
+        'XMP29U2.MAP',
+        [remote_controller.player_setup(pb.PLAYER_TYPE_PARTICIPANT),
+         remote_controller.player_setup(pb.PLAYER_TYPE_COMPUTER, difficulty=pb.DIFFICULTY_EASY)],
+        random_seed=4)
+    request.data.CopyFrom(pb.GameData(mod_folder=str(mod)))
+    created = controller.create_game(request)
+    seat = controller.join_game(created.seat_tokens[0]).player_id
+    digest = controller.game_info().rules_digest
+    assert digest
+    assert next(unit.strength for unit in controller.data().unit_types
+                if unit.name == 'AMCV') == 1777
+    controller.step(8)
+    replay = controller.save_replay()
+    assert controller.replay_info(replay).rules_digest == digest
+    controller.leave()
+
+    controller.start_replay(replay, observed_player_id=seat)
+    assert controller.game_info().rules_digest == digest
+    assert next(unit.strength for unit in controller.data().unit_types
+                if unit.name == 'AMCV') == 1777
+    controller.step(8)
+    controller.leave()
+
+    rules.write_text('[AMCV]\nStrength=1778\n')
+    assert controller.replay_info(replay).game_loops == 8
+    with pytest.raises(remote_controller.RequestError) as changed:
+        controller.start_replay(replay, observed_player_id=seat)
+    assert changed.value.response.error == pb.ResponseStartReplay.LOAD_FAILED
+
+    rules.unlink()
+    manifest.unlink()
+    mod.rmdir()
+    assert controller.replay_info(replay).game_loops == 8
+    with pytest.raises(remote_controller.RequestError) as missing:
+        controller.start_replay(replay, observed_player_id=seat)
+    assert missing.value.response.error == pb.ResponseStartReplay.LOAD_FAILED
