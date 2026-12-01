@@ -23,6 +23,7 @@
 
 use vera20k_core::headless_scenario::HeadlessScenario;
 use vera20k_core::rules::ruleset::RuleSet;
+use vera20k_core::sim::combat::TargetKind;
 use vera20k_core::sim::command::{Command, CommandEnvelope};
 use vera20k_core::sim::ext_modules::CommandLabel;
 use vera20k_core::sim::intern::InternedId;
@@ -94,6 +95,24 @@ pub(crate) fn labels(
         if let Some(action) = house_action {
             last = None;
             labels.push(label(Some(action), Vec::new(), String::new()));
+            continue;
+        }
+        // Row 4 is an attack-move to a cell (`order_commands`: no target, the
+        // cell as destination). A force-attack-move at a target, or to an
+        // object, is another command the row cannot send.
+        if let Command::AttackMove {
+            ref target,
+            ref destination,
+            ..
+        } = command.payload
+            && !(target.is_none() && matches!(destination, Some(TargetKind::Cell(..))))
+        {
+            last = None;
+            labels.push(label(
+                None,
+                Vec::new(),
+                "AttackMove: a target or destination row 4 does not send".to_owned(),
+            ));
             continue;
         }
         let command_label = sim.command_label(rules, &command.payload);

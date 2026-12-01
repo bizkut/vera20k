@@ -2810,16 +2810,20 @@ mod tests {
             let mut session = session(&retail_dir());
             let seat = start(&mut session, 3);
             step(&mut session, 1);
+            // A construction yard, for a building the strip completes.
+            let mcv = mcv(&mut session);
+            deploy(&mut session, mcv);
+            step(&mut session, 120);
             let cell = {
                 let game = session.game.as_ref().expect("a match");
                 let sim = game.scenario.sim();
-                let mcv = sim.entities().owned_ids(
+                let yard = sim.entities().owned_ids(
                     game.seat.house,
-                    vera20k_core::map::entities::EntityCategory::Unit,
+                    vera20k_core::map::entities::EntityCategory::Structure,
                 )[0];
-                let entity = sim.entities().get(mcv).expect("the seat's unit");
+                let entity = sim.entities().get(yard).expect("the seat's yard");
                 proto::CellPoint {
-                    x: u32::from(entity.position.rx()) + 4,
+                    x: u32::from(entity.position.rx()) + 6,
                     y: u32::from(entity.position.ry()),
                 }
             };
@@ -2838,25 +2842,48 @@ mod tests {
                 send(&mut session, true, debug);
             }
             step(&mut session, 1);
-            let infantry = ["E1", "E2"].into_iter().find(|kind| {
-                let act = request::Request::Action(proto::RequestAction {
-                    actions: vec![proto::Action {
-                        action_id: 1,
-                        action: Some(proto::action::Action::Order(proto::ActionRawOrder {
-                            command: 9,
-                            value: Some(proto::action_raw_order::Value::Type((*kind).into())),
-                            ..Default::default()
-                        })),
-                    }],
-                });
-                matches!(
-                    send(&mut session, false, act).response,
-                    Some(response::Response::Action(answer))
-                        if answer.result[0].code() == proto::ActionResultCode::ActionResultSuccess
-                )
-            });
-            assert!(infantry.is_some(), "the seat trains no infantry");
-            step(&mut session, 600);
+            /// Queue the first of `kinds` the seat's sidebar takes.
+            fn queue(session: &mut Session, kinds: [&str; 2]) -> bool {
+                kinds.into_iter().any(|kind| {
+                    let act = request::Request::Action(proto::RequestAction {
+                        actions: vec![proto::Action {
+                            action_id: 1,
+                            action: Some(proto::action::Action::Order(proto::ActionRawOrder {
+                                command: 9,
+                                value: Some(proto::action_raw_order::Value::Type(kind.into())),
+                                ..Default::default()
+                            })),
+                        }],
+                    });
+                    matches!(
+                        send(session, false, act).response,
+                        Some(response::Response::Action(answer))
+                            if answer.result[0].code()
+                                == proto::ActionResultCode::ActionResultSuccess
+                    )
+                })
+            }
+            assert!(
+                queue(&mut session, ["E1", "E2"]),
+                "the seat trains no infantry"
+            );
+            step(&mut session, 1);
+            assert!(
+                queue(&mut session, ["GAPOWR", "NAPOWR"]),
+                "the seat builds no power plant"
+            );
+            step(&mut session, 2500);
+            let alerts = |observation: &proto::ResponseObservation| -> Vec<i32> {
+                let raw = observation
+                    .observation
+                    .as_ref()
+                    .unwrap()
+                    .raw_data
+                    .as_ref()
+                    .unwrap();
+                raw.alerts.iter().map(|alert| alert.kind).collect()
+            };
+            let live_alerts = alerts(&observe(&mut session));
             let saved = save_replay(&mut session, true);
             let log = vera20k_core::sim::replay::ReplayLog::decode_json(&saved.data).unwrap();
             let commands: Vec<CommandEnvelope> = log
@@ -2881,14 +2908,16 @@ mod tests {
                     },
                 )
                 .collect();
-            assert_eq!(rows, [9], "the seat's QueueProduction alone");
+            // The seat's deploy and two QueueProductions; never the strip's
+            // PLACE (row 27).
+            assert_eq!(rows, [6, 9, 9]);
 
             // A windowed player's repair click is a native record whose
             // header names the house and the frame it executes.
             let barracks = game.scenario.sim().entities().owned_ids(
                 house,
                 vera20k_core::map::entities::EntityCategory::Structure,
-            )[0];
+            )[1];
             let mut record = CommandRecord::encode(0, seat as i32, 0, &[]).unwrap();
             RepairRecord {
                 house_id: seat as i8,
@@ -2909,6 +2938,39 @@ mod tests {
                 labels[0].action.as_ref().and_then(|a| a.action.as_ref()),
                 Some(proto::action::Action::Order(order)) if order.command == 14
             ));
+
+            // A force-attack-move at a cell has a target and no destination:
+            // row 4 sends the other way round, so it is no row-4 label.
+            let attack_move = CommandEnvelope::new(
+                house,
+                5,
+                vera20k_core::sim::command::Command::AttackMove {
+                    entity_id: barracks,
+                    target: Some(vera20k_core::sim::combat::TargetKind::Cell(40, 40)),
+                    destination: None,
+                },
+            );
+            let labels = raw::labels::labels(&game.scenario, &[house], &[attack_move]);
+            assert!(labels[0].action.is_none());
+            assert!(labels[0].unrepresentable.starts_with("AttackMove"));
+
+            // Played back as the seat, the strip publishes the same alerts,
+            // and its PLACE again changes nothing the recording holds.
+            send(
+                &mut session,
+                true,
+                request::Request::LeaveGame(proto::RequestLeaveGame {}),
+            );
+            start_replay(&mut session, saved.data.clone(), Some(seat));
+            step(&mut session, 10_000);
+            let replayed = observe(&mut session);
+            assert_eq!(replayed.end_reason(), proto::EndReason::ReplayEnd);
+            assert_eq!(alerts(&replayed), live_alerts);
+            // The power plant's completion is among them.
+            assert!(
+                live_alerts.contains(&(proto::AlertKind::ConstructionComplete as i32)),
+                "{live_alerts:?}"
+            );
         });
     }
 }

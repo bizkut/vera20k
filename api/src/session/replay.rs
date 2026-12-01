@@ -527,11 +527,23 @@ impl Session {
                     &houses,
                     playback.cursor.next_commands(),
                 ));
-                // The cursor plays with the effects the game's own verifier
-                // gives it (`ReplayRunner::verify`).
+                // The recording seat's sidebar strip, as the live match lent
+                // it: its completions publish the same alerts. The strip's
+                // own PLACE records come from the recording, and the cursor
+                // drops the ones it issues again (`take_due_replay_commands`).
+                // Another observed house has no strip.
+                let sim = game.scenario.sim();
+                let strip = (sim.session().current_house() == Some(game.seat.house))
+                    .then(|| sim.production().factories().strip_visits(game.seat.house))
+                    .unwrap_or_default();
+                let mut clear_request = |_: vera20k_core::sim::intern::InternedId| {};
+                let mut effects = FrameEffects::default()
+                    .with_production_strip(&strip)
+                    .with_production_request_cleared(&mut clear_request);
+                let playback = game.playback.as_mut().expect("a replay");
                 let played = playback
                     .cursor
-                    .advance(&mut game.scenario.runtime, &mut FrameEffects::empty());
+                    .advance(&mut game.scenario.runtime, &mut effects);
                 let output = match played {
                     Ok(Some(output)) => output,
                     Ok(None) => {
