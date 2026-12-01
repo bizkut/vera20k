@@ -61,6 +61,27 @@ class FullyConv(nn.Module):
         return (self.function(dense), point.flatten(1), self.value(dense).squeeze(-1))
 
 
+def gae(rewards: torch.Tensor, values: torch.Tensor, dones: torch.Tensor,
+        valid: torch.Tensor, next_value: torch.Tensor, next_done: torch.Tensor,
+        gamma: float, lam: float) -> torch.Tensor:
+    """Generalized advantage estimates for a rollout of [step, env]
+    tensors. `dones[step]` says the observation at `step` began a new
+    episode; `next_value` and `next_done` are those of the observation after
+    the last step. A step `valid` marks 0 (its worker was replaced) has no
+    outcome: its advantage is 0, and the step before it bootstraps from the
+    value of the state it reached, so no invented ending leaks backwards."""
+    steps = rewards.shape[0]
+    advantages = torch.zeros_like(rewards)
+    last = torch.zeros_like(next_value)
+    for step in reversed(range(steps)):
+        following = next_value if step == steps - 1 else values[step + 1]
+        not_done = 1.0 - (next_done if step == steps - 1 else dones[step + 1])
+        delta = rewards[step] + gamma * following * not_done - values[step]
+        last = (delta + gamma * lam * not_done * last) * valid[step]
+        advantages[step] = last
+    return advantages
+
+
 @dataclasses.dataclass
 class Config:
     steps: int = 200_000
@@ -134,6 +155,7 @@ class PPO:
         updates = max(1, config.steps // (config.rollout * count))
         started = time.monotonic()
         for update in range(updates):
+            valid.fill_(1.0)
             for step in range(config.rollout):
                 grids_buffer[step], dones[step] = grids, done
                 with torch.no_grad():
@@ -165,14 +187,8 @@ class PPO:
                         on_episode(info['episode'])
             with torch.no_grad():
                 next_value = self.model(grids)[2]
-            advantages = torch.zeros_like(rewards)
-            last = torch.zeros(count, device=device)
-            for step in reversed(range(config.rollout)):
-                following = next_value if step == config.rollout - 1 else values[step + 1]
-                not_done = 1.0 - (done if step == config.rollout - 1 else dones[step + 1])
-                delta = rewards[step] + config.gamma * following * not_done - values[step]
-                last = delta + config.gamma * config.gae_lambda * not_done * last
-                advantages[step] = last
+            advantages = gae(rewards, values, dones, valid, next_value, done,
+                             config.gamma, config.gae_lambda)
             returns = advantages + values
             flat = lambda tensor: tensor.reshape((-1,) + tensor.shape[2:])  # noqa: E731
             batch = [flat(t) for t in (grids_buffer, functions, points, log_probs,

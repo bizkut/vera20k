@@ -146,6 +146,12 @@ class VeraEnv(environment.Base):
         players, the interface and its step settings."""
         return dict(self._match_info)
 
+    @property
+    def server_pid(self) -> int | None:
+        """The process id of the game server this environment owns, for a
+        supervisor that must stop it (`SubprocVecEnv`)."""
+        return self._server.pid if self._server is not None else None
+
     def reseed(self, seed: int) -> None:
         """Draw the next matches' seeds from `seed`; the match already
         loaded for the next `reset` keeps its own."""

@@ -90,6 +90,11 @@ class VeraGymEnv(gymnasium.Env):
         self._length = 0
 
     @property
+    def server_pid(self) -> int | None:
+        """The game server's process id (`VeraEnv.server_pid`)."""
+        return self._env.server_pid
+
+    @property
     def function_names(self) -> list[str]:
         return [function.name for function in self._functions]
 

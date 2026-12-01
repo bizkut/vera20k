@@ -8,9 +8,9 @@ watchdog (RFC 0002 section 22). Needs the `gym` extra.
     observations, infos = envs.reset(seed=1)
     observations, rewards, terminated, truncated, infos = envs.step(actions)
 
-Each worker owns one environment, and so its own game server. A worker that
-does not answer within `step_timeout` seconds, or dies, is killed and
-replaced; its episode ends there with no result invented for it: that step
+Each worker owns one environment, and so its own game server, whose process
+id the worker reports when it starts. A worker that does not answer within
+`step_timeout` seconds, or dies, is killed with that server and replaced; its episode ends there with no result invented for it: that step
 reports `truncated`, reward 0 and `info['discarded']`, with the
 replacement's first observation, and a learner should not train on that
 step (`pyvera.agents.ppo` masks it). After `MAX_REPLACEMENTS` failed
@@ -26,6 +26,8 @@ from __future__ import annotations
 
 import json
 import multiprocessing
+import os
+import signal
 import time
 from multiprocessing.connection import Connection
 from pathlib import Path
@@ -40,6 +42,9 @@ MAX_REPLACEMENTS = 3
 
 def _worker(connection: Connection, make_env: Callable[[], gymnasium.Env]) -> None:
     env = make_env()
+    # The supervisor stops the environment's own process (its game server)
+    # when it has to kill this worker, which then runs no cleanup.
+    connection.send(('server_pid', getattr(env, 'server_pid', None)))
     try:
         while True:
             command, value = connection.recv()
@@ -65,6 +70,14 @@ class _Worker:
         self.process = context.Process(target=_worker, args=(child, make_env), daemon=True)
         self.process.start()
         child.close()
+        self.server_pid: int | None = None
+
+    def started(self, timeout: float) -> None:
+        """Wait for the environment to be made and learn its server's
+        process id; raises TimeoutError or EOFError when it is not."""
+        if not self.connection.poll(timeout):
+            raise TimeoutError('start')
+        _, self.server_pid = self.connection.recv()
 
     def call(self, command: str, value: Any, timeout: float) -> Any:
         """The worker's answer; raises TimeoutError or EOFError when it gives
@@ -75,10 +88,17 @@ class _Worker:
         return self.connection.recv()
 
     def kill(self) -> None:
+        """Stop the worker and the process its environment started."""
         if self.process.is_alive():
             self.process.kill()
         self.process.join(timeout=10)
         self.connection.close()
+        if self.server_pid is not None:
+            try:
+                os.kill(self.server_pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+            self.server_pid = None
 
 
 class SubprocVecEnv:
@@ -93,7 +113,15 @@ class SubprocVecEnv:
         self._step_timeout = step_timeout
         self._start_timeout = start_timeout
         self._log_path = Path(log_path) if log_path is not None else None
+        # Started together, then each awaited: the servers start in parallel.
         self._workers = [_Worker(self._context, make_env) for _ in range(count)]
+        try:
+            for worker in self._workers:
+                worker.started(start_timeout)
+        except BaseException:
+            for worker in self._workers:
+                worker.kill()
+            raise
         self.observation_space, self.action_space = self._workers[0].call(
             'spaces', None, start_timeout)
         self.count = count
@@ -178,6 +206,7 @@ class SubprocVecEnv:
             self.restarts += 1
             self._workers[index] = _Worker(self._context, self._make_env)
             try:
+                self._workers[index].started(self._start_timeout)
                 observation, info = self._workers[index].call(
                     'reset', None, self._start_timeout)
             except (TimeoutError, EOFError, OSError) as failure:

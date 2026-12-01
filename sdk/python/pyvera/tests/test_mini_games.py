@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import functools
 import os
+import subprocess
 import time
 
 import gymnasium
@@ -31,6 +32,16 @@ class _Hangs(gymnasium.Env):
         self._hang_after = hang_after
         self._die = die
         self._steps = 0
+        # Stands in for the game server an environment starts.
+        self._server = subprocess.Popen(['sleep', '600'])
+
+    @property
+    def server_pid(self) -> int:
+        return self._server.pid
+
+    def close(self) -> None:
+        self._server.kill()
+        self._server.wait()
 
     def reset(self, *, seed=None, options=None):
         self._steps = 0
@@ -52,7 +63,10 @@ def test_the_watchdog_replaces_a_hung_worker_and_discards_its_episode(tmp_path):
         envs.reset()
         _, rewards, _, truncated, _ = envs.step([0, 0])
         assert rewards.tolist() == [1.0, 1.0] and not truncated.any()
+        servers = [worker.server_pid for worker in envs._workers]
         observations, rewards, terminated, truncated, infos = envs.step([0, 0])
+        # The hung environments' servers are stopped with their workers.
+        assert all(_gone(pid) for pid in servers)
         # Both hung: each is replaced, its episode cut short and not scored.
         assert envs.restarts == 2
         assert rewards.tolist() == [0.0, 0.0]
@@ -63,6 +77,17 @@ def test_the_watchdog_replaces_a_hung_worker_and_discards_its_episode(tmp_path):
         _, rewards, _, truncated, _ = envs.step([0, 0])
         assert rewards.tolist() == [1.0, 1.0] and not truncated.any()
     assert log.read_text().count('"discarded": true') == 2
+
+
+def _gone(pid: int) -> bool:
+    """Whether process `pid` has exited, within ten seconds."""
+    for _ in range(100):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        time.sleep(0.1)
+    return False
 
 
 def test_the_watchdog_replaces_a_worker_that_died_between_steps():

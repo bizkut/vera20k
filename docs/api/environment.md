@@ -78,9 +78,10 @@ Needs the `gym` extra (`pip install -e "sdk/python[gym]"`).
 - **`pyvera.env.vec_env.SubprocVecEnv(make_env, count, step_timeout=60, start_timeout=180,
   log_path=None)`**
   - Runs each environment, and so each server, in its own process.
-  - A worker that does not answer within `step_timeout`, or dies, is killed and replaced. Its
-    episode ends with no result invented (`truncated`, reward 0, `info['discarded']`); the PPO
-    learner does not train on that step. Three failed replacements in a row raise.
+  - A worker that does not answer within `step_timeout`, or dies, is killed and replaced,
+    together with the game server it started. Its episode ends with no result invented
+    (`truncated`, reward 0, `info['discarded']`). The PPO learner neither trains on that step
+    nor lets it reach the steps before it. Three failed replacements in a row raise.
   - `log_path` appends one JSON line per finished episode (its `info['episode']`) or discarded
     one (the reason).
 

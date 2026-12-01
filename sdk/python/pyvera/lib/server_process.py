@@ -97,6 +97,11 @@ class ServerProcess:
             HOST, self.port, admin_token=self.admin_token if admin else None,
             timeout_seconds=timeout_seconds)
 
+    @property
+    def pid(self) -> int | None:
+        """The server's process id while it runs."""
+        return self._process.pid if self._process is not None else None
+
     def close(self) -> None:
         """Ask the server to quit; stop the process if it does not."""
         if self._controller is not None:
