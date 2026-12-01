@@ -427,13 +427,24 @@ fn admit(request: &Request, address: SocketAddr, admin_token: &str) -> Result<bo
     }
 }
 
-/// True for the requests that may carry a map file.
-fn carries_map(request: &proto::Request) -> bool {
+/// True for the requests that may carry a map or replay file, up to the
+/// message limit ([`MAX_MESSAGE_BYTES`]) rather than [`MAX_REQUEST_BYTES`];
+/// the session checks each file against its own 32 MiB.
+fn carries_upload(request: &proto::Request) -> bool {
+    use proto::replay_source::Replay;
     use proto::request::Request as Kind;
     use proto::request_create_game::Map;
+    let replay_data = |source: &Option<proto::ReplaySource>| {
+        matches!(
+            source.as_ref().and_then(|source| source.replay.as_ref()),
+            Some(Replay::ReplayData(_))
+        )
+    };
     match &request.request {
         Some(Kind::SaveMap(_)) => true,
         Some(Kind::CreateGame(create)) => matches!(create.map, Some(Map::MapData(_))),
+        Some(Kind::StartReplay(start)) => replay_data(&start.replay) || start.map_data.is_some(),
+        Some(Kind::ReplayInfo(info)) => replay_data(&info.replay),
         _ => false,
     }
 }
@@ -521,7 +532,7 @@ fn serve(
                     reply,
                 })?
             }
-            Ok(request) if bytes.len() > MAX_REQUEST_BYTES && !carries_map(&request) => {
+            Ok(request) if bytes.len() > MAX_REQUEST_BYTES && !carries_upload(&request) => {
                 let reason = format!("the request is larger than {MAX_REQUEST_BYTES} bytes");
                 exchange(&mut socket, events, |reply| Event::Unreadable {
                     reason,

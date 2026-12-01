@@ -1,3 +1,5 @@
+#[path = "src/build_hash.rs"]
+mod build_hash;
 #[path = "src/app/shell_network_setup/network_build.rs"]
 mod network_build;
 #[path = "src/ice_build.rs"]
@@ -29,69 +31,20 @@ fn main() {
 }
 
 /// `VERA20K_NETWORK_BUILD`, which decides with the package version which
-/// builds play together (docs/Networking.md, "Build check"). A package version
-/// alone cannot identify two different development builds. Hash portable
-/// source inputs (`network_build::add_source`), never paths on the build
-/// machine, retail data, credentials or timestamps, and every enabled Cargo
-/// feature but the test groups, the browser's thread pool and the Android
-/// library's fallback fonts (`network_build::add_features`). The same source
-/// and features therefore give the same hash on every platform.
+/// builds play together (docs/Networking.md, "Build check"), and
+/// `VERA20K_SOURCE_BUILD`, which names a replay's build: the checkout's build
+/// hash with and without the game's features (src/build_hash.rs).
 fn multiplayer_build_identity() {
-    use std::path::{Path, PathBuf};
-    fn sources(directory: &Path, files: &mut Vec<PathBuf>) {
-        for entry in std::fs::read_dir(directory).expect("read build source directory") {
-            let entry = entry.expect("read build source entry");
-            let kind = entry.file_type().expect("read build source type");
-            if kind.is_dir() {
-                sources(&entry.path(), files);
-            } else if kind.is_file() && !entry.file_name().to_string_lossy().starts_with('.') {
-                // Compiled lookup tables and shader sources are inputs too.
-                // Restricting this walk to Rust misses include_bytes!/include_str!.
-                files.push(entry.path());
-            }
-        }
-    }
-    let root =
-        PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("Cargo manifest directory"));
-    let mut files = Vec::new();
-    for directory in ["src", "services/relay-protocol/src"] {
-        println!("cargo::rerun-if-changed={directory}");
-        sources(&root.join(directory), &mut files);
-    }
-    for file in [
-        "Cargo.toml",
-        "Cargo.lock",
-        "src/Cargo.toml",
-        "build.rs",
-        "services/relay-protocol/Cargo.toml",
-    ] {
-        println!("cargo::rerun-if-changed={file}");
-        files.push(root.join(file));
-    }
-    files.sort();
-    let mut input = b"VERA20k multiplayer build v1\0".to_vec();
-    for file in files {
-        network_build::add_source(
-            &mut input,
-            &file
-                .strip_prefix(&root)
-                .expect("source below root")
-                .to_string_lossy(),
-            &std::fs::read(&file).expect("read multiplayer build source"),
-        );
-    }
-    // The MIX is binary; hash its raw identity instead of normalizing CRLF
-    // as the source walk does. The runtime checks these exact release bytes.
-    for (name, _, digest) in ice_build::identities(&root.join("Terrain")) {
-        network_build::add_source(&mut input, &format!("Terrain/{name}"), sha256::digest_hex(digest).as_bytes());
-    }
-    let variables = std::env::vars().map(|(name, _)| name);
-    for feature in network_build::add_features(&mut input, variables) {
-        println!("cargo::rerun-if-env-changed={feature}");
-    }
-    println!(
-        "cargo::rustc-env=VERA20K_NETWORK_BUILD={}",
-        sha256::sha256_hex(&input)
+    let root = std::path::PathBuf::from(
+        std::env::var_os("CARGO_MANIFEST_DIR").expect("Cargo manifest directory"),
+    );
+    println!("cargo::rerun-if-changed=src/build_hash.rs");
+    build_hash::emit(
+        &root,
+        &[
+            ("VERA20K_NETWORK_BUILD", true),
+            ("VERA20K_SOURCE_BUILD", false),
+        ],
     );
 }
 

@@ -685,6 +685,21 @@ pub struct ReplayHeader {
     pub rules_hash: u64,
 }
 
+impl ReplayHeader {
+    /// The header of a replay of `sim`'s match at `tick_hz` frames a second,
+    /// with the rules hash of `rules` (`RuleSet::simulation_config_hash`).
+    pub fn for_match(sim: &Simulation, rules: &RuleSet, tick_hz: u32) -> Self {
+        Self {
+            pixel_conversion_bounds: sim.session().pixel_conversion_bounds(),
+            version: REPLAY_VERSION,
+            tick_hz,
+            seed: sim.session().seed(),
+            map_name: sim.session().map_name().to_owned(),
+            rules_hash: rules.simulation_config_hash(),
+        }
+    }
+}
+
 /// How often normal play's diagnostic log records the state hash: after every
 /// 15th frame, by tick number, and after the frame that ends the match. A
 /// fixed frame count, never wall time, so any run of the same commands hashes
@@ -692,6 +707,15 @@ pub struct ReplayHeader {
 /// replay verification can hash every frame instead
 /// ([`Simulation::hash_state_every`](crate::sim::world::Simulation::hash_state_every)).
 pub const PLAY_HASH_INTERVAL: std::num::NonZeroU64 = std::num::NonZeroU64::new(15).unwrap();
+
+/// How often an offline match hashes its state for the replay log: every
+/// 300th tick, about five seconds at GameSpeed 1, and after the frame that
+/// ends the match. Only the replay log's diagnostic checks read it, and
+/// replay verification compares only the ticks the log recorded; on a large
+/// map with many houses one hash costs more than a frame's budget. Network
+/// matches keep [`PLAY_HASH_INTERVAL`].
+pub const OFFLINE_REPLAY_HASH_INTERVAL: std::num::NonZeroU64 =
+    std::num::NonZeroU64::new(300).unwrap();
 
 /// App service inputs which change scenario state between ordinary frames.
 /// These replay the existing native owners; wall time and media stay outside sim.
@@ -815,6 +839,9 @@ pub struct ReplayTick {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReplayLog {
     pub header: ReplayHeader,
+    /// The build that recorded the log, when its writer named it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<ReplayBuild>,
     /// Present only for a self-contained, freshly constructed authored match.
     /// Diagnostic segments without a fresh launch record commands and hashes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -827,10 +854,103 @@ pub struct ReplayLog {
     ending: Option<ReplayEnding>,
 }
 
+/// The build that recorded a replay (RFC 0002 section 17): the package
+/// version, the checkout's source build hash (`VERA20K_SOURCE_BUILD`,
+/// src/build_hash.rs, set by the writer's crate) and the engine's enabled
+/// features. Builds that differ in any of them may play the same commands
+/// differently.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplayBuild {
+    pub game_version: String,
+    pub source_build: String,
+    pub engine_features: String,
+}
+
+impl ReplayBuild {
+    /// This build, given the source build hash its crate's build script set.
+    pub fn current(source_build: &str) -> Self {
+        Self {
+            game_version: crate::util::version::GAME_VERSION.to_owned(),
+            source_build: source_build.to_owned(),
+            engine_features: crate::util::version::ENGINE_FEATURES.to_owned(),
+        }
+    }
+}
+
+impl std::fmt::Display for ReplayBuild {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "VERA20k {} (source build {}, engine features [{}])",
+            self.game_version, self.source_build, self.engine_features
+        )
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct ReplayEnding {
     state_hash: u64,
     terminal_score_snapshot: Option<crate::sim::score::TerminalScoreSnapshot>,
+    /// Each non-passive house's result where the log ends, by house index;
+    /// metadata for a reader that does not play the log (RFC 0002
+    /// `replay_info`), never compared on playback.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    house_results: Vec<ReplayHouseResult>,
+}
+
+/// Whether a replay records `tick_result`'s frame. The frame tail always
+/// emits a hash on a completed terminal frame, including Cooperative's result
+/// without a score snapshot. Suspended prefixes leave both the frame commit
+/// and hash for the resumed tail.
+pub fn records_frame(tick_result: &crate::sim::world::TickResult) -> bool {
+    tick_result.frame_committed || tick_result.state_hash.is_some()
+}
+
+/// A house's result where a replay ends ([`ReplayLog::house_results`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplayHouseResult {
+    /// The house's index in the house list.
+    pub house: u32,
+    pub outcome: ReplayHouseOutcome,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReplayHouseOutcome {
+    Undecided,
+    Victory,
+    Defeat,
+}
+
+/// Each non-passive house's result now: its win and lose flags, and for the
+/// session's own house the result the session admitted, which clears the
+/// win flag.
+pub fn house_results(sim: &Simulation) -> Vec<ReplayHouseResult> {
+    use crate::sim::house_state::HouseOutcomeKind;
+    let local = sim.session().current_house();
+    let admitted = sim.session().outcome_request();
+    sim.houses()
+        .in_order()
+        .enumerate()
+        .filter(|(_, house)| !house.multiplay_passive())
+        .map(|(index, house)| {
+            let outcome = match admitted {
+                Some(HouseOutcomeKind::Victory) if Some(house.name()) == local => {
+                    ReplayHouseOutcome::Victory
+                }
+                Some(HouseOutcomeKind::Defeat) if Some(house.name()) == local => {
+                    ReplayHouseOutcome::Defeat
+                }
+                _ if house.has_won() => ReplayHouseOutcome::Victory,
+                _ if house.has_lost() || house.is_defeated() => ReplayHouseOutcome::Defeat,
+                _ => ReplayHouseOutcome::Undecided,
+            };
+            ReplayHouseResult {
+                house: u32::try_from(index).unwrap_or(u32::MAX),
+                outcome,
+            }
+        })
+        .collect()
 }
 
 pub const REPLAY_VERSION: u32 = 6;
@@ -838,13 +958,10 @@ const REPLAY_STARTUP_VERSION: u32 = 6;
 
 mod blueprint;
 use crate::sim::anim_class::effect_anims_presented;
-use crate::sim::anim_class::present_effect_anims;
 use crate::sim::campaign_carry_over::restore_campaign_carry_over;
-use crate::sim::movement::path_batch::batch_path_searches;
 use crate::sim::movement::path_batch::path_batch_stats;
 use crate::sim::native_identity::native_identity_prefix_checkpoint;
 use crate::sim::superweapon::chrono_screen::step_chrono_screen;
-use crate::sim::world::batch_target_scans;
 #[cfg(any(test, feature = "test-support"))]
 use crate::sim::world::install_fixture_path_grid;
 use crate::sim::world::restore_replay_startup;
@@ -1078,10 +1195,24 @@ impl ReplayLog {
     pub fn new(header: ReplayHeader) -> Self {
         Self {
             header,
+            build: None,
             startup: None,
             ticks: Vec::new(),
             initial_scenario_services: Vec::new(),
             ending: None,
+        }
+    }
+
+    /// Refuse a log another build recorded, or one that names no build,
+    /// naming both: a different build may play the same commands differently
+    /// (RFC 0002 section 17).
+    pub fn check_build(&self, current: &ReplayBuild) -> Result<()> {
+        match &self.build {
+            Some(build) if build == current => Ok(()),
+            Some(build) => anyhow::bail!("the replay was recorded by {build}; this is {current}"),
+            None => anyhow::bail!(
+                "the replay names no build; this is {current}, and only replays it recorded play here"
+            ),
         }
     }
 
@@ -1090,7 +1221,15 @@ impl ReplayLog {
             (self.startup.is_some() && !sim.has_suspended_frame()).then(|| ReplayEnding {
                 state_hash: sim.state_hash(),
                 terminal_score_snapshot: sim.terminal_score_snapshot().cloned(),
+                house_results: house_results(sim),
             });
+    }
+
+    /// Each non-passive house's result where a finished log ends.
+    pub fn house_results(&self) -> Option<&[ReplayHouseResult]> {
+        self.ending
+            .as_ref()
+            .map(|ending| ending.house_results.as_slice())
     }
 
     fn validate_ending(&self, sim: &Simulation) -> Result<()> {
@@ -1107,6 +1246,18 @@ impl ReplayLog {
             );
         }
         Ok(())
+    }
+
+    /// Record a frame the match ran, as normal play does: its admitted
+    /// commands and its hash, when it committed or hashed ([`records_frame`]).
+    pub fn record_frame(&mut self, output: &mut crate::sim::world::SimFrameOutput) {
+        if records_frame(&output.tick) {
+            self.record_tick(
+                output.tick.tick,
+                output.take_admitted_commands(),
+                output.tick.state_hash,
+            );
+        }
     }
 
     pub fn record_tick(
@@ -1209,7 +1360,7 @@ impl ReplayLog {
         Ok((replay, crate::util::sha256::sha256_hex(&bytes)))
     }
 
-    pub(crate) fn decode_json(bytes: &[u8]) -> Result<Self> {
+    pub fn decode_json(bytes: &[u8]) -> Result<Self> {
         // Use only version fields before decoding the startup/session shape.
         #[derive(Deserialize)]
         struct Version {
@@ -1450,6 +1601,20 @@ impl ReplayPlayback {
         std::mem::take(&mut self.initial_effects)
     }
 
+    /// The last frame the replay holds.
+    pub fn last_tick(&self) -> Option<u64> {
+        self.replay.ticks.last().map(|tick| tick.tick)
+    }
+
+    /// The commands the next [`Self::advance`] admits, as recorded: read
+    /// them before the frame, while their objects still stand.
+    pub fn next_commands(&self) -> &[CommandEnvelope] {
+        self.replay
+            .ticks
+            .get(self.index)
+            .map_or(&[], |tick| tick.commands.as_slice())
+    }
+
     pub fn recorded_final_hash(&self) -> Option<u64> {
         self.replay
             .ending
@@ -1585,14 +1750,6 @@ impl ReplayPlayback {
     }
 }
 
-fn prepare_authored_replay_world(sim: &mut Simulation) {
-    batch_path_searches(&mut sim.path_batch);
-    batch_target_scans(&mut sim.scan_batch);
-    present_effect_anims(&mut sim.effect_anims);
-    sim.separate_turn_streams(true);
-    sim.sleep_idle_objects_in_match();
-}
-
 impl ReplayRunner {
     /// Reconstruct with the same authored loader and playback cursor as the client.
     pub fn verify(
@@ -1608,7 +1765,7 @@ impl ReplayRunner {
         // batches before recording frame zero. They change movement and
         // acquisition timing and are hashed. Presentation anims change the
         // unique ids later objects take.
-        prepare_authored_replay_world(&mut loaded.runtime.simulation);
+        loaded.runtime.simulation.prepare_for_play();
         let mut playback = ReplayPlayback::prepare(
             &mut loaded.runtime,
             std::sync::Arc::new(replay.clone()),
@@ -1631,18 +1788,15 @@ impl ReplayRunner {
         frames: u32,
     ) -> Result<ReplayLog> {
         let sim = &mut scene.runtime.simulation;
-        prepare_authored_replay_world(sim);
+        sim.prepare_for_play();
         sim.hash_state_every(std::num::NonZeroU64::MIN);
         let tick_hz = crate::util::fixed_math::RA2_LOGIC_FRAMES_PER_SECOND;
         let tick_ms = crate::headless_scenario::SIM_TICK_MS;
-        let mut log = ReplayLog::new(ReplayHeader {
-            version: REPLAY_VERSION,
+        let mut log = ReplayLog::new(ReplayHeader::for_match(
+            sim,
+            &scene.runtime.resources.rules,
             tick_hz,
-            seed: sim.session().seed(),
-            map_name: sim.session().map_name().to_owned(),
-            rules_hash: scene.runtime.resources.rules.simulation_config_hash(),
-            pixel_conversion_bounds: sim.session().pixel_conversion_bounds(),
-        });
+        ));
         log.startup = Some(Box::new(ReplayStartup::capture(
             &scene.runtime,
             launch,

@@ -704,6 +704,9 @@ pub(super) struct CommandRequest {
     pub(super) other: u64,
     pub(super) cell: Option<(u16, u16)>,
     pub(super) id: i32,
+    /// The row's plain value, where it takes one: the factory kind of rows
+    /// 10, 27 and 31 (`FACTORY_KINDS` index), 1 on and 0 off for row 28.
+    pub(super) value: Option<u8>,
 }
 
 /// The request of a command the receiver executes; `None` for one without
@@ -727,6 +730,7 @@ pub(super) fn command_request(
             other,
             cell,
             id: -1,
+            value: None,
         })
     };
     let house = |number, cell, id| {
@@ -736,6 +740,13 @@ pub(super) fn command_request(
             other: 0,
             cell,
             id,
+            value: None,
+        })
+    };
+    let kind = |number, category| {
+        Some(CommandRequest {
+            value: Some(crate::sim::production::factory_kind_index(category)),
+            ..house(number, None, -1)?
         })
     };
     // A MegaMission token: an object goes to `other`, a cell to `cell`.
@@ -800,16 +811,20 @@ pub(super) fn command_request(
             other: 0,
             cell: Some((rx, ry)),
             id: -1,
+            value: None,
         }),
         Command::QueueProduction { type_id } => house(9, None, techno(type_id)),
-        Command::SuspendProduction { .. } => house(10, None, -1),
+        Command::SuspendProduction { category } => kind(10, category),
         Command::CancelProductionByType {
             type_id,
             all: false,
         } => house(11, None, techno(type_id)),
         Command::CancelProductionByType { type_id, all: true } => house(30, None, techno(type_id)),
-        Command::CycleProducerFocus { .. } => house(31, None, -1),
-        Command::SetBuildingOnLine { entity_id, .. } => request(28, entity_id, 0, None),
+        Command::CycleProducerFocus { category } => kind(31, category),
+        Command::SetBuildingOnLine { entity_id, on } => Some(CommandRequest {
+            value: Some(u8::from(on)),
+            ..request(28, entity_id, 0, None)?
+        }),
         Command::ArchiveObject {
             entity_id,
             target_id,
@@ -873,7 +888,7 @@ pub(super) fn command_request(
             let (other, cell) = token(destination);
             request(26, entity_id, other, cell)
         }
-        Command::PlaceProducedMobile { .. } => house(27, None, -1),
+        Command::PlaceProducedMobile { category } => kind(27, category),
         Command::SynchronizedRecord { ref record } => {
             let command = house_record_command(
                 playfield_bounds,
@@ -897,6 +912,53 @@ pub(super) fn command_request(
             )
         }
         _ => None,
+    }
+}
+
+/// A command as a row of the order table (RFC 0001 appendix 8.3), for a
+/// replay's labels (RFC 0002 section 17).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandLabel {
+    /// The row number.
+    pub number: i32,
+    /// The objects the command is for; none for a house-wide row.
+    pub actors: Vec<u64>,
+    /// The target object, 0 for none.
+    pub object: u64,
+    /// The target cell.
+    pub cell: Option<(u16, u16)>,
+    /// The type a house-wide row names: a `TypeHandle` index, or for row 19
+    /// a superweapon index; −1 for none.
+    pub type_index: i32,
+    /// The row's plain value: the factory kind of rows 10, 27 and 31, 1 on
+    /// and 0 off for row 28.
+    pub value: Option<u8>,
+}
+
+impl Simulation {
+    /// `command` as the order table's row its house's player would send, the
+    /// way `Commanded` reads it; `None` for a command no row expresses
+    /// (selection, cheer, diplomacy, Planning Mode, Ares' paid superweapon
+    /// steps).
+    pub fn command_label(&self, rules: &RuleSet, command: &Command) -> Option<CommandLabel> {
+        let request = command_request(
+            self.playfield_bounds(),
+            self.playfield_size_height(),
+            &self.interner,
+            &self.session,
+            &self.houses,
+            self.resolved_terrain.as_ref(),
+            rules,
+            command,
+        )?;
+        Some(CommandLabel {
+            number: request.number,
+            actors: request.actors,
+            object: request.other,
+            cell: request.cell,
+            type_index: request.id,
+            value: request.value,
+        })
     }
 }
 

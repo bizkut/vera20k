@@ -789,6 +789,15 @@ pub struct ExecutedAction {
     pub unit_tags: ::prost::alloc::vec::Vec<u64>,
     #[prost(uint64, tag = "5")]
     pub sequence: u64,
+    /// In a replay these are the labels (RFC 0002 section 17): the commands
+    /// the observed house's player sent, as the order table's rows, with
+    /// `action_id` 0. A command no row expresses, or one whose row the label
+    /// cannot rebuild, has no `action` and names the command here instead.
+    #[prost(string, tag = "6")]
+    pub unrepresentable: ::prost::alloc::string::String,
+    /// In a replay: the house whose player sent it.
+    #[prost(uint32, optional, tag = "7")]
+    pub player_id: ::core::option::Option<u32>,
 }
 /// An action the game refused when it executed it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
@@ -1754,7 +1763,7 @@ pub struct Request {
     pub id: u32,
     #[prost(
         oneof = "request::Request",
-        tags = "1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 17, 18, 19, 20"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20"
     )]
     pub request: ::core::option::Option<request::Request>,
 }
@@ -1769,6 +1778,8 @@ pub mod request {
         JoinGame(super::RequestJoinGame),
         #[prost(message, tag = "3")]
         RestartGame(super::RequestRestartGame),
+        #[prost(message, tag = "4")]
+        StartReplay(super::RequestStartReplay),
         #[prost(message, tag = "5")]
         LeaveGame(super::RequestLeaveGame),
         #[prost(message, tag = "6")]
@@ -1790,7 +1801,11 @@ pub mod request {
         Data(super::RequestData),
         #[prost(message, tag = "14")]
         Query(super::RequestQuery),
+        #[prost(message, tag = "15")]
+        SaveReplay(super::RequestSaveReplay),
         /// Any time
+        #[prost(message, tag = "16")]
+        ReplayInfo(super::RequestReplayInfo),
         #[prost(message, tag = "17")]
         AvailableMaps(super::RequestAvailableMaps),
         #[prost(message, tag = "18")]
@@ -1819,7 +1834,7 @@ pub struct Response {
     pub status: i32,
     #[prost(
         oneof = "response::Response",
-        tags = "1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 17, 18, 19, 20"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20"
     )]
     pub response: ::core::option::Option<response::Response>,
 }
@@ -1833,6 +1848,8 @@ pub mod response {
         JoinGame(super::ResponseJoinGame),
         #[prost(message, tag = "3")]
         RestartGame(super::ResponseRestartGame),
+        #[prost(message, tag = "4")]
+        StartReplay(super::ResponseStartReplay),
         #[prost(message, tag = "5")]
         LeaveGame(super::ResponseLeaveGame),
         #[prost(message, tag = "6")]
@@ -1853,6 +1870,10 @@ pub mod response {
         Data(super::ResponseData),
         #[prost(message, tag = "14")]
         Query(super::ResponseQuery),
+        #[prost(message, tag = "15")]
+        SaveReplay(super::ResponseSaveReplay),
+        #[prost(message, tag = "16")]
+        ReplayInfo(super::ResponseReplayInfo),
         #[prost(message, tag = "17")]
         AvailableMaps(super::ResponseAvailableMaps),
         #[prost(message, tag = "18")]
@@ -1975,6 +1996,9 @@ pub struct RequestCreateGame {
     /// admitted (RFC 0002 section 5, "D"). 0: the next frame.
     #[prost(uint32, tag = "13")]
     pub action_delay_frames: u32,
+    /// Keep the match's replay for `save_replay`. Left out: kept.
+    #[prost(bool, optional, tag = "14")]
+    pub record_replay: ::core::option::Option<bool>,
     #[prost(oneof = "request_create_game::Map", tags = "1, 2, 3")]
     pub map: ::core::option::Option<request_create_game::Map>,
 }
@@ -2895,6 +2919,301 @@ pub struct OwnerHash {
     #[prost(uint64, tag = "2")]
     pub hash: u64,
 }
+/// The replay of the match so far. The administrator may ask during a match;
+/// a seat once the match has ended, as its replay holds every player's
+/// commands. In a replay started with `record_replay`: the replay up to the
+/// frame reached.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct RequestSaveReplay {}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ResponseSaveReplay {
+    #[prost(enumeration = "response_save_replay::Error", tag = "1")]
+    pub error: i32,
+    #[prost(string, tag = "2")]
+    pub error_details: ::prost::alloc::string::String,
+    /// The replay file.
+    #[prost(bytes = "vec", tag = "3")]
+    pub data: ::prost::alloc::vec::Vec<u8>,
+    /// The last frame it holds.
+    #[prost(uint64, tag = "4")]
+    pub game_loop: u64,
+}
+/// Nested message and enum types in `ResponseSaveReplay`.
+pub mod response_save_replay {
+    #[derive(
+        Clone,
+        Copy,
+        Debug,
+        PartialEq,
+        Eq,
+        Hash,
+        PartialOrd,
+        Ord,
+        ::prost::Enumeration
+    )]
+    #[repr(i32)]
+    pub enum Error {
+        Unspecified = 0,
+        /// The match keeps no replay: created with `record_replay` off, or one
+        /// the game cannot replay (`error_details` says why).
+        NotRecording = 1,
+        /// A seat asked before the match ended.
+        NotPermitted = 2,
+    }
+    impl Error {
+        /// String value of the enum field names used in the ProtoBuf definition.
+        ///
+        /// The values are not transformed in any way and thus are considered stable
+        /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+        pub fn as_str_name(&self) -> &'static str {
+            match self {
+                Self::Unspecified => "ERROR_UNSPECIFIED",
+                Self::NotRecording => "NOT_RECORDING",
+                Self::NotPermitted => "NOT_PERMITTED",
+            }
+        }
+        /// Creates an enum from field names used in the ProtoBuf definition.
+        pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+            match value {
+                "ERROR_UNSPECIFIED" => Some(Self::Unspecified),
+                "NOT_RECORDING" => Some(Self::NotRecording),
+                "NOT_PERMITTED" => Some(Self::NotPermitted),
+                _ => None,
+            }
+        }
+    }
+}
+/// Where a replay comes from: a file on the server's disk (administrator
+/// only), or its bytes, at most 32 MiB.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ReplaySource {
+    #[prost(oneof = "replay_source::Replay", tags = "1, 2")]
+    pub replay: ::core::option::Option<replay_source::Replay>,
+}
+/// Nested message and enum types in `ReplaySource`.
+pub mod replay_source {
+    #[derive(Clone, PartialEq, Eq, Hash, ::prost::Oneof)]
+    pub enum Replay {
+        #[prost(string, tag = "1")]
+        ReplayPath(::prost::alloc::string::String),
+        #[prost(bytes, tag = "2")]
+        ReplayData(::prost::alloc::vec::Vec<u8>),
+    }
+}
+/// What a replay holds, read without playing it.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct RequestReplayInfo {
+    #[prost(message, optional, tag = "1")]
+    pub replay: ::core::option::Option<ReplaySource>,
+}
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ResponseReplayInfo {
+    #[prost(enumeration = "response_replay_info::Error", tag = "1")]
+    pub error: i32,
+    #[prost(string, tag = "2")]
+    pub error_details: ::prost::alloc::string::String,
+    #[prost(string, tag = "3")]
+    pub map_name: ::prost::alloc::string::String,
+    /// The map file's SHA-256, which `start_replay` checks.
+    #[prost(string, tag = "4")]
+    pub map_sha256: ::prost::alloc::string::String,
+    #[prost(enumeration = "Topology", tag = "5")]
+    pub topology: i32,
+    /// The game mode's id, as `create_game.game_mode`.
+    #[prost(int32, tag = "6")]
+    pub game_mode: i32,
+    #[prost(uint32, tag = "7")]
+    pub random_seed: u32,
+    /// The launch's rows: its human players, then its computer opponents.
+    #[prost(message, repeated, tag = "8")]
+    pub players: ::prost::alloc::vec::Vec<ReplayPlayer>,
+    /// Each non-passive house's result where the replay ends, by `player_id`.
+    #[prost(message, repeated, tag = "9")]
+    pub player_result: ::prost::alloc::vec::Vec<PlayerResult>,
+    /// The frames it holds, and the game seconds they are (15 frames each).
+    #[prost(uint64, tag = "10")]
+    pub game_loops: u64,
+    #[prost(double, tag = "11")]
+    pub game_seconds: f64,
+    /// The build that recorded it, and whether it is this one: only a replay
+    /// this build recorded plays here.
+    #[prost(string, tag = "12")]
+    pub build: ::prost::alloc::string::String,
+    #[prost(bool, tag = "13")]
+    pub build_matches: bool,
+    /// The simulation-configuration hash it recorded.
+    #[prost(uint64, tag = "14")]
+    pub rules_hash: u64,
+    /// Whether it holds the per-seat interface track (RFC 0002 section 17).
+    #[prost(bool, tag = "15")]
+    pub has_interface_track: bool,
+}
+/// Nested message and enum types in `ResponseReplayInfo`.
+pub mod response_replay_info {
+    #[derive(
+        Clone,
+        Copy,
+        Debug,
+        PartialEq,
+        Eq,
+        Hash,
+        PartialOrd,
+        Ord,
+        ::prost::Enumeration
+    )]
+    #[repr(i32)]
+    pub enum Error {
+        Unspecified = 0,
+        MissingReplay = 1,
+        InvalidReplayPath = 2,
+        /// The bytes are not a replay file this build reads.
+        InvalidReplayData = 3,
+        /// The replay has no launch to rebuild its match from (a diagnostic
+        /// segment, a generated map or a restored match).
+        NoStartup = 4,
+    }
+    impl Error {
+        /// String value of the enum field names used in the ProtoBuf definition.
+        ///
+        /// The values are not transformed in any way and thus are considered stable
+        /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+        pub fn as_str_name(&self) -> &'static str {
+            match self {
+                Self::Unspecified => "ERROR_UNSPECIFIED",
+                Self::MissingReplay => "MISSING_REPLAY",
+                Self::InvalidReplayPath => "INVALID_REPLAY_PATH",
+                Self::InvalidReplayData => "INVALID_REPLAY_DATA",
+                Self::NoStartup => "NO_STARTUP",
+            }
+        }
+        /// Creates an enum from field names used in the ProtoBuf definition.
+        pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+            match value {
+                "ERROR_UNSPECIFIED" => Some(Self::Unspecified),
+                "MISSING_REPLAY" => Some(Self::MissingReplay),
+                "INVALID_REPLAY_PATH" => Some(Self::InvalidReplayPath),
+                "INVALID_REPLAY_DATA" => Some(Self::InvalidReplayData),
+                "NO_STARTUP" => Some(Self::NoStartup),
+                _ => None,
+            }
+        }
+    }
+}
+/// One row of a replay's launch.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ReplayPlayer {
+    #[prost(enumeration = "PlayerType", tag = "1")]
+    pub r#type: i32,
+    #[prost(string, tag = "2")]
+    pub name: ::prost::alloc::string::String,
+    /// The country's index, as `PlayerSetup.country`.
+    #[prost(uint32, tag = "3")]
+    pub country: u32,
+    /// A computer's difficulty.
+    #[prost(enumeration = "Difficulty", tag = "4")]
+    pub difficulty: i32,
+}
+/// Play a replay: its match is rebuilt from the launch and its commands run
+/// frame by frame on `step`, observed as a seat of that house would see the
+/// live match. Administrator only.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct RequestStartReplay {
+    #[prost(message, optional, tag = "1")]
+    pub replay: ::core::option::Option<ReplaySource>,
+    /// The map, when the server does not have the replay's: it must be the
+    /// file the replay recorded (`ResponseReplayInfo.map_sha256`). Kept in the
+    /// server's map folder, as `save_map` keeps it.
+    #[prost(message, optional, tag = "2")]
+    pub map_data: ::core::option::Option<MapData>,
+    /// The house whose view the observations take (`player_id`). Left out: the
+    /// whole map's view.
+    #[prost(uint32, optional, tag = "3")]
+    pub observed_player_id: ::core::option::Option<u32>,
+    /// Keep the replay as it plays, so `save_replay` returns it up to the
+    /// frame reached.
+    #[prost(bool, tag = "4")]
+    pub record_replay: bool,
+    /// Lets `observation` ask for the whole map (`disable_fog`) when a house
+    /// is observed. Everyone's view is the whole map's.
+    #[prost(bool, tag = "5")]
+    pub whole_map_view: bool,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ResponseStartReplay {
+    #[prost(enumeration = "response_start_replay::Error", tag = "1")]
+    pub error: i32,
+    #[prost(string, tag = "2")]
+    pub error_details: ::prost::alloc::string::String,
+    /// The houses its human rows play, by `player_id`.
+    #[prost(uint32, repeated, tag = "3")]
+    pub participant_player_ids: ::prost::alloc::vec::Vec<u32>,
+    /// The last frame it holds.
+    #[prost(uint64, tag = "4")]
+    pub game_loops: u64,
+}
+/// Nested message and enum types in `ResponseStartReplay`.
+pub mod response_start_replay {
+    #[derive(
+        Clone,
+        Copy,
+        Debug,
+        PartialEq,
+        Eq,
+        Hash,
+        PartialOrd,
+        Ord,
+        ::prost::Enumeration
+    )]
+    #[repr(i32)]
+    pub enum Error {
+        Unspecified = 0,
+        MissingReplay = 1,
+        InvalidReplayPath = 2,
+        InvalidReplayData = 3,
+        NoStartup = 4,
+        /// Another build recorded the replay; `error_details` names both.
+        WrongBuild = 5,
+        /// The map is missing, or not the file the replay recorded.
+        MapMismatch = 6,
+        InvalidObservedPlayer = 7,
+        /// The match could not be rebuilt from the game's files.
+        LoadFailed = 8,
+    }
+    impl Error {
+        /// String value of the enum field names used in the ProtoBuf definition.
+        ///
+        /// The values are not transformed in any way and thus are considered stable
+        /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+        pub fn as_str_name(&self) -> &'static str {
+            match self {
+                Self::Unspecified => "ERROR_UNSPECIFIED",
+                Self::MissingReplay => "MISSING_REPLAY",
+                Self::InvalidReplayPath => "INVALID_REPLAY_PATH",
+                Self::InvalidReplayData => "INVALID_REPLAY_DATA",
+                Self::NoStartup => "NO_STARTUP",
+                Self::WrongBuild => "WRONG_BUILD",
+                Self::MapMismatch => "MAP_MISMATCH",
+                Self::InvalidObservedPlayer => "INVALID_OBSERVED_PLAYER",
+                Self::LoadFailed => "LOAD_FAILED",
+            }
+        }
+        /// Creates an enum from field names used in the ProtoBuf definition.
+        pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+            match value {
+                "ERROR_UNSPECIFIED" => Some(Self::Unspecified),
+                "MISSING_REPLAY" => Some(Self::MissingReplay),
+                "INVALID_REPLAY_PATH" => Some(Self::InvalidReplayPath),
+                "INVALID_REPLAY_DATA" => Some(Self::InvalidReplayData),
+                "NO_STARTUP" => Some(Self::NoStartup),
+                "WRONG_BUILD" => Some(Self::WrongBuild),
+                "MAP_MISMATCH" => Some(Self::MapMismatch),
+                "INVALID_OBSERVED_PLAYER" => Some(Self::InvalidObservedPlayer),
+                "LOAD_FAILED" => Some(Self::LoadFailed),
+                _ => None,
+            }
+        }
+    }
+}
 /// The match the server holds. One server holds at most one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
 #[repr(i32)]
@@ -2908,7 +3227,7 @@ pub enum Status {
     InitGame = 2,
     /// The match is being played.
     InGame = 3,
-    /// A replay is being played (RFC 0002 phase 4).
+    /// A replay is being played (`start_replay`).
     InReplay = 4,
     /// The match has its result, or reached its loop limit. It can still be
     /// observed; `restart_game`, `create_game` or `leave_game` moves on.
@@ -3095,6 +3414,13 @@ pub enum EndReason {
     Game = 1,
     /// `max_game_loops` was reached. The match is truncated, not decided.
     LoopLimit = 2,
+    /// A replay reached the last frame it recorded before the match was
+    /// decided.
+    ReplayEnd = 3,
+    /// A replay's state hash differed from the one it recorded after this
+    /// frame: the frame reached is not the recorded match's, and the replay
+    /// stops there. Its reports are not delivered.
+    Diverged = 4,
 }
 impl EndReason {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -3106,6 +3432,8 @@ impl EndReason {
             Self::Unspecified => "END_REASON_UNSPECIFIED",
             Self::Game => "END_REASON_GAME",
             Self::LoopLimit => "END_REASON_LOOP_LIMIT",
+            Self::ReplayEnd => "END_REASON_REPLAY_END",
+            Self::Diverged => "END_REASON_DIVERGED",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -3114,6 +3442,8 @@ impl EndReason {
             "END_REASON_UNSPECIFIED" => Some(Self::Unspecified),
             "END_REASON_GAME" => Some(Self::Game),
             "END_REASON_LOOP_LIMIT" => Some(Self::LoopLimit),
+            "END_REASON_REPLAY_END" => Some(Self::ReplayEnd),
+            "END_REASON_DIVERGED" => Some(Self::Diverged),
             _ => None,
         }
     }

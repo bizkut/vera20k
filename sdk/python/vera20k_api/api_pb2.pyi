@@ -51,6 +51,8 @@ class EndReason(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     END_REASON_UNSPECIFIED: _ClassVar[EndReason]
     END_REASON_GAME: _ClassVar[EndReason]
     END_REASON_LOOP_LIMIT: _ClassVar[EndReason]
+    END_REASON_REPLAY_END: _ClassVar[EndReason]
+    END_REASON_DIVERGED: _ClassVar[EndReason]
 
 class ScoreType(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     __slots__ = ()
@@ -83,15 +85,18 @@ RESULT_UNDECIDED: Result
 END_REASON_UNSPECIFIED: EndReason
 END_REASON_GAME: EndReason
 END_REASON_LOOP_LIMIT: EndReason
+END_REASON_REPLAY_END: EndReason
+END_REASON_DIVERGED: EndReason
 SCORE_TYPE_UNSPECIFIED: ScoreType
 SCORE_TYPE_ECONOMY: ScoreType
 SCORE_TYPE_CURRICULUM: ScoreType
 
 class Request(_message.Message):
-    __slots__ = ("create_game", "join_game", "restart_game", "leave_game", "quick_save", "quick_load", "quit", "game_info", "observation", "action", "step", "data", "query", "available_maps", "save_map", "ping", "debug", "id")
+    __slots__ = ("create_game", "join_game", "restart_game", "start_replay", "leave_game", "quick_save", "quick_load", "quit", "game_info", "observation", "action", "step", "data", "query", "save_replay", "replay_info", "available_maps", "save_map", "ping", "debug", "id")
     CREATE_GAME_FIELD_NUMBER: _ClassVar[int]
     JOIN_GAME_FIELD_NUMBER: _ClassVar[int]
     RESTART_GAME_FIELD_NUMBER: _ClassVar[int]
+    START_REPLAY_FIELD_NUMBER: _ClassVar[int]
     LEAVE_GAME_FIELD_NUMBER: _ClassVar[int]
     QUICK_SAVE_FIELD_NUMBER: _ClassVar[int]
     QUICK_LOAD_FIELD_NUMBER: _ClassVar[int]
@@ -102,6 +107,8 @@ class Request(_message.Message):
     STEP_FIELD_NUMBER: _ClassVar[int]
     DATA_FIELD_NUMBER: _ClassVar[int]
     QUERY_FIELD_NUMBER: _ClassVar[int]
+    SAVE_REPLAY_FIELD_NUMBER: _ClassVar[int]
+    REPLAY_INFO_FIELD_NUMBER: _ClassVar[int]
     AVAILABLE_MAPS_FIELD_NUMBER: _ClassVar[int]
     SAVE_MAP_FIELD_NUMBER: _ClassVar[int]
     PING_FIELD_NUMBER: _ClassVar[int]
@@ -110,6 +117,7 @@ class Request(_message.Message):
     create_game: RequestCreateGame
     join_game: RequestJoinGame
     restart_game: RequestRestartGame
+    start_replay: RequestStartReplay
     leave_game: RequestLeaveGame
     quick_save: RequestQuickSave
     quick_load: RequestQuickLoad
@@ -120,18 +128,21 @@ class Request(_message.Message):
     step: RequestStep
     data: _raw_pb2.RequestData
     query: _raw_pb2.RequestQuery
+    save_replay: RequestSaveReplay
+    replay_info: RequestReplayInfo
     available_maps: RequestAvailableMaps
     save_map: RequestSaveMap
     ping: RequestPing
     debug: RequestDebug
     id: int
-    def __init__(self, create_game: _Optional[_Union[RequestCreateGame, _Mapping]] = ..., join_game: _Optional[_Union[RequestJoinGame, _Mapping]] = ..., restart_game: _Optional[_Union[RequestRestartGame, _Mapping]] = ..., leave_game: _Optional[_Union[RequestLeaveGame, _Mapping]] = ..., quick_save: _Optional[_Union[RequestQuickSave, _Mapping]] = ..., quick_load: _Optional[_Union[RequestQuickLoad, _Mapping]] = ..., quit: _Optional[_Union[RequestQuit, _Mapping]] = ..., game_info: _Optional[_Union[RequestGameInfo, _Mapping]] = ..., observation: _Optional[_Union[RequestObservation, _Mapping]] = ..., action: _Optional[_Union[_raw_pb2.RequestAction, _Mapping]] = ..., step: _Optional[_Union[RequestStep, _Mapping]] = ..., data: _Optional[_Union[_raw_pb2.RequestData, _Mapping]] = ..., query: _Optional[_Union[_raw_pb2.RequestQuery, _Mapping]] = ..., available_maps: _Optional[_Union[RequestAvailableMaps, _Mapping]] = ..., save_map: _Optional[_Union[RequestSaveMap, _Mapping]] = ..., ping: _Optional[_Union[RequestPing, _Mapping]] = ..., debug: _Optional[_Union[RequestDebug, _Mapping]] = ..., id: _Optional[int] = ...) -> None: ...
+    def __init__(self, create_game: _Optional[_Union[RequestCreateGame, _Mapping]] = ..., join_game: _Optional[_Union[RequestJoinGame, _Mapping]] = ..., restart_game: _Optional[_Union[RequestRestartGame, _Mapping]] = ..., start_replay: _Optional[_Union[RequestStartReplay, _Mapping]] = ..., leave_game: _Optional[_Union[RequestLeaveGame, _Mapping]] = ..., quick_save: _Optional[_Union[RequestQuickSave, _Mapping]] = ..., quick_load: _Optional[_Union[RequestQuickLoad, _Mapping]] = ..., quit: _Optional[_Union[RequestQuit, _Mapping]] = ..., game_info: _Optional[_Union[RequestGameInfo, _Mapping]] = ..., observation: _Optional[_Union[RequestObservation, _Mapping]] = ..., action: _Optional[_Union[_raw_pb2.RequestAction, _Mapping]] = ..., step: _Optional[_Union[RequestStep, _Mapping]] = ..., data: _Optional[_Union[_raw_pb2.RequestData, _Mapping]] = ..., query: _Optional[_Union[_raw_pb2.RequestQuery, _Mapping]] = ..., save_replay: _Optional[_Union[RequestSaveReplay, _Mapping]] = ..., replay_info: _Optional[_Union[RequestReplayInfo, _Mapping]] = ..., available_maps: _Optional[_Union[RequestAvailableMaps, _Mapping]] = ..., save_map: _Optional[_Union[RequestSaveMap, _Mapping]] = ..., ping: _Optional[_Union[RequestPing, _Mapping]] = ..., debug: _Optional[_Union[RequestDebug, _Mapping]] = ..., id: _Optional[int] = ...) -> None: ...
 
 class Response(_message.Message):
-    __slots__ = ("create_game", "join_game", "restart_game", "leave_game", "quick_save", "quick_load", "quit", "game_info", "observation", "action", "step", "data", "query", "available_maps", "save_map", "ping", "debug", "id", "error", "status")
+    __slots__ = ("create_game", "join_game", "restart_game", "start_replay", "leave_game", "quick_save", "quick_load", "quit", "game_info", "observation", "action", "step", "data", "query", "save_replay", "replay_info", "available_maps", "save_map", "ping", "debug", "id", "error", "status")
     CREATE_GAME_FIELD_NUMBER: _ClassVar[int]
     JOIN_GAME_FIELD_NUMBER: _ClassVar[int]
     RESTART_GAME_FIELD_NUMBER: _ClassVar[int]
+    START_REPLAY_FIELD_NUMBER: _ClassVar[int]
     LEAVE_GAME_FIELD_NUMBER: _ClassVar[int]
     QUICK_SAVE_FIELD_NUMBER: _ClassVar[int]
     QUICK_LOAD_FIELD_NUMBER: _ClassVar[int]
@@ -142,6 +153,8 @@ class Response(_message.Message):
     STEP_FIELD_NUMBER: _ClassVar[int]
     DATA_FIELD_NUMBER: _ClassVar[int]
     QUERY_FIELD_NUMBER: _ClassVar[int]
+    SAVE_REPLAY_FIELD_NUMBER: _ClassVar[int]
+    REPLAY_INFO_FIELD_NUMBER: _ClassVar[int]
     AVAILABLE_MAPS_FIELD_NUMBER: _ClassVar[int]
     SAVE_MAP_FIELD_NUMBER: _ClassVar[int]
     PING_FIELD_NUMBER: _ClassVar[int]
@@ -152,6 +165,7 @@ class Response(_message.Message):
     create_game: ResponseCreateGame
     join_game: ResponseJoinGame
     restart_game: ResponseRestartGame
+    start_replay: ResponseStartReplay
     leave_game: ResponseLeaveGame
     quick_save: ResponseQuickSave
     quick_load: ResponseQuickLoad
@@ -162,6 +176,8 @@ class Response(_message.Message):
     step: ResponseStep
     data: _raw_pb2.ResponseData
     query: _raw_pb2.ResponseQuery
+    save_replay: ResponseSaveReplay
+    replay_info: ResponseReplayInfo
     available_maps: ResponseAvailableMaps
     save_map: ResponseSaveMap
     ping: ResponsePing
@@ -169,7 +185,7 @@ class Response(_message.Message):
     id: int
     error: _containers.RepeatedScalarFieldContainer[str]
     status: Status
-    def __init__(self, create_game: _Optional[_Union[ResponseCreateGame, _Mapping]] = ..., join_game: _Optional[_Union[ResponseJoinGame, _Mapping]] = ..., restart_game: _Optional[_Union[ResponseRestartGame, _Mapping]] = ..., leave_game: _Optional[_Union[ResponseLeaveGame, _Mapping]] = ..., quick_save: _Optional[_Union[ResponseQuickSave, _Mapping]] = ..., quick_load: _Optional[_Union[ResponseQuickLoad, _Mapping]] = ..., quit: _Optional[_Union[ResponseQuit, _Mapping]] = ..., game_info: _Optional[_Union[ResponseGameInfo, _Mapping]] = ..., observation: _Optional[_Union[ResponseObservation, _Mapping]] = ..., action: _Optional[_Union[_raw_pb2.ResponseAction, _Mapping]] = ..., step: _Optional[_Union[ResponseStep, _Mapping]] = ..., data: _Optional[_Union[_raw_pb2.ResponseData, _Mapping]] = ..., query: _Optional[_Union[_raw_pb2.ResponseQuery, _Mapping]] = ..., available_maps: _Optional[_Union[ResponseAvailableMaps, _Mapping]] = ..., save_map: _Optional[_Union[ResponseSaveMap, _Mapping]] = ..., ping: _Optional[_Union[ResponsePing, _Mapping]] = ..., debug: _Optional[_Union[ResponseDebug, _Mapping]] = ..., id: _Optional[int] = ..., error: _Optional[_Iterable[str]] = ..., status: _Optional[_Union[Status, str]] = ...) -> None: ...
+    def __init__(self, create_game: _Optional[_Union[ResponseCreateGame, _Mapping]] = ..., join_game: _Optional[_Union[ResponseJoinGame, _Mapping]] = ..., restart_game: _Optional[_Union[ResponseRestartGame, _Mapping]] = ..., start_replay: _Optional[_Union[ResponseStartReplay, _Mapping]] = ..., leave_game: _Optional[_Union[ResponseLeaveGame, _Mapping]] = ..., quick_save: _Optional[_Union[ResponseQuickSave, _Mapping]] = ..., quick_load: _Optional[_Union[ResponseQuickLoad, _Mapping]] = ..., quit: _Optional[_Union[ResponseQuit, _Mapping]] = ..., game_info: _Optional[_Union[ResponseGameInfo, _Mapping]] = ..., observation: _Optional[_Union[ResponseObservation, _Mapping]] = ..., action: _Optional[_Union[_raw_pb2.ResponseAction, _Mapping]] = ..., step: _Optional[_Union[ResponseStep, _Mapping]] = ..., data: _Optional[_Union[_raw_pb2.ResponseData, _Mapping]] = ..., query: _Optional[_Union[_raw_pb2.ResponseQuery, _Mapping]] = ..., save_replay: _Optional[_Union[ResponseSaveReplay, _Mapping]] = ..., replay_info: _Optional[_Union[ResponseReplayInfo, _Mapping]] = ..., available_maps: _Optional[_Union[ResponseAvailableMaps, _Mapping]] = ..., save_map: _Optional[_Union[ResponseSaveMap, _Mapping]] = ..., ping: _Optional[_Union[ResponsePing, _Mapping]] = ..., debug: _Optional[_Union[ResponseDebug, _Mapping]] = ..., id: _Optional[int] = ..., error: _Optional[_Iterable[str]] = ..., status: _Optional[_Union[Status, str]] = ...) -> None: ...
 
 class PlayerSetup(_message.Message):
     __slots__ = ("type", "name", "country", "color", "start_position", "team", "difficulty")
@@ -236,7 +252,7 @@ class MapData(_message.Message):
     def __init__(self, name: _Optional[str] = ..., data: _Optional[bytes] = ...) -> None: ...
 
 class RequestCreateGame(_message.Message):
-    __slots__ = ("installed_map", "local_map_path", "map_data", "game_mode", "player_setup", "options", "random_seed", "realtime", "max_game_loops", "allow_debug", "allow_whole_map_view", "action_delay_frames")
+    __slots__ = ("installed_map", "local_map_path", "map_data", "game_mode", "player_setup", "options", "random_seed", "realtime", "max_game_loops", "allow_debug", "allow_whole_map_view", "action_delay_frames", "record_replay")
     INSTALLED_MAP_FIELD_NUMBER: _ClassVar[int]
     LOCAL_MAP_PATH_FIELD_NUMBER: _ClassVar[int]
     MAP_DATA_FIELD_NUMBER: _ClassVar[int]
@@ -249,6 +265,7 @@ class RequestCreateGame(_message.Message):
     ALLOW_DEBUG_FIELD_NUMBER: _ClassVar[int]
     ALLOW_WHOLE_MAP_VIEW_FIELD_NUMBER: _ClassVar[int]
     ACTION_DELAY_FRAMES_FIELD_NUMBER: _ClassVar[int]
+    RECORD_REPLAY_FIELD_NUMBER: _ClassVar[int]
     installed_map: str
     local_map_path: str
     map_data: MapData
@@ -261,7 +278,8 @@ class RequestCreateGame(_message.Message):
     allow_debug: bool
     allow_whole_map_view: bool
     action_delay_frames: int
-    def __init__(self, installed_map: _Optional[str] = ..., local_map_path: _Optional[str] = ..., map_data: _Optional[_Union[MapData, _Mapping]] = ..., game_mode: _Optional[int] = ..., player_setup: _Optional[_Iterable[_Union[PlayerSetup, _Mapping]]] = ..., options: _Optional[_Union[GameOptions, _Mapping]] = ..., random_seed: _Optional[int] = ..., realtime: _Optional[bool] = ..., max_game_loops: _Optional[int] = ..., allow_debug: _Optional[bool] = ..., allow_whole_map_view: _Optional[bool] = ..., action_delay_frames: _Optional[int] = ...) -> None: ...
+    record_replay: bool
+    def __init__(self, installed_map: _Optional[str] = ..., local_map_path: _Optional[str] = ..., map_data: _Optional[_Union[MapData, _Mapping]] = ..., game_mode: _Optional[int] = ..., player_setup: _Optional[_Iterable[_Union[PlayerSetup, _Mapping]]] = ..., options: _Optional[_Union[GameOptions, _Mapping]] = ..., random_seed: _Optional[int] = ..., realtime: _Optional[bool] = ..., max_game_loops: _Optional[int] = ..., allow_debug: _Optional[bool] = ..., allow_whole_map_view: _Optional[bool] = ..., action_delay_frames: _Optional[int] = ..., record_replay: _Optional[bool] = ...) -> None: ...
 
 class ResponseCreateGame(_message.Message):
     __slots__ = ("error", "error_details", "seat_tokens", "topology", "random_seed")
@@ -862,3 +880,145 @@ class OwnerHash(_message.Message):
     name: str
     hash: int
     def __init__(self, name: _Optional[str] = ..., hash: _Optional[int] = ...) -> None: ...
+
+class RequestSaveReplay(_message.Message):
+    __slots__ = ()
+    def __init__(self) -> None: ...
+
+class ResponseSaveReplay(_message.Message):
+    __slots__ = ("error", "error_details", "data", "game_loop")
+    class Error(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+        __slots__ = ()
+        ERROR_UNSPECIFIED: _ClassVar[ResponseSaveReplay.Error]
+        NOT_RECORDING: _ClassVar[ResponseSaveReplay.Error]
+        NOT_PERMITTED: _ClassVar[ResponseSaveReplay.Error]
+    ERROR_UNSPECIFIED: ResponseSaveReplay.Error
+    NOT_RECORDING: ResponseSaveReplay.Error
+    NOT_PERMITTED: ResponseSaveReplay.Error
+    ERROR_FIELD_NUMBER: _ClassVar[int]
+    ERROR_DETAILS_FIELD_NUMBER: _ClassVar[int]
+    DATA_FIELD_NUMBER: _ClassVar[int]
+    GAME_LOOP_FIELD_NUMBER: _ClassVar[int]
+    error: ResponseSaveReplay.Error
+    error_details: str
+    data: bytes
+    game_loop: int
+    def __init__(self, error: _Optional[_Union[ResponseSaveReplay.Error, str]] = ..., error_details: _Optional[str] = ..., data: _Optional[bytes] = ..., game_loop: _Optional[int] = ...) -> None: ...
+
+class ReplaySource(_message.Message):
+    __slots__ = ("replay_path", "replay_data")
+    REPLAY_PATH_FIELD_NUMBER: _ClassVar[int]
+    REPLAY_DATA_FIELD_NUMBER: _ClassVar[int]
+    replay_path: str
+    replay_data: bytes
+    def __init__(self, replay_path: _Optional[str] = ..., replay_data: _Optional[bytes] = ...) -> None: ...
+
+class RequestReplayInfo(_message.Message):
+    __slots__ = ("replay",)
+    REPLAY_FIELD_NUMBER: _ClassVar[int]
+    replay: ReplaySource
+    def __init__(self, replay: _Optional[_Union[ReplaySource, _Mapping]] = ...) -> None: ...
+
+class ResponseReplayInfo(_message.Message):
+    __slots__ = ("error", "error_details", "map_name", "map_sha256", "topology", "game_mode", "random_seed", "players", "player_result", "game_loops", "game_seconds", "build", "build_matches", "rules_hash", "has_interface_track")
+    class Error(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+        __slots__ = ()
+        ERROR_UNSPECIFIED: _ClassVar[ResponseReplayInfo.Error]
+        MISSING_REPLAY: _ClassVar[ResponseReplayInfo.Error]
+        INVALID_REPLAY_PATH: _ClassVar[ResponseReplayInfo.Error]
+        INVALID_REPLAY_DATA: _ClassVar[ResponseReplayInfo.Error]
+        NO_STARTUP: _ClassVar[ResponseReplayInfo.Error]
+    ERROR_UNSPECIFIED: ResponseReplayInfo.Error
+    MISSING_REPLAY: ResponseReplayInfo.Error
+    INVALID_REPLAY_PATH: ResponseReplayInfo.Error
+    INVALID_REPLAY_DATA: ResponseReplayInfo.Error
+    NO_STARTUP: ResponseReplayInfo.Error
+    ERROR_FIELD_NUMBER: _ClassVar[int]
+    ERROR_DETAILS_FIELD_NUMBER: _ClassVar[int]
+    MAP_NAME_FIELD_NUMBER: _ClassVar[int]
+    MAP_SHA256_FIELD_NUMBER: _ClassVar[int]
+    TOPOLOGY_FIELD_NUMBER: _ClassVar[int]
+    GAME_MODE_FIELD_NUMBER: _ClassVar[int]
+    RANDOM_SEED_FIELD_NUMBER: _ClassVar[int]
+    PLAYERS_FIELD_NUMBER: _ClassVar[int]
+    PLAYER_RESULT_FIELD_NUMBER: _ClassVar[int]
+    GAME_LOOPS_FIELD_NUMBER: _ClassVar[int]
+    GAME_SECONDS_FIELD_NUMBER: _ClassVar[int]
+    BUILD_FIELD_NUMBER: _ClassVar[int]
+    BUILD_MATCHES_FIELD_NUMBER: _ClassVar[int]
+    RULES_HASH_FIELD_NUMBER: _ClassVar[int]
+    HAS_INTERFACE_TRACK_FIELD_NUMBER: _ClassVar[int]
+    error: ResponseReplayInfo.Error
+    error_details: str
+    map_name: str
+    map_sha256: str
+    topology: Topology
+    game_mode: int
+    random_seed: int
+    players: _containers.RepeatedCompositeFieldContainer[ReplayPlayer]
+    player_result: _containers.RepeatedCompositeFieldContainer[PlayerResult]
+    game_loops: int
+    game_seconds: float
+    build: str
+    build_matches: bool
+    rules_hash: int
+    has_interface_track: bool
+    def __init__(self, error: _Optional[_Union[ResponseReplayInfo.Error, str]] = ..., error_details: _Optional[str] = ..., map_name: _Optional[str] = ..., map_sha256: _Optional[str] = ..., topology: _Optional[_Union[Topology, str]] = ..., game_mode: _Optional[int] = ..., random_seed: _Optional[int] = ..., players: _Optional[_Iterable[_Union[ReplayPlayer, _Mapping]]] = ..., player_result: _Optional[_Iterable[_Union[PlayerResult, _Mapping]]] = ..., game_loops: _Optional[int] = ..., game_seconds: _Optional[float] = ..., build: _Optional[str] = ..., build_matches: _Optional[bool] = ..., rules_hash: _Optional[int] = ..., has_interface_track: _Optional[bool] = ...) -> None: ...
+
+class ReplayPlayer(_message.Message):
+    __slots__ = ("type", "name", "country", "difficulty")
+    TYPE_FIELD_NUMBER: _ClassVar[int]
+    NAME_FIELD_NUMBER: _ClassVar[int]
+    COUNTRY_FIELD_NUMBER: _ClassVar[int]
+    DIFFICULTY_FIELD_NUMBER: _ClassVar[int]
+    type: PlayerType
+    name: str
+    country: int
+    difficulty: Difficulty
+    def __init__(self, type: _Optional[_Union[PlayerType, str]] = ..., name: _Optional[str] = ..., country: _Optional[int] = ..., difficulty: _Optional[_Union[Difficulty, str]] = ...) -> None: ...
+
+class RequestStartReplay(_message.Message):
+    __slots__ = ("replay", "map_data", "observed_player_id", "record_replay", "whole_map_view")
+    REPLAY_FIELD_NUMBER: _ClassVar[int]
+    MAP_DATA_FIELD_NUMBER: _ClassVar[int]
+    OBSERVED_PLAYER_ID_FIELD_NUMBER: _ClassVar[int]
+    RECORD_REPLAY_FIELD_NUMBER: _ClassVar[int]
+    WHOLE_MAP_VIEW_FIELD_NUMBER: _ClassVar[int]
+    replay: ReplaySource
+    map_data: MapData
+    observed_player_id: int
+    record_replay: bool
+    whole_map_view: bool
+    def __init__(self, replay: _Optional[_Union[ReplaySource, _Mapping]] = ..., map_data: _Optional[_Union[MapData, _Mapping]] = ..., observed_player_id: _Optional[int] = ..., record_replay: _Optional[bool] = ..., whole_map_view: _Optional[bool] = ...) -> None: ...
+
+class ResponseStartReplay(_message.Message):
+    __slots__ = ("error", "error_details", "participant_player_ids", "game_loops")
+    class Error(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+        __slots__ = ()
+        ERROR_UNSPECIFIED: _ClassVar[ResponseStartReplay.Error]
+        MISSING_REPLAY: _ClassVar[ResponseStartReplay.Error]
+        INVALID_REPLAY_PATH: _ClassVar[ResponseStartReplay.Error]
+        INVALID_REPLAY_DATA: _ClassVar[ResponseStartReplay.Error]
+        NO_STARTUP: _ClassVar[ResponseStartReplay.Error]
+        WRONG_BUILD: _ClassVar[ResponseStartReplay.Error]
+        MAP_MISMATCH: _ClassVar[ResponseStartReplay.Error]
+        INVALID_OBSERVED_PLAYER: _ClassVar[ResponseStartReplay.Error]
+        LOAD_FAILED: _ClassVar[ResponseStartReplay.Error]
+    ERROR_UNSPECIFIED: ResponseStartReplay.Error
+    MISSING_REPLAY: ResponseStartReplay.Error
+    INVALID_REPLAY_PATH: ResponseStartReplay.Error
+    INVALID_REPLAY_DATA: ResponseStartReplay.Error
+    NO_STARTUP: ResponseStartReplay.Error
+    WRONG_BUILD: ResponseStartReplay.Error
+    MAP_MISMATCH: ResponseStartReplay.Error
+    INVALID_OBSERVED_PLAYER: ResponseStartReplay.Error
+    LOAD_FAILED: ResponseStartReplay.Error
+    ERROR_FIELD_NUMBER: _ClassVar[int]
+    ERROR_DETAILS_FIELD_NUMBER: _ClassVar[int]
+    PARTICIPANT_PLAYER_IDS_FIELD_NUMBER: _ClassVar[int]
+    GAME_LOOPS_FIELD_NUMBER: _ClassVar[int]
+    error: ResponseStartReplay.Error
+    error_details: str
+    participant_player_ids: _containers.RepeatedScalarFieldContainer[int]
+    game_loops: int
+    def __init__(self, error: _Optional[_Union[ResponseStartReplay.Error, str]] = ..., error_details: _Optional[str] = ..., participant_player_ids: _Optional[_Iterable[int]] = ..., game_loops: _Optional[int] = ...) -> None: ...

@@ -890,6 +890,22 @@ impl Simulation {
     }
 }
 
+impl Simulation {
+    /// The frame-0 world as the game plays a match: path searches and target
+    /// scans batched, effect anims presented, turn streams separate and idle
+    /// objects asleep, as the App's handoff sets them before its first frame
+    /// (`app::loading::transitions`). They change movement and acquisition
+    /// timing and the ids later objects take, and are hashed, so every world
+    /// a player, a replay or the machine API plays from sets them alike.
+    pub fn prepare_for_play(&mut self) {
+        crate::sim::movement::path_batch::batch_path_searches(&mut self.path_batch);
+        crate::sim::world::batch_target_scans(&mut self.scan_batch);
+        crate::sim::anim_class::present_effect_anims(&mut self.effect_anims);
+        self.separate_turn_streams(true);
+        self.sleep_idle_objects_in_match();
+    }
+}
+
 /// StartScenario683E75 and a committed LoadGame67E6C4 publish A8ED5C=1
 /// ([`ScenarioSession::publish_started`]).
 pub fn publish_scenario_started(session: &mut ScenarioSession) {

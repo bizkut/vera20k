@@ -17,6 +17,7 @@ pub(crate) mod alerts;
 pub(crate) mod data;
 pub(crate) mod effects;
 pub(crate) mod events;
+pub(crate) mod labels;
 pub(crate) mod ledger;
 pub(crate) mod map;
 pub(crate) mod observe;

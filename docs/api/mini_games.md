@@ -54,16 +54,16 @@ raw interface. The scripted agents are `pyvera.agents.scripted_agent`:
 
 | Game | Random mean (max) | Scripted mean (max) | Scripted agent |
 | --- | --- | --- | --- |
-| `MoveToBeacon` | 0.30 (1) | 9.30 (12) | `MoveToBeacon` |
-| `CollectCrates` | 3.60 (7) | 25.50 (34) | `CollectCrates` |
-| `FindAndDefeatDogs` | −0.90 (3) | 9.40 (13) | `FocusFire` |
-| `DefeatRhinos` | −3.30 (5) | 4.40 (23) | `FocusFire` |
-| `DefeatConscriptsAndTerrorists` | 34.50 (83) | 91.80 (237) | `FocusFire` |
-| `CollectOre` | 3012.50 (5000) | 5150.00 (5500) | `CollectOre` |
-| `BuildGIs` | 2.90 (6) | 51.00 (51) | `BuildGIs` |
+| `MoveToBeacon` | 0.10 (1) | 9.10 (12) | `MoveToBeacon` |
+| `CollectCrates` | 2.10 (6) | 26.50 (36) | `CollectCrates` |
+| `FindAndDefeatDogs` | −0.20 (6) | 9.30 (12) | `FocusFire` |
+| `DefeatRhinos` | −2.80 (7) | 4.20 (14) | `FocusFire` |
+| `DefeatConscriptsAndTerrorists` | 36.00 (78) | 77.50 (116) | `FocusFire` |
+| `CollectOre` | 2080.00 (4700) | 5150.00 (5500) | `CollectOre` |
+| `BuildGIs` | 2.70 (5) | 51.00 (51) | `BuildGIs` |
 
 `DefeatRhinos` is the hard one: a GI does a fraction of its damage to a Rhino's `heavy` armor,
-and its spread is wide (from −8 to 23 over the ten).
+and its spread is wide (from −8 to 14 over the ten).
 
 ## Learner
 
@@ -91,8 +91,10 @@ python -m pyvera.bin.evaluate --ppo beacon.pt --step-mul 16 --point-resolution 1
 | 2,001–2,400 | 8.66 | 13 |
 | 3,201–3,528 | 9.73 | 15 |
 
-On the ladder's ten seeds the trained policy, still sampling its actions, scores a mean of 9.60
-(max 12, min 8). The scripted agent there scores 9.30 and random 0.30.
+On the ladder's ten seeds the trained policy, still sampling its actions, scores a mean of 9.70
+(max 12, min 8). The scripted agent there scores 9.10 and random 0.10. (The policy was trained
+before matches started from the windowed game's play-ready world, protocol 0.4; the ladder
+numbers here are measured on it.)
 
 The reward is sparse for a learner: the GI needs several consistent decisions to reach a beacon.
 Earlier runs had not improved by 120,000 to 160,000 steps. They had the beacon anywhere in the

@@ -2122,20 +2122,12 @@ fn frame_ticks_inline(
         || (another_pass_follows && !(lending_is_cheaper || hashes_state))
 }
 
-/// How often an offline match hashes its state for the replay log: every
-/// 300th tick, about five seconds at GameSpeed 1, and after the frame that
-/// ends the match. Only the replay log's diagnostic checks read it, and
-/// replay verification compares only the ticks the log recorded; on a large
-/// map with many houses one hash costs more than a frame's budget. Network
-/// matches keep [`crate::sim::replay::PLAY_HASH_INTERVAL`].
-const OFFLINE_REPLAY_HASH_INTERVAL: std::num::NonZeroU64 = std::num::NonZeroU64::new(300).unwrap();
-
 /// The replay-log hash interval of normal play: offline or `network`.
 fn play_hash_interval(network: bool) -> std::num::NonZeroU64 {
     if network {
         crate::sim::replay::PLAY_HASH_INTERVAL
     } else {
-        OFFLINE_REPLAY_HASH_INTERVAL
+        crate::sim::replay::OFFLINE_REPLAY_HASH_INTERVAL
     }
 }
 
@@ -2194,22 +2186,9 @@ pub(crate) fn debug_speed_allowed(match_state: &MatchState) -> bool {
         && match_state.live_network.is_none()
 }
 
-fn should_record_replay_tick(tick_result: &crate::sim::world::TickResult) -> bool {
-    // The frame tail always emits a hash on a completed terminal frame,
-    // including Cooperative's result without a score snapshot. Suspended
-    // prefixes leave both the frame commit and hash for the resumed tail.
-    tick_result.frame_committed || tick_result.state_hash.is_some()
-}
-
 fn record_replay_frame(log: Option<&mut ReplayLog>, output: &mut SimFrameOutput) {
-    if let Some(log) = log
-        && should_record_replay_tick(&output.tick)
-    {
-        log.record_tick(
-            output.tick.tick,
-            output.take_admitted_commands(),
-            output.tick.state_hash,
-        );
+    if let Some(log) = log {
+        log.record_frame(output);
     }
 }
 

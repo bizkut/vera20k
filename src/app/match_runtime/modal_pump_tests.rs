@@ -1,7 +1,8 @@
 use super::{
     SessionMode, audio_pump_follows_main_tick, resolve_score_rows, score_title_key,
-    should_record_replay_tick, wall_clock_service_admission,
+    wall_clock_service_admission,
 };
+use crate::sim::replay::records_frame as should_record_replay_tick;
 
 fn lend_plain_frame(host: &mut crate::app::match_runtime::sim_host::SimHost) {
     use super::{FrameEffects, FrameFinish, SIM_TICK_MS, ThreadedTick, TickLane};

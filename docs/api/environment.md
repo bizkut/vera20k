@@ -56,7 +56,7 @@ The scripted agents use both:
 - **The macro bot** builds base defenses and a service depot, keeps two miners per refinery,
   repairs damaged buildings and vehicles, and attacks enemy engineers near its base first.
   With `raw_bot_match --counters` it also builds the counter, per credit, to the enemy types it
-  has seen. Against "The Alamo" it wins 14 of 14 games against Easy AI, 9 of 14 against Normal
+  has seen. Against "The Alamo" it wins 13 of 14 games against Easy AI, 9 of 14 against Normal
   and none against Hard.
 - Units an agent leaves alone keep the game's own target choice.
 
@@ -115,6 +115,11 @@ fast on the CPU; measure.
 | `pyvera.bin.gen_data` | The static-data tables as CSV, with their rules hash |
 | `pyvera.bin.valid_actions` | The action spec for a map and window, with the flattened action count |
 | `pyvera.bin.map_list`, `installed_maps` | The registry's maps; the installation's maps |
+| `pyvera.bin.replay_info` | What a replay holds: map, seed, players, results, length, the build that recorded it |
+| `pyvera.bin.replay_actions` | Replays converted to raw samples: one JSON-lines file per replay and human player, each sample the player's observation at a frame (`Features.transform_obs`) with the labels its commands executed until the next sample, aligned by execution frame |
 
-Benchmarks, the leak check, the APM check and the replay tools come with replays (RFC phase 4
-and 7).
+`RemoteController.save_replay`, `replay_info` and `start_replay` are the [replay
+requests](protocol.md#replays): a match's replay is the game's own, and a replay plays back as
+the observed player's seat would have seen the match, its labels in `actions`.
+
+Benchmarks, the leak check and the APM check come with phase 7.

@@ -572,14 +572,15 @@ impl MatchDiagnosticsState {
             self.replay_startup_refusal = None;
         }
         Some(self.replay_log.get_or_insert_with(|| {
-            ReplayLog::new(crate::sim::replay::ReplayHeader {
-                pixel_conversion_bounds: sim.session().pixel_conversion_bounds(),
-                version: crate::sim::replay::REPLAY_VERSION,
-                tick_hz: crate::app::types::SIM_TICK_HZ,
-                seed: sim.session().seed(),
-                map_name: sim.session().map_name().to_owned(),
-                rules_hash: runtime.resources.rules.simulation_config_hash(),
-            })
+            let mut log = ReplayLog::new(crate::sim::replay::ReplayHeader::for_match(
+                sim,
+                &runtime.resources.rules,
+                crate::app::types::SIM_TICK_HZ,
+            ));
+            log.build = Some(crate::sim::replay::ReplayBuild::current(env!(
+                "VERA20K_SOURCE_BUILD"
+            )));
+            log
         }))
     }
 

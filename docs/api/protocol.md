@@ -1,23 +1,25 @@
 # Machine API protocol
 
 How a program plays VERA20k without the window: the wire, the roles, the match's statuses and
-every request of protocol version 0.3. The design and its later phases are
+every request of protocol version 0.4. The design and its later phases are
 [RFC 0002](../rfcs/0002-machine-api-and-rl-environment.md); the messages are
 [`api/proto/vera20k_api/api.proto`](../../api/proto/vera20k_api/api.proto) and
 [`raw.proto`](../../api/proto/vera20k_api/raw.proto), whose comments describe each field. A
 Python client is in [`sdk/python`](../../sdk/python/README.md).
 
-Version 0.3 runs one kind of match: a Skirmish with **one seat** and computer houses. The seat
+Version 0.4 runs one kind of match: a Skirmish with **one seat** and computer houses. The seat
 plays through the [raw interface](#the-raw-interface): it sees what its player's own screen may
-show, gives the game's own orders, and asks the game's read-only questions. 0.3 adds to 0.2:
+show, gives the game's own orders, and asks the game's read-only questions. 0.4 adds
+[replays](#replays) to 0.3: a match keeps the game's own replay, which `save_replay` returns,
+`replay_info` reads and `start_replay` plays back, with the observed player's commands as
+labels. 0.3 added the seat's [score](#score), the [debug commands](#debug-commands),
+[quick save and load](#quick-save-and-load), and the `threat` query with the static data's
+targeting inputs ([Data and queries](#data-and-queries)).
 
-- the seat's [score](#score);
-- the [debug commands](#debug-commands);
-- [quick save and load](#quick-save-and-load);
-- the `threat` query, and the static data's targeting inputs ([Data and
-  queries](#data-and-queries)).
-
-An 0.2 client still works against it: only fields and request kinds were added.
+A match the server builds now starts from the world the windowed game plays from (batched path
+searches and target scans, separate turn streams: `Simulation::prepare_for_play`), so its
+replay plays in the game's own verifier. An 0.3 client still works against it: only fields and
+request kinds were added.
 
 ## The server
 
@@ -57,7 +59,7 @@ cannot read is answered too, with `Response.error` set.
 | `Host` must be `127.0.0.1:<port>` or `localhost:<port>` (403 otherwise) | A name that an attacker's DNS points at loopback is not this server |
 | `Authorization: Bearer <token>` with the wrong token is refused (401) | A wrong token is a mistake to report, not a seat to grant |
 | At most 64 connections without the token and 8 with it, counted apart so that idle connections cannot keep the administrator out; at most 64 handshakes under way, each closed if it has not finished within 5 s; a response not taken for 30 s closes the connection | A stuck or hostile client cannot hold the server |
-| A request is at most 4 MiB; the administrator's, when it carries a map file, at most 32 MiB | |
+| A request is at most 4 MiB; the administrator's, when it carries a map or replay file, at most 32 MiB (another connection's replay bytes for `replay_info` stay within 4 MiB) | |
 | One `step` runs at most 65,536 frames | The server answers one request at a time; a longer step would keep the administrator's `leave_game` or `quit` waiting |
 
 ## Roles
@@ -81,6 +83,7 @@ Every `Response.status` is the server's status after the request.
 | `STATUS_LAUNCHED` | No match |
 | `STATUS_INIT_GAME` | A match is built, at frame 0, and waits for its seat to join |
 | `STATUS_IN_GAME` | The match is being played |
+| `STATUS_IN_REPLAY` | A replay is being played |
 | `STATUS_ENDED` | The match has its result or reached its loop limit; it can still be read |
 | `STATUS_QUIT` | The server is shutting down |
 
@@ -96,14 +99,17 @@ Every `Response.status` is the server's status after the request.
 | `restart_game` | administrator | `IN_GAME`, `ENDED` | Builds the same setup again at frame 0; the seat stays joined. With no seed it is the same match again |
 | `leave_game` | seat or administrator | a match exists | Drops the match |
 | `game_info` | seat or administrator | a match exists | Map, mode, seed, options, houses, rules hash, versions, and the map at frame 0 (`start_raw`) |
-| `step` | seat | `IN_GAME`, stepped matches | Seals the seat's staged actions, then runs `count` frames (at most 65,536), or fewer when the match stops; returns the frame reached |
+| `step` | seat | `IN_GAME`, stepped matches; `IN_REPLAY` | Seals the seat's staged actions, then runs `count` frames (at most 65,536), or fewer when the match stops; returns the frame reached. In a replay, runs its recorded frames |
 | `action` | seat | `IN_GAME` | Checks a batch of actions and stages it for the next `step` (in a realtime match, the next frame) |
-| `observation` | seat or administrator | `IN_GAME`, `ENDED` | What the seat sees now and its reports since its previous observation; once the match has stopped, every playing house's result and why it stopped |
+| `observation` | seat or administrator | `IN_GAME`, `IN_REPLAY`, `ENDED` | What the seat sees now and its reports since its previous observation; once the match has stopped, every playing house's result and why it stopped |
 | `data` | seat or administrator | a match exists | The rules' static tables: types, weapons, warheads, superweapons, names, abilities |
-| `query` | seat | `IN_GAME`, `ENDED` | Pathing, placement, buildable, engage, threat and superweapon-target answers |
+| `query` | seat | `IN_GAME`, `IN_REPLAY`, `ENDED` | Pathing, placement, buildable, engage, threat and superweapon-target answers |
 | `debug` | administrator | matches created with `allow_debug` | `state_hash` (the hash of the whole match state, and of each part of it on request) and the [debug commands](#debug-commands) |
 | `quick_save` | administrator | `IN_GAME`, `ENDED`, stepped matches, no action staged | Keeps the match as it stands in the server's memory, replacing an earlier quick save; returns its frame and state hash |
 | `quick_load` | administrator | a quick save exists | Returns to the quick save, which stays for another load |
+| `save_replay` | administrator; seat | administrator: `IN_GAME`, `IN_REPLAY`, `ENDED`; seat: once the match has ended | The match's [replay](#replays) so far, as the game's replay file |
+| `replay_info` | anyone (a path: administrator) | any | What a replay holds, without playing it |
+| `start_replay` | administrator | `LAUNCHED`, `ENDED` | Rebuilds a replay's match and plays it on `step`, observed as one house's seat or as everyone |
 | `quit` | administrator | any | The server answers and exits |
 
 A request that is not allowed (wrong role, wrong status, unknown kind, a `step` over the limit)
@@ -131,8 +137,9 @@ value was wrong.
 - **Options**: any of the screen's options; what is left out keeps the game's default.
   `game_info` reports the values the match plays with.
 - `random_seed`, `realtime`, `max_game_loops`, `allow_debug`, `allow_whole_map_view` (lets
-  `observation.disable_fog` read the whole map) and `action_delay_frames` (the delay `D` of
-  [Timing](#timing), at most 1024).
+  `observation.disable_fog` read the whole map), `action_delay_frames` (the delay `D` of
+  [Timing](#timing), at most 1024) and `record_replay` (left out: the match keeps its
+  [replay](#replays)).
 
 Two matches created from the same request with the same `random_seed`, on the same build and
 game files, are the same match frame for frame: `debug.state_hash` shows it.
@@ -291,16 +298,63 @@ In a match created with `allow_debug`, `debug` applies its commands in order, be
 - `reveal_map`, `trigger_action` (any stock or atomic action);
 - `test_process` (hang, crash or exit, to test a client's watchdog).
 
-Each is a recorded service input: a replay holding it applies it again on the same frame. The
-server writes no replay yet; that comes with replays (RFC 0002 phase 4). Results come back in
-`ResponseDebug`, `applied` saying which applied. Drawing debug shapes waits for a renderer (phase 6).
+Each is a recorded service input: the match's [replay](#replays) holds it, and playing the
+replay applies it again on the same frame. Results come back in `ResponseDebug`, `applied`
+saying which applied. Drawing debug shapes waits for a renderer (phase 6).
 
 ### Quick save and load
 
 `quick_save` keeps the whole match in memory, its modules' state and the seat's pending actions
 and reports included. After `quick_load` the same actions reach the same state hash on every
-frame as before. The seat reads an observation before it may act again. Saving a match to bytes
-(`save_state`, `load_state`) is reserved for a later version.
+frame as before. The seat reads an observation before it may act again. The match's replay
+forks there: the frames after the quick save are dropped from it. A replay is not quick saved.
+Saving a match to bytes (`save_state`, `load_state`) is reserved for a later version.
+
+## Replays
+
+The replay is the game's own (`sim::replay::ReplayLog`, JSON): the launch and the frame-0
+world, every command the game admitted by frame, the state hash every 300 frames and on the
+frame that ends the match, the debug commands between frames, and each house's result where it
+ends. The windowed game writes the same file for a match it plays, and `vera20k
+--replay-verify` plays either.
+
+- **Recording.** A match keeps its replay unless created with `record_replay` false.
+  `save_replay` returns it up to the frame reached: the administrator any time, the seat once the
+  match has ended, since a running match's replay holds every player's commands. A match the
+  game cannot replay (a map from a path the game does not share) answers `NOT_RECORDING` with
+  the reason.
+- **The build.** A replay names the build that recorded it: the game version, the checkout's
+  source build hash (`VERA20K_SOURCE_BUILD`, `src/build_hash.rs`, the same in the game and the
+  server built from one checkout) and the engine's gameplay features (`phobos`, `verax`).
+  `replay_info` reports it and whether it is this one; `start_replay` refuses another build's
+  replay (`WRONG_BUILD`, naming both), and one that names none.
+- **`replay_info`** reads a replay without playing it: map and its SHA-256, topology, mode,
+  seed, the launch's rows (players with country, computers with difficulty), each house's result
+  by `player_id`, its length in frames and game seconds, build and rules hash.
+- **`start_replay`** rebuilds the match with the game's own replay loader and plays its frames
+  on `step`, checking every recorded hash. `observed_player_id` chooses the house whose seat
+  view the observations take (with `whole_map_view`, `disable_fog` is allowed too); left out,
+  the observations are everyone's: the whole map. `map_data` supplies the map when the server
+  does not have it; it must be the recorded file. With `record_replay`, `save_replay` returns
+  the replay up to the frame reached.
+- **Labels.** A replay observation's `actions` are the observed house's commands that executed
+  since the previous observation (everyone's view: every house's), as the order table's rows,
+  with `action_id` 0, `player_id` set and `game_loop` the frame the command executed. A
+  windowed game player's commands are native records, read by their header as the command step
+  reads them; the windowed game's sidebar also sends `TakeProduct` (row 27) by itself when a
+  unit is ready, which reads as a label too. The commands of one click (one per unit, same row,
+  target and value) are one label. Cheer, resign and diplomacy are their actions. A command no
+  row expresses, and `SuspendProduction`, which keeps the production category and not the
+  cameo clicked, name the command in `unrepresentable` instead. The built-in AI gives missions
+  directly, so a computer house has no labels.
+- **Ending.** A replay stops where the game decides the observed house, at the last frame it
+  holds (`END_REASON_REPLAY_END`), or on the frame whose state hash differs from the recorded
+  one (`END_REASON_DIVERGED`: that frame is not the recorded match's, and its reports are not
+  delivered).
+
+What a replay does not hold: the decision frame of a command (only the frame it executed), the
+camera, and anything a seat saw. The per-seat interface track of RFC 0002 section 17 is not
+recorded yet (`has_interface_track` is false).
 
 ## Changing the protocol
 
