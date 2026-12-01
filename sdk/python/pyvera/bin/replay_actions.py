@@ -2,14 +2,11 @@
 
     python -m pyvera.bin.replay_actions match.json --out samples/ --step-mul 8
 
-Each replay is played once for each human player (RFC 0002 section 17). A
-sample pairs the observation at frame t, as that player's seat saw it
-(`pyvera.lib.features.Features.transform_obs`), with the labels the player's
-commands executed in the frames up to the next sample: the order table's
-rows, the execution frame of each, and the command named where no row
-expresses it. A replay keeps no decision frames, so samples are aligned by
-execution frame and say so. Writes one JSON-lines file per replay and
-player.
+Each replay is played twice for each human player (RFC 0002 section 17). A
+sample pairs a seat observation with its player's commands. Labels with a
+recorded decision frame use the observation at that exact frame; older labels
+use the observation before their execution interval. Writes one JSON-lines
+file per replay and player.
 """
 from __future__ import annotations
 
@@ -30,10 +27,12 @@ from vera20k_api import api_pb2 as pb
 def _label(executed: Any) -> dict[str, Any]:
     label: dict[str, Any] = {'game_loop': executed.game_loop,
                              'unit_tags': list(executed.unit_tags)}
+    if executed.HasField('decided_game_loop'):
+        label['decided_game_loop'] = executed.decided_game_loop
+    if executed.HasField('action'):
+        label['action'] = json_format.MessageToDict(executed.action)
     if executed.unrepresentable:
         label['unrepresentable'] = executed.unrepresentable
-    else:
-        label['action'] = json_format.MessageToDict(executed.action)
     return label
 
 
@@ -44,25 +43,77 @@ def convert(controller: remote_controller.RemoteController, replay: bytes,
     features = Features(controller.data(unit_types=True), controller.game_info().start_raw,
                         player_id)
     observation = controller.observe()
-    count = 0
-    with out.open('w') as samples:
-        while observation.end_reason == pb.END_REASON_UNSPECIFIED:
-            controller.step(step_mul)
-            following = controller.observe()
-            sample = {
-                'game_loop': observation.observation.game_loop,
-                'player_id': player_id,
-                # The feature arrays; `_response_observation` is the message.
-                'observation': {name: value.tolist() for name, value
-                                in features.transform_obs(observation).items()
-                                if not name.startswith('_')},
-                'labels': [_label(executed) for executed in following.actions],
-                'alignment': 'execution_frame',
-            }
-            samples.write(json.dumps(sample) + '\n')
-            count += 1
-            observation = following
+    execution_samples: dict[int, list[dict[str, Any]]] = {}
+    decision_samples: dict[int, list[dict[str, Any]]] = {}
+    first_frame = observation.observation.game_loop
+    while observation.end_reason == pb.END_REASON_UNSPECIFIED:
+        frame = observation.observation.game_loop
+        # Only labels and frame numbers survive this pass, not observations.
+        if (frame - first_frame) % step_mul == 0:
+            execution_samples[frame] = []
+        controller.step(1)
+        following = controller.observe()
+        for executed in following.actions:
+            label = _label(executed)
+            if executed.HasField('decided_game_loop'):
+                decision_samples.setdefault(executed.decided_game_loop, []).append(label)
+            else:
+                interval = first_frame + ((frame - first_frame) // step_mul) * step_mul
+                execution_samples[interval].append(label)
+        observation = following
     controller.leave()
+
+    # A decision sample replaces an empty periodic sample at the same frame.
+    # If legacy labels share that frame, keep the two alignments distinct.
+    for frame in decision_samples:
+        if frame in execution_samples and not execution_samples[frame]:
+            del execution_samples[frame]
+    entries = [(frame, 'execution_frame', labels)
+               for frame, labels in execution_samples.items()]
+    entries.extend((frame, 'decision_frame', labels)
+                   for frame, labels in decision_samples.items())
+    entries.sort(key=lambda entry: entry[0])
+    # The protocol reveals the decision frame only on execution. Replay again
+    # to capture those frames without retaining a full observation per frame.
+    controller.start_replay(replay, observed_player_id=player_id)
+    observation = controller.observe()
+    pending_actions = []
+    pending_alerts = []
+    index = 0
+    with out.open('w') as samples:
+        while index < len(entries):
+            frame = observation.observation.game_loop
+            pending_actions.extend(observation.actions)
+            pending_alerts.extend(observation.observation.raw_data.alerts)
+            if entries[index][0] == frame:
+                del observation.actions[:]
+                observation.actions.extend(pending_actions)
+                del observation.observation.raw_data.alerts[:]
+                observation.observation.raw_data.alerts.extend(pending_alerts)
+                transformed = {name: value.tolist() for name, value
+                               in features.transform_obs(observation).items()
+                               if not name.startswith('_')}
+                while index < len(entries) and entries[index][0] == frame:
+                    _, alignment, labels = entries[index]
+                    samples.write(json.dumps({
+                        'game_loop': frame,
+                        'player_id': player_id,
+                        'observation': transformed,
+                        'labels': labels,
+                        'alignment': alignment,
+                    }) + '\n')
+                    index += 1
+            if (frame - first_frame) % step_mul == 0:
+                pending_actions.clear()
+                pending_alerts.clear()
+            if index == len(entries):
+                break
+            if observation.end_reason != pb.END_REASON_UNSPECIFIED:
+                raise ValueError(f'replay ended before sample frame {entries[index][0]}')
+            controller.step(1)
+            observation = controller.observe()
+    controller.leave()
+    count = len(entries)
     return count
 
 

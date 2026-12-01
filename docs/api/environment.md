@@ -128,10 +128,13 @@ fast on the CPU; measure.
 | `pyvera.bin.valid_actions` | The action spec for a map and window, with the flattened action count |
 | `pyvera.bin.map_list`, `installed_maps` | The registry's maps; the installation's maps |
 | `pyvera.bin.replay_info` | What a replay holds: map, seed, players, results, length, the build that recorded it |
-| `pyvera.bin.replay_actions` | Replays converted to raw samples: one JSON-lines file per replay and human player, each sample the player's observation at a frame (`Features.transform_obs`) with the labels its commands executed until the next sample, aligned by execution frame |
+| `pyvera.bin.replay_actions` | Replays converted to raw samples: one JSON-lines file per replay and human player. Tracked labels contain the original action and decision frame; labels without one use execution-frame alignment ([replays](protocol.md#replays)) |
 
 `RemoteController.save_replay`, `replay_info` and `start_replay` are the [replay
 requests](protocol.md#replays): a match's replay is the game's own, and a replay plays back as
-the observed player's seat would have seen the match, its labels in `actions`.
+the observed player's seat would have seen the match, its labels in `actions`. A label's
+`game_loop` is its execution frame; an optional `decided_game_loop` identifies the decision
+frame. Its absence means execution-frame alignment, not a decision at frame zero. Interface
+tracks are private per seat; replay files containing them must be handled accordingly.
 
 Benchmarks, the leak check and the APM check come with phase 7.

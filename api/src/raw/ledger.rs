@@ -7,8 +7,10 @@
 //! (`FrameEffects::with_command_outcome`, E4): this ledger matches each
 //! dispatched command to the action it came from and keeps nothing else.
 
+use prost::Message;
 use vera20k_core::sim::command::{CommandEnvelope, CommandRefusal};
 use vera20k_core::sim::intern::InternedId;
+use vera20k_core::sim::replay::ReplayInterfaceEntry;
 
 use super::act::{CheckedAction, command_unit, refusal_code};
 use crate::proto;
@@ -24,6 +26,7 @@ struct InFlight {
     /// The objects of the commands the receiver applied.
     applied_units: Vec<u64>,
     applied: bool,
+    track_index: Option<usize>,
 }
 
 /// One command sent to the game, waiting for its verdict.
@@ -35,11 +38,12 @@ struct SentCommand {
 
 #[derive(Default, Clone)]
 pub(crate) struct ActionLedger {
-    staged: Vec<CheckedAction>,
+    staged: Vec<(CheckedAction, Option<usize>)>,
     in_flight: Vec<Option<InFlight>>,
     sent: Vec<SentCommand>,
     executed: Vec<proto::ExecutedAction>,
     errors: Vec<proto::ActionError>,
+    track: Vec<ReplayInterfaceEntry>,
 }
 
 impl ActionLedger {
@@ -49,28 +53,59 @@ impl ActionLedger {
     }
 
     /// Keep a batch checked at issue until the seat's next step.
-    pub(crate) fn stage(&mut self, actions: Vec<CheckedAction>) {
-        self.staged.extend(actions);
+    pub(crate) fn stage(&mut self, actions: Vec<CheckedAction>, frame: u64, record: bool) {
+        for action in actions {
+            let track_index = record.then(|| {
+                let index = self.track.len();
+                self.track.push(ReplayInterfaceEntry {
+                    decided_game_loop: frame,
+                    sealed_game_loop: None,
+                    sealed_step_count: None,
+                    action: action.action.encode_to_vec(),
+                    executed: Vec::new(),
+                    refused: Vec::new(),
+                });
+                index
+            });
+            self.staged.push((action, track_index));
+        }
+    }
+
+    pub(crate) fn track(&self) -> &[ReplayInterfaceEntry] {
+        &self.track
     }
 
     /// Seal the staged actions for `execute_tick`: the commands to pass to the
     /// frame, owned by the seat's house, in the order the actions were sent.
-    pub(crate) fn seal(&mut self, house: InternedId, execute_tick: u64) -> Vec<CommandEnvelope> {
+    pub(crate) fn seal(
+        &mut self,
+        house: InternedId,
+        execute_tick: u64,
+        frame: u64,
+        step_count: u64,
+    ) -> Vec<CommandEnvelope> {
         let mut envelopes = Vec::new();
-        for checked in self.staged.drain(..) {
+        for (checked, track_index) in self.staged.drain(..) {
+            if let Some(entry) = track_index.and_then(|index| self.track.get_mut(index)) {
+                entry.sealed_step_count = Some(step_count);
+                entry.sealed_game_loop = Some(frame);
+            }
             // Every admitted action is at least one command (`check_actions`
             // refuses the rest); one that is not would never resolve, so it is
             // reported now rather than kept in flight for ever.
             if checked.commands.is_empty() {
-                self.errors.push(proto::ActionError {
+                let error = proto::ActionError {
                     action_id: checked.action.action_id,
                     game_loop: execute_tick,
                     result: proto::ActionResultCode::ActionResultOther as i32,
                     unit_tag: None,
                     command: order_row(&checked.action),
-                    // Numbered by `Reports` when the frame's reports are kept.
                     sequence: 0,
-                });
+                };
+                if let Some(entry) = track_index.and_then(|index| self.track.get_mut(index)) {
+                    entry.refused.push(error.encode_to_vec());
+                }
+                self.errors.push(error);
                 continue;
             }
             let index = self.in_flight.len();
@@ -80,6 +115,7 @@ impl ActionLedger {
                 pending: checked.commands.len(),
                 applied_units: Vec::new(),
                 applied: false,
+                track_index,
             }));
             for command in checked.commands {
                 let envelope = CommandEnvelope::new(house, execute_tick, command);
@@ -152,14 +188,21 @@ impl ActionLedger {
                     Some(Err(refusal)) => refusal_code(refusal),
                     _ => proto::ActionResultCode::ActionResultOther,
                 };
-                self.errors.push(proto::ActionError {
+                let error = proto::ActionError {
                     action_id: action.action.action_id,
                     game_loop,
                     result: result as i32,
                     unit_tag: unit,
                     command: order_row(&action.action),
                     sequence: 0,
-                });
+                };
+                if let Some(entry) = action
+                    .track_index
+                    .and_then(|index| self.track.get_mut(index))
+                {
+                    entry.refused.push(error.encode_to_vec());
+                }
+                self.errors.push(error);
             }
         }
         action.pending = action.pending.saturating_sub(1);
@@ -174,14 +217,18 @@ impl ActionLedger {
                 };
                 unit_tags.sort_unstable();
                 unit_tags.dedup();
-                self.executed.push(proto::ExecutedAction {
+                let executed = proto::ExecutedAction {
                     action_id: done.action.action_id,
                     game_loop,
                     action: Some(done.action),
                     unit_tags,
                     sequence: 0,
                     ..Default::default()
-                });
+                };
+                if let Some(entry) = done.track_index.and_then(|index| self.track.get_mut(index)) {
+                    entry.executed.push(executed.encode_to_vec());
+                }
+                self.executed.push(executed);
             }
             if self.in_flight.iter().all(Option::is_none) {
                 self.in_flight.clear();
@@ -246,15 +293,19 @@ mod tests {
     fn a_group_move_the_game_spreads_is_reported_executed_for_every_member() {
         let house = InternedId::from_index(3);
         let mut ledger = ActionLedger::default();
-        ledger.stage(vec![CheckedAction {
-            action: proto::Action {
-                action_id: 5,
-                action: None,
-            },
-            units: vec![11, 12],
-            commands: vec![move_to(11, 40), move_to(12, 40)],
-        }]);
-        let sent = ledger.seal(house, 9);
+        ledger.stage(
+            vec![CheckedAction {
+                action: proto::Action {
+                    action_id: 5,
+                    action: None,
+                },
+                units: vec![11, 12],
+                commands: vec![move_to(11, 40), move_to(12, 40)],
+            }],
+            0,
+            false,
+        );
+        let sent = ledger.seal(house, 9, 0, 1);
         assert_eq!(sent.len(), 2);
         // The formation spread gives the second member a cell of its own
         // before the receiver runs it.

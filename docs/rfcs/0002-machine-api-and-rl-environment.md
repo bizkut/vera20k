@@ -2,10 +2,10 @@
 
 | | |
 | --- | --- |
-| RFC version | 0.9.0 |
+| RFC version | 0.10.0 |
 | Status | Draft. Phases 1 to 3 are implemented as protocol 0.3 (one seat against computers, raw interface, the `pyvera` environment and the mini-games: [protocol](../api/protocol.md), [environment](../api/environment.md), [mini-games](../api/mini_games.md)); each phase's residuals are listed below its as-built section ([2](#phase-2-as-built), [3](#phase-3-as-built)). Phase 4 is under way: its replay chain is protocol 0.4, the exchange chain (several seats under the barrier) is protocol 0.5, and observers and chat are protocol 0.6 ([as built so far](#phase-4-as-built-so-far)); the LAN comparison follows. Phase 0 is measured and written [below](#phase-0-results). Still open from phase 0: the exchange for several seats (phase 4) and the budgets' targets (observation time, checkpoint save and load, memory per worker), which are benchmark runs made when asked for |
 | Created | 2026-11-30 |
-| APIs | `vera:api@0.6` (preview) |
+| APIs | `vera:api@0.7` (preview) |
 | References | [s2client-proto](https://github.com/Blizzard/s2client-proto), [pysc2](https://github.com/google-deepmind/pysc2), [RFC 0001](0001-wasm-extension-modules.md) |
 
 ## Summary
@@ -1295,11 +1295,11 @@ What this chain leaves:
   recorded hashes) is the exchange chain's acceptance.
 - **Mod and data settings** in a replay: the API builds stock matches only, as the loader
   plays them back; a replay of a mod match waits for the server's mod launches (E9).
-- **The interface track** is not recorded (`has_interface_track` false); spatial and interface
-  labels wait for it (phases 5 and 6).
+- **The interface track** now records raw-seat inputs (protocol 0.7); selection, modifiers,
+  camera and order mode, and spatial and interface labels, wait for phases 5 and 6.
 - **A replay's seat color** is empty: a replay keeps no launch row for an observed house.
-- **Decision frames.** Labels carry the frame a command executed. Without the track the frame it
-  was decided on is unknown, and samples say they are aligned by execution frame.
+- **Decision frames.** Tracked labels carry the optional decision frame as well as the execution
+  frame. Without a tracked decision frame, samples are aligned by execution frame.
 
 ### The exchange chain (protocol 0.5)
 
@@ -1406,6 +1406,20 @@ What this chain leaves:
 - **The two-process LAN comparison** remains the phase's acceptance, as the exchange chain left
   it.
 
+### The raw-seat interface track (protocol 0.7)
+
+The optional, versioned interface track is stored per seat in the game's replay and is not
+part of the simulation hash. It records raw-seat input and its decision frame. Replay labels
+carry the original input action and optional `decided_game_loop`; `game_loop` remains the
+execution frame. A missing decision frame, including in an older replay, means only execution
+alignment is known. `replay_info.has_interface_track` reports track presence. Tracks are private
+per seat; a replay containing them is sensitive and a seat's track must not be given to another
+party.
+
+This is the raw-seat part of section 17, not the full interface track: selection before input,
+modifiers, camera and order mode, and spatial and interface labels remain for phases 5 and 6.
+The windowed game's local-player opt-in recording (E12) is not built.
+
 ### Phase 0 results
 
 Measured on an Apple M4 Pro (12 cores, 24 GB), macOS, retail Yuri's Revenge 1.001 files, with `python -m pyvera.bin.timing --map <map> --opponents <n> --frames 6000` against a `--release` server. One seat that does nothing; the first 6,000 frames of each match. These are single runs on one machine: a baseline to compare later work with, not a target.
@@ -1505,6 +1519,7 @@ A LAN match starts from its measured response time instead (`initial_multiplayer
 | 0.3.1 | 2026-11-30 | Final pass. Command dispatch order stated as one rule. Build identity wording. The local operator's credential for the windowed seat. Batch validation apart from admission. Scope of the two visibility tests. One-house map reveal named. Phase gates for tools, tests and the raw camera |
 | 0.4.0 | 2026-12-01 | Phases 0 and 1. Protocol 0.1 implemented: the `vera20k-api` crate, `vera20k-server`, `sdk/python` (`vera20k_api`, `pyvera`). Phase 0 results added: timings, what a reset repeats, snapshot cost, the lockstep route in one process compared with a two-process LAN match, and the send-policy table. Open questions 2, 4 and 13 answered, 1, 3 and 12 in part. Phase gates moved: E2 and the exchange's LAN comparison to phase 4; the checkpoint continuation test and the budget targets to phase 3. Changes found by implementing: the protocol folder is `api/proto/vera20k_api`; `generate_map` and random-map setups wait for the process-assets owner (E9); a stopped match reports `END_REASON_GAME` or `END_REASON_LOOP_LIMIT` until the finer reasons have a source; realtime uses the network frame-rate rows; an uploaded map never replaces another map's name |
 | 0.5.0 | 2026-12-02 | Phase 2. Protocol 0.2: the raw interface for one seat (`raw.proto`; `action`, `data`, `query`; observations, reports, `start_raw`). Engine work E3 to E7 as built, the seat's sidebar strip, and the residuals [listed](#phase-2-as-built) |
+| 0.10.0 | 2026-12-01 | Protocol 0.7: optional unhashed per-seat raw interface tracks, original input actions and optional decision-frame replay labels; execution-frame fallback and remaining interface and windowed-player work. [As built](#the-raw-seat-interface-track-protocol-07) |
 | 0.9.0 | 2026-12-05 | Phase 4, the observers and chat chain. Protocol 0.6: `OBSERVER` rows, `ResponseCreateGame.observer_token`, observer joins, `obs_action` (perspective, camera move, follow player, follow units), an AI-only match stepped by the administrator, a replay launch with no local player, `ActionChat` and `ResponseObservation.chat`. [As built](#the-observers-and-chat-chain-protocol-06) |
 | 0.8.1 | 2026-12-05 | Exchange-chain review fixes: a quick load answers parked steps at the loaded frame and a quick save refuses a barrier-held exchange; one connection holds one seat; a lockstep replay decides on the network completion; detached seats run no strip, and the native removal-versus-detach choice is recorded; a parked join whose connection closes frees its seat; restart is refused until the match starts; stale "exchange not built" and rejoin claims corrected |
 | 0.8.0 | 2026-12-05 | Phase 4, the exchange chain. Protocol 0.5: `RequestCreateGame.topology`, `lockstep_timing`, `seat_timeout_ms`; a lockstep match starts when every participant joins and steps by the decision barrier to the smallest pledge; per-seat bookkeeping and actions; detach on a closed connection or a seat timeout, reported as `SeatDetached` and `PlayerInfo.detached`; lockstep replays recorded and verified; `pyvera.join_seats`. [As built](#the-exchange-chain-protocol-05) |

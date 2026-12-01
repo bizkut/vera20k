@@ -834,6 +834,29 @@ pub struct ReplayTick {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scenario_services: Vec<RecordedServiceInput>,
 }
+/// Optional API input metadata. Its payloads are protobuf wire messages; core
+/// never interprets them and they do not participate in simulation hashes.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReplayInterfaceTrack {
+    pub version: u32,
+    pub seats: Vec<ReplayInterfaceSeat>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReplayInterfaceSeat {
+    pub player_id: u32,
+    pub entries: Vec<ReplayInterfaceEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReplayInterfaceEntry {
+    pub decided_game_loop: u64,
+    pub sealed_game_loop: Option<u64>,
+    pub sealed_step_count: Option<u64>,
+    pub action: Vec<u8>,
+    pub executed: Vec<Vec<u8>>,
+    pub refused: Vec<Vec<u8>>,
+}
 
 /// Rich Rust-only command/hash log used by tests and diagnostics.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -846,6 +869,9 @@ pub struct ReplayLog {
     /// Diagnostic segments without a fresh launch record commands and hashes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub startup: Option<Box<ReplayStartup>>,
+    /// Unhashed, optional player-interface metadata, ignored by verification.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interface_track: Option<ReplayInterfaceTrack>,
     pub ticks: Vec<ReplayTick>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub initial_scenario_services: Vec<RecordedServiceInput>,
@@ -1197,6 +1223,7 @@ impl ReplayLog {
             header,
             build: None,
             startup: None,
+            interface_track: None,
             ticks: Vec::new(),
             initial_scenario_services: Vec::new(),
             ending: None,
@@ -1375,11 +1402,44 @@ impl ReplayLog {
 
         let versions: Versions =
             serde_json::from_slice(bytes).context("Failed to read diagnostic JSON versions")?;
+        const MAX_INTERFACE_TRACK_BYTES: usize = 32 * 1024 * 1024;
         check_replay_version(versions.header.version, REPLAY_VERSION, "diagnostic replay")?;
         if let Some(startup) = versions.startup {
             check_replay_version(startup.version, REPLAY_STARTUP_VERSION, "replay startup")?;
         }
-        serde_json::from_slice(bytes).context("Failed to parse deterministic diagnostic JSON")
+        let replay: Self = serde_json::from_slice(bytes)
+            .context("Failed to parse deterministic diagnostic JSON")?;
+        if let Some(track) = &replay.interface_track {
+            let mut size = 0usize;
+            for seat in &track.seats {
+                size = size.saturating_add(std::mem::size_of::<ReplayInterfaceSeat>());
+                for entry in &seat.entries {
+                    anyhow::ensure!(
+                        entry.executed.len() <= 1,
+                        "replay interface entry has multiple executed reports"
+                    );
+                    size = size
+                        .saturating_add(std::mem::size_of::<ReplayInterfaceEntry>())
+                        .saturating_add(entry.action.len());
+                    for report in entry.executed.iter().chain(&entry.refused) {
+                        size = size
+                            .saturating_add(std::mem::size_of::<Vec<u8>>())
+                            .saturating_add(report.len());
+                        size = size.saturating_add(entry.action.len());
+                    }
+                }
+            }
+            anyhow::ensure!(
+                size <= MAX_INTERFACE_TRACK_BYTES,
+                "replay interface track exceeds 32 MiB"
+            );
+            anyhow::ensure!(
+                track.version == 1,
+                "unsupported replay interface track version {}",
+                track.version
+            );
+        }
+        Ok(replay)
     }
 }
 
@@ -1998,6 +2058,56 @@ mod authored_lockstep_tests;
 #[cfg(all(test, tests_sim_p_s))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interface_track_is_optional_versioned_and_rejects_malformed_data() {
+        let mut log = ReplayLog::new(ReplayHeader {
+            version: REPLAY_VERSION,
+            tick_hz: 45,
+            seed: 7,
+            map_name: "test.map".into(),
+            rules_hash: 0,
+            pixel_conversion_bounds: Default::default(),
+        });
+        let old = serde_json::to_vec(&log).unwrap();
+        assert!(
+            ReplayLog::decode_json(&old)
+                .unwrap()
+                .interface_track
+                .is_none()
+        );
+
+        log.interface_track = Some(ReplayInterfaceTrack {
+            version: 1,
+            seats: vec![ReplayInterfaceSeat {
+                player_id: 2,
+                entries: vec![ReplayInterfaceEntry {
+                    decided_game_loop: 5,
+                    sealed_game_loop: Some(5),
+                    sealed_step_count: Some(3),
+                    action: vec![8, 41],
+                    executed: Vec::new(),
+                    refused: Vec::new(),
+                }],
+            }],
+        });
+        let bytes = serde_json::to_vec(&log).unwrap();
+        let decoded = ReplayLog::decode_json(&bytes).unwrap();
+        assert_eq!(
+            decoded.interface_track.unwrap().seats[0].entries[0].action,
+            [8, 41]
+        );
+        log.interface_track.as_mut().unwrap().seats[0].entries[0].executed = vec![vec![], vec![]];
+        assert!(ReplayLog::decode_json(&serde_json::to_vec(&log).unwrap()).is_err());
+        log.interface_track.as_mut().unwrap().seats[0].entries[0]
+            .executed
+            .clear();
+        log.interface_track.as_mut().unwrap().version = 2;
+        assert!(ReplayLog::decode_json(&serde_json::to_vec(&log).unwrap()).is_err());
+        let mut malformed: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        malformed["interface_track"] = serde_json::json!(["bad"]);
+        assert!(ReplayLog::decode_json(&serde_json::to_vec(&malformed).unwrap()).is_err());
+    }
 
     #[test]
     fn cooperative_with_scripted_rules_captures_its_carry_over() {

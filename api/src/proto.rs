@@ -791,15 +791,19 @@ pub struct ExecutedAction {
     pub unit_tags: ::prost::alloc::vec::Vec<u64>,
     #[prost(uint64, tag = "5")]
     pub sequence: u64,
-    /// In a replay these are the labels (RFC 0002 section 17): the commands
-    /// the observed house's player sent, as the order table's rows, with
-    /// `action_id` 0. A command no row expresses, or one whose row the label
-    /// cannot rebuild, has no `action` and names the command here instead.
+    /// Replay labels without a track use order-table rows and action_id 0.
+    /// A command no row expresses, or one whose row the label cannot rebuild,
+    /// has no action and names the command here instead. For a tracked observed
+    /// house, tracked labels replace row labels and carry the original action_id
+    /// and action.
     #[prost(string, tag = "6")]
     pub unrepresentable: ::prost::alloc::string::String,
     /// In a replay: the house whose player sent it.
     #[prost(uint32, optional, tag = "7")]
     pub player_id: ::core::option::Option<u32>,
+    /// In a tracked replay, the committed frame at which the input was sent.
+    #[prost(uint64, optional, tag = "8")]
+    pub decided_game_loop: ::core::option::Option<u64>,
 }
 /// An action the game refused when it executed it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
