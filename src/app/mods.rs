@@ -43,8 +43,11 @@ use crate::util::config::PathsConfig;
 use crate::util::file_system;
 use crate::util::ini_roots::IniRootConfig;
 use crate::util::mod_definition::{ModDefinition, ResourceConfig};
-use crate::util::mod_package::ModFolder;
 use crate::util::time::{Duration, Instant};
+
+pub(crate) use vera20k_core::mod_launch::{
+    ActiveMod, find_folder, left_by_a_system, name_and_version, resources_for,
+};
 
 const USE_SWITCH: &str = "--mod";
 const NO_MOD_SWITCH: &str = "--no-mod";
@@ -152,18 +155,6 @@ pub fn take_switch(args: Vec<OsString>) -> Result<(Option<ModSwitch>, Vec<OsStri
         );
     }
     Ok((switch, rest))
-}
-
-/// The mod a launch reads on top of the game folder.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ActiveMod {
-    /// Its folder's name in `Mods`, as the file system spells it.
-    pub(crate) folder: String,
-    pub(crate) dir: ModFolder,
-    /// What the player is shown: `mod.ini`'s `Name=` and `Version=`, else the
-    /// folder's name.
-    pub(crate) title: String,
-    definition: ModDefinition,
 }
 
 /// How a launch's mod choice came out; the app keeps it for the run.
@@ -313,34 +304,7 @@ impl Mods {
     }
 }
 
-/// The mod in `dir` as its `mod.ini` names it: `Name=`, else `folder`, its
-/// folder's name in `Mods`, and `Version=`, empty when it has none.
-pub(crate) fn name_and_version(dir: &Path, folder: &str) -> (String, String) {
-    let info = ModDefinition::read(dir).unwrap_or_default();
-    (
-        info.name.unwrap_or_else(|| folder.to_owned()),
-        info.version.unwrap_or_default(),
-    )
-}
-
 use crate::util::version::version_serves;
-
-/// The folder in `mods_dir` that `name` names, whatever its case: its own
-/// spelling and its path. A name that is not one plain folder name (empty, a
-/// path, `..`) names nothing.
-fn find_folder(mods_dir: &Path, name: &str) -> Option<(String, PathBuf)> {
-    let mut components = Path::new(name).components();
-    let plain = matches!(components.next(), Some(std::path::Component::Normal(_)))
-        && components.next().is_none()
-        && !name.contains(['/', '\\']);
-    if !plain {
-        return None;
-    }
-    let dir = crate::util::case_insensitive_path::find(mods_dir, name)
-        .filter(|path| file_system::is_dir(path))?;
-    let folder = dir.file_name()?.to_str()?.to_owned();
-    Some((folder, dir))
-}
 
 /// Whether the player has a Mods folder of their own. The browser build has
 /// none: its page imports the mod a launch plays (web.rs `import_mod_file`)
@@ -357,42 +321,27 @@ fn resolve(
     wanted: &str,
     prepared: Option<&Path>,
 ) -> Result<ActiveMod, String> {
-    let mods_dir = paths.mods_dir();
-    let Some((folder, dir)) = find_folder(&mods_dir, wanted) else {
-        log::warn!("Mod {wanted:?} is not a folder in {}", mods_dir.display());
-        return Err(crate::i18n::tr_fill(
-            "VERA:ModNotFound",
-            &[("mod", &wanted), ("folder", &mods_dir.display())],
-        ));
-    };
-    let dir = match prepared {
-        Some(path) if path.is_absolute() && file_system::is_dir(path) => {
-            ModFolder::loose(path.to_owned())
+    use vera20k_core::mod_launch::ResolveError;
+    vera20k_core::mod_launch::resolve(paths, wanted, prepared).map_err(|error| match error {
+        ResolveError::NotFound { wanted, mods_dir } => {
+            log::warn!("Mod {wanted:?} is not a folder in {}", mods_dir.display());
+            crate::i18n::tr_fill(
+                "VERA:ModNotFound",
+                &[("mod", &wanted), ("folder", &mods_dir.display())],
+            )
         }
-        Some(_) => return Err(format!("The prepared files for {folder} are unavailable")),
-        None => ModFolder::open(&dir, None).map_err(|error| {
-            format!("Could not load mod {folder}: {error}\n\nThis start uses the original game.")
-        })?,
-    };
-    let info = ModDefinition::read(&dir)?;
-    let title = info.title(&folder);
-    let version = env!("CARGO_PKG_VERSION");
-    if let Some(needs) = info
-        .needs
-        .as_deref()
-        .filter(|needs| !version_serves(version, needs))
-    {
-        log::warn!("Mod {folder} needs VERA20k {needs}; this is {version}");
-        return Err(crate::i18n::tr_fill(
-            "VERA:ModNeedsNewer",
-            &[("mod", &title), ("needs", &needs), ("version", &version)],
-        ));
-    }
-    Ok(ActiveMod {
-        folder,
-        dir,
-        title,
-        definition: info,
+        ResolveError::NeedsNewer {
+            title,
+            needs,
+            version,
+        } => {
+            log::warn!("Mod {title} needs VERA20k {needs}; this is {version}");
+            crate::i18n::tr_fill(
+                "VERA:ModNeedsNewer",
+                &[("mod", &title), ("needs", &needs), ("version", &version)],
+            )
+        }
+        ResolveError::Other(message) => message,
     })
 }
 
@@ -420,46 +369,6 @@ pub(crate) fn launch_mod(
     wanted(paths, switch, true)
         .map(|wanted| resolve(paths, wanted, None))
         .transpose()
-}
-
-/// One resource decision for startup, the probe and map generation.
-pub(crate) fn resources_for(
-    active: Option<&ActiveMod>,
-    base: &IniRootConfig,
-    media_mode: MediaArchiveMode,
-    setting: AresSetting,
-    kratos: crate::util::kratos_launch::KratosSetting,
-) -> Result<
-    (
-        ResourceConfig,
-        AresSetting,
-        crate::util::kratos_launch::KratosSetting,
-    ),
-    String,
-> {
-    let resources = match active {
-        Some(active) => crate::assets::asset_manager::mod_resources_for_media(
-            &active.dir,
-            &active.definition,
-            base,
-            media_mode,
-        )
-        .map_err(|error| format!("{}: {error}", active.title))?,
-        None => ResourceConfig::from_ini(base.clone()),
-    };
-    let setting = resources
-        .effective_ares(setting)
-        .map_err(|error| match active {
-            Some(active) => format!("{}: {error}", active.title),
-            None => error,
-        })?;
-    let kratos = resources
-        .effective_kratos(kratos)
-        .map_err(|error| match active {
-            Some(active) => format!("{}: {error}", active.title),
-            None => error,
-        })?;
-    Ok((resources, setting, kratos))
 }
 
 /// One line of the Mods screen: a folder in `Mods`, or the original game.
@@ -561,15 +470,6 @@ pub(crate) fn open_folder(paths: &PathsConfig) -> Result<(), PathBuf> {
     } else {
         Err(mods_dir)
     }
-}
-
-/// A name that file managers and tools leave in folders, never a mod's own.
-pub(crate) fn left_by_a_system(name: &str) -> bool {
-    name.starts_with('.')
-        // `__MACOSX`: what a zip made on a Mac leaves when Windows unpacks it.
-        || ["Thumbs.db", "desktop.ini", "__MACOSX"]
-            .iter()
-            .any(|left| name.eq_ignore_ascii_case(left))
 }
 
 impl Mods {

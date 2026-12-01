@@ -27,7 +27,9 @@ use std::time::{Duration, Instant};
 
 use vera20k_core::assets::asset_manager::{AssetManager, MediaArchiveMode};
 use vera20k_core::assets::csf_file::CsfFile;
-use vera20k_core::headless_scenario::{HeadlessScenario, SIM_TICK_MS, load_with_launch_in};
+use vera20k_core::headless_scenario::{
+    HeadlessScenario, SIM_TICK_MS, load_with_launch_and_process_in,
+};
 use vera20k_core::map::scenario_sources::list_skirmish_scenario_records_with_assets;
 use vera20k_core::map::source::{
     is_loose_map_name, keep_received_map_with_names, kept_map_file_name,
@@ -97,6 +99,33 @@ pub const MAX_OBSERVERS: usize = 8;
 /// the game's top speed; a longer one is not a latency anyone plays at.
 pub const MAX_ACTION_DELAY_FRAMES: u32 = 1024;
 
+/// Restore the process-wide RA2 launch switch if a prospective launch fails.
+struct Ra2Selection {
+    previous: bool,
+    committed: bool,
+}
+
+impl Ra2Selection {
+    fn new(selected: bool) -> Self {
+        let previous = vera20k_core::util::ra2_launch::enabled();
+        vera20k_core::util::ra2_launch::set(selected);
+        Self {
+            previous,
+            committed: false,
+        }
+    }
+    fn commit(&mut self) {
+        self.committed = true;
+    }
+}
+
+impl Drop for Ra2Selection {
+    fn drop(&mut self) {
+        if !self.committed {
+            vera20k_core::util::ra2_launch::set(self.previous);
+        }
+    }
+}
 /// Yuri's Revenge's string table, which holds the official maps' titles.
 const STRING_TABLE: &str = "ra2md.csf";
 
@@ -329,6 +358,9 @@ struct Setup {
     /// The match's observer token: `join_game` with it joins as an observer
     /// (RFC 0002 section 19).
     observer_token: String,
+    data: Option<proto::GameData>,
+    asset_selection: Option<vera20k_core::mod_launch::ReplayAssetSelection>,
+    rules_digest: String,
 }
 
 struct Game {
@@ -374,7 +406,9 @@ pub struct Session {
     config: SessionConfig,
     /// The game's archives, opened at the first request that needs them and
     /// kept for every later match.
-    assets: Option<AssetManager>,
+    assets: Option<vera20k_core::process_assets::ProcessAssetSources>,
+    active_mod: Option<vera20k_core::mod_launch::ActiveMod>,
+    selected_data: Option<proto::GameData>,
     game: Option<Game>,
     /// Counts the matches this session has held, so a waiter can tell its
     /// match from a later one. Changed only by [`Self::set_game`].
@@ -394,6 +428,8 @@ impl Session {
         Self {
             config,
             assets: None,
+            active_mod: None,
+            selected_data: None,
             game: None,
             generation: 0,
             quitting: false,
@@ -410,6 +446,41 @@ impl Session {
     fn set_game(&mut self, game: Option<Game>) {
         self.game = game;
         self.generation += 1;
+    }
+
+    fn invalidate_assets(&mut self) {
+        self.assets = None;
+        self.active_mod = None;
+        self.selected_data = None;
+    }
+
+    /// Return a live match's Rules writes before the process owner is reused.
+    fn transfer_live_rules(&mut self) -> Result<(), String> {
+        let Some(game) = self.game.as_mut().filter(|game| game.playback.is_none()) else {
+            return Ok(());
+        };
+        let owner = self
+            .assets
+            .as_mut()
+            .and_then(|sources| sources.native_rules.as_mut())
+            .ok_or_else(|| "native rules are unavailable while retiring the match".to_owned())?;
+        vera20k_core::process_assets::transfer_outgoing_simulation_rules(
+            owner,
+            &mut game.scenario.runtime.simulation,
+        )
+        .map_err(|error| format!("retire match rules: {error}"))
+    }
+
+    /// Retire and drop a match before changing its process assets.
+    fn retire_game(&mut self) -> Result<(), String> {
+        let result = self.transfer_live_rules();
+        if result.is_err() {
+            self.invalidate_assets();
+        }
+        if self.game.is_some() {
+            self.set_game(None);
+        }
+        result
     }
 
     /// True once a `quit` was answered: the server stops after sending it.
@@ -780,16 +851,113 @@ impl Session {
     /// The game's archives, opened once.
     fn assets(&mut self) -> Result<&mut AssetManager, String> {
         if self.assets.is_none() {
-            let assets = AssetManager::new(&self.config.data_dir, MediaArchiveMode::STOCK_DIGITAL)
-                .map_err(|error| {
+            let mut sources = vera20k_core::process_assets::ProcessAssetSources::new(
+                MediaArchiveMode::STOCK_DIGITAL,
+            );
+            sources.manager = Some(sources.reconstruct_manager(&self.config.data_dir).map_err(
+                |error| {
                     format!(
                         "open the game's archives in {}: {error}",
                         self.config.data_dir.display()
                     )
-                })?;
-            self.assets = Some(assets);
+                },
+            )?);
+            self.assets = Some(sources);
         }
-        Ok(self.assets.as_mut().expect("opened above"))
+        self.assets
+            .as_mut()
+            .and_then(|sources| sources.manager.as_mut())
+            .ok_or_else(|| "assets are unavailable".to_owned())
+    }
+    fn select_data(
+        &self,
+        data: &proto::GameData,
+    ) -> Result<
+        (
+            vera20k_core::process_assets::ProcessAssetSources,
+            Option<vera20k_core::mod_launch::ActiveMod>,
+        ),
+        crate::launch::Refusal,
+    > {
+        use proto::response_create_game::Error;
+        use vera20k_core::util::{
+            ares_launch::AresSetting,
+            ini_roots::{IniProfile, IniRootConfig},
+            kratos_launch::KratosSetting,
+            npatch_launch::NpatchSetting,
+        };
+        let path = Path::new(&data.mod_folder);
+        let active = if data.mod_folder.is_empty() {
+            None
+        } else {
+            let path = if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                vera20k_core::mod_launch::find_folder(
+                    &self.config.data_dir.join("Mods"),
+                    &data.mod_folder,
+                )
+                .map(|(_, path)| path)
+                .ok_or_else(|| {
+                    (
+                        Error::ModNotFound,
+                        format!("mod folder {:?} was not found", data.mod_folder),
+                    )
+                })?
+            };
+            Some(
+                vera20k_core::mod_launch::resolve_folder(&path)
+                    .map_err(|error| (Error::ModNotFound, error.to_string()))?,
+            )
+        };
+        let ares = match data.ares {
+            Some(true) => AresSetting::On,
+            Some(false) => AresSetting::Off,
+            None => AresSetting::Auto,
+        };
+        let kratos = match data.kratos {
+            Some(true) => KratosSetting::On,
+            Some(false) => KratosSetting::Off,
+            None => KratosSetting::Auto,
+        };
+        let npatch = match data.npatch {
+            Some(true) => NpatchSetting::On,
+            Some(false) => NpatchSetting::Off,
+            None => NpatchSetting::Auto,
+        };
+        let ra2 = data.ra2_mode.unwrap_or(false);
+        // The launch switch must be selected before opening the archive stack.
+        let roots = IniRootConfig {
+            profile: if ra2 { IniProfile::Ra2 } else { IniProfile::Yr },
+            ..Default::default()
+        };
+        let (resources, ares, kratos) = vera20k_core::mod_launch::resources_for(
+            active.as_ref(),
+            &roots,
+            MediaArchiveMode::STOCK_DIGITAL,
+            ares,
+            kratos,
+        )
+        .map_err(|error| (Error::RulesLoadFailed, error))?;
+        let mut sources =
+            vera20k_core::process_assets::ProcessAssetSources::new(MediaArchiveMode::STOCK_DIGITAL);
+        sources.resources = resources;
+        sources.ares_setting = ares;
+        sources.kratos_setting = kratos;
+        sources.npatch_setting = npatch;
+        let assets = sources
+            .reconstruct_manager(&self.config.data_dir)
+            .map_err(|error| (Error::RulesLoadFailed, error.to_string()))?;
+        let audio = vera20k_core::rules::audio_sources::AudioDefinitions::select(&assets);
+        sources
+            .initialize_rules(
+                &assets,
+                std::sync::Arc::clone(audio.sounds()),
+                std::sync::Arc::clone(audio.eva()),
+            )
+            .map_err(|error| (Error::RulesLoadFailed, error))?;
+        sources.return_from_loading(assets);
+        Ok((sources, active))
     }
 
     fn available_maps(&mut self, id: u32) -> proto::Response {
@@ -806,15 +974,19 @@ impl Session {
     /// reports them.
     fn map_entries(&mut self) -> Result<Vec<proto::MapEntry>, String> {
         let data_dir = self.config.data_dir.clone();
-        let records = self.assets().and_then(|assets| {
-            // The game's own string table gives the list its titles; without
-            // one a title stays the label that names it.
-            let strings = assets
-                .get_with_source(STRING_TABLE)
-                .and_then(|(bytes, _)| CsfFile::from_bytes(&bytes).ok());
-            list_skirmish_scenario_records_with_assets(&data_dir, assets, strings.as_ref())
-                .map_err(|error| format!("list the game's maps: {error:#}"))
-        })?;
+        Self::map_entries_with_assets(&data_dir, self.assets()?)
+    }
+
+    fn map_entries_with_assets(
+        data_dir: &Path,
+        assets: &mut AssetManager,
+    ) -> Result<Vec<proto::MapEntry>, String> {
+        let strings = assets
+            .get_with_source(STRING_TABLE)
+            .and_then(|(bytes, _)| CsfFile::from_bytes(&bytes).ok());
+        let records =
+            list_skirmish_scenario_records_with_assets(data_dir, assets, strings.as_ref())
+                .map_err(|error| format!("list the game's maps: {error:#}"))?;
         Ok(records
             .iter()
             // A row without a file here (the online library's, the random-map
@@ -1004,8 +1176,38 @@ impl Session {
             _ => None,
         };
 
+        let selected_data = request.data.clone().unwrap_or_default();
+        let mut ra2 = Ra2Selection::new(selected_data.ra2_mode.unwrap_or(false));
+        let mut candidate =
+            if self.assets.is_none() || self.selected_data.as_ref() != Some(&selected_data) {
+                Some(self.select_data(&selected_data)?)
+            } else {
+                None
+            };
+        let (sources, active_mod) = match candidate.as_mut() {
+            Some((sources, active)) => (sources, active.as_ref()),
+            None => (
+                self.assets
+                    .as_mut()
+                    .ok_or_else(|| (Error::RulesLoadFailed, "assets are unavailable".to_owned()))?,
+                self.active_mod.as_ref(),
+            ),
+        };
+        let asset_selection = vera20k_core::mod_launch::ReplayAssetSelection::capture(
+            sources
+                .manager()
+                .ok_or_else(|| (Error::RulesLoadFailed, "assets are unavailable".to_owned()))?,
+            active_mod.map(|active| active.source_dir.as_path()),
+            MediaArchiveMode::STOCK_DIGITAL,
+        )
+        .map_err(|error| (Error::RulesLoadFailed, error))?;
         let data_dir = self.config.data_dir.clone();
-        let assets = self.assets().map_err(|error| (Error::LoadFailed, error))?;
+        let assets = sources.manager.as_mut().ok_or_else(|| {
+            (
+                Error::RulesLoadFailed,
+                "asset manager is unavailable".to_owned(),
+            )
+        })?;
         let modes = skirmish_modes_from_assets(assets).map_err(|error| {
             (
                 Error::LoadFailed,
@@ -1024,11 +1226,16 @@ impl Session {
         // The Choose Map list's row for the map, when it lists it: its title,
         // player limits and modes, which an official map keeps outside its
         // file's `[Basic]` (`StartRaw` reports them).
-        let listing = self.map_entries().ok().and_then(|entries| {
-            entries
-                .into_iter()
-                .find(|entry| entry.file_name.eq_ignore_ascii_case(&map_name))
-        });
+        let listing = Self::map_entries_with_assets(&data_dir, assets)
+            .ok()
+            .and_then(|entries| {
+                entries
+                    .into_iter()
+                    .find(|entry| entry.file_name.eq_ignore_ascii_case(&map_name))
+            });
+        let rules_digest = sources
+            .multiplayer_rules_digest(&launch.mode.override_file)
+            .map_err(|error| (Error::RulesLoadFailed, error))?;
 
         let setup = Setup {
             map_label,
@@ -1046,6 +1253,9 @@ impl Session {
             topology,
             lockstep_timing: timing,
             seat_timeout: timeout,
+            data: Some(request.data.clone().unwrap_or_default()),
+            asset_selection: Some(asset_selection),
+            rules_digest,
             observer_token: seat_token().map_err(|error| (Error::LoadFailed, error))?,
         };
         if setup.action_delay_frames > MAX_ACTION_DELAY_FRAMES {
@@ -1061,9 +1271,26 @@ impl Session {
         for _ in &launch.humans {
             tokens.push(seat_token().map_err(|error| (Error::LoadFailed, error))?);
         }
+        self.retire_game()
+            .map_err(|error| (Error::RulesLoadFailed, error))?;
+        if let Some((mut sources, active)) = candidate {
+            if let Some(assets) = sources.manager.as_mut() {
+                assets.open_for_play();
+            }
+            self.assets = Some(sources);
+            self.active_mod = active;
+            self.selected_data = Some(selected_data);
+        }
         let connections = vec![None; tokens.len()];
-        self.load_game(setup, tokens, connections, false)
-            .map_err(|error| (Error::LoadFailed, error))
+        let result = self
+            .load_game(setup, tokens, connections, false)
+            .map_err(|error| (Error::LoadFailed, error));
+        if result.is_ok() {
+            ra2.commit();
+        } else {
+            self.invalidate_assets();
+        }
+        result
     }
 
     /// Build the match of `setup` at frame 0, with one seat for each token.
@@ -1089,15 +1316,34 @@ impl Session {
         } else {
             ScenarioGameMode::Skirmish
         };
-        let assets = self.assets()?;
+        let sources = self
+            .assets
+            .as_mut()
+            .ok_or_else(|| "assets are unavailable".to_owned())?;
+        let assets = sources
+            .manager
+            .as_mut()
+            .ok_or_else(|| "asset manager is unavailable".to_owned())?;
+        let owner = sources
+            .native_rules
+            .as_mut()
+            .ok_or_else(|| "native rules are unavailable".to_owned())?;
+        // Each API launch is an independent seeded episode. Preserve its
+        // sources but not retained scalars from the preceding match.
+        if setup.topology != proto::Topology::Lockstep {
+            owner
+                .reset_for_network_match()
+                .map_err(|error| format!("reset episode rules: {error}"))?;
+        }
         let loaded = catch_unwind(AssertUnwindSafe(|| {
-            load_with_launch_in(
+            load_with_launch_and_process_in(
                 &data_dir,
                 &setup.map_name,
                 setup.seed,
                 &launch,
                 assets,
                 mode,
+                owner,
             )
         }));
         let mut scenario = match loaded {
@@ -1106,7 +1352,7 @@ impl Session {
             Err(panic) => {
                 // A load that stopped halfway may have left the archive
                 // owner mid-change.
-                self.assets = None;
+                self.invalidate_assets();
                 return Err(format!("the map load failed: {}", panic_text(&panic)));
             }
         };
@@ -1132,7 +1378,12 @@ impl Session {
                 NonZeroU64::MAX
             });
         let recording = if setup.record_replay {
-            Recording::begin(&scenario, resolved)
+            Recording::begin(
+                &scenario,
+                resolved,
+                setup.asset_selection.clone(),
+                &setup.rules_digest,
+            )
         } else {
             Recording::Off
         };
@@ -1371,6 +1622,18 @@ impl Session {
         {
             return self.refuse(id, "a replay is played again with start_replay");
         }
+        if let Err(error_details) = self.transfer_live_rules() {
+            self.invalidate_assets();
+            self.set_game(None);
+            return self.reply(
+                id,
+                response::Response::RestartGame(proto::ResponseRestartGame {
+                    error: Error::LoadFailed as i32,
+                    error_details,
+                    ..Default::default()
+                }),
+            );
+        }
         let Some(Game {
             mut setup,
             seats,
@@ -1432,7 +1695,9 @@ impl Session {
                 "leave_game needs a seat's connection or the administrator's",
             );
         }
-        self.set_game(None);
+        if let Err(error) = self.retire_game() {
+            return self.refuse(id, error);
+        }
         self.reply(
             id,
             response::Response::LeaveGame(proto::ResponseLeaveGame {}),
@@ -1941,7 +2206,7 @@ impl Session {
             }
             Err(panic) => {
                 self.set_game(None);
-                self.assets = None;
+                self.invalidate_assets();
                 Err(format!(
                     "the simulation failed: {}; the match was dropped",
                     panic_text(&panic)
@@ -3199,6 +3464,8 @@ impl Game {
             start_raw: Some(self.start_raw.clone()),
             whole_map_view_allowed: self.setup.allow_whole_map_view,
             action_delay_frames: self.setup.action_delay_frames,
+            data: self.setup.data.clone(),
+            rules_digest: self.setup.rules_digest.clone(),
         }
     }
 }
@@ -4442,6 +4709,261 @@ mod tests {
             Some(response::Response::SaveReplay(saved)) => saved,
             other => panic!("save_replay was answered with {other:?}"),
         }
+    }
+    #[test]
+    #[ignore = "requires the retail install: ends a match before refusing a new mod"]
+    fn refused_mod_launch_keeps_ended_match_readable() {
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            let request::Request::CreateGame(mut create) = skirmish(3) else {
+                unreachable!()
+            };
+            create.max_game_loops = 2;
+            let Some(response::Response::CreateGame(created)) =
+                send(&mut session, true, request::Request::CreateGame(create)).response
+            else {
+                panic!("create was refused");
+            };
+            send(
+                &mut session,
+                false,
+                request::Request::JoinGame(proto::RequestJoinGame {
+                    seat_token: created.seat_tokens[0].clone(),
+                }),
+            );
+            assert_eq!(step(&mut session, 2), 2);
+            assert_eq!(session.status(), proto::Status::Ended);
+            let request::Request::CreateGame(mut create) = skirmish(3) else {
+                unreachable!()
+            };
+            create.data = Some(proto::GameData {
+                mod_folder: std::env::temp_dir()
+                    .join(format!("missing-{}", seat_token().unwrap()))
+                    .to_string_lossy()
+                    .into_owned(),
+                ..Default::default()
+            });
+            let Some(response::Response::CreateGame(refused)) =
+                send(&mut session, true, request::Request::CreateGame(create)).response
+            else {
+                panic!("create had no typed response");
+            };
+            assert_eq!(
+                refused.error(),
+                proto::response_create_game::Error::ModNotFound
+            );
+            assert_eq!(session.status(), proto::Status::Ended);
+            assert!(observe(&mut session).observation.is_some());
+            assert!(save_replay(&mut session, true).error_details.is_empty());
+        });
+    }
+
+    #[test]
+    fn refused_mod_launch_restores_ra2_switch() {
+        const CHILD: &str = "VERA20K_API_RA2_REFUSAL_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "session::tests::refused_mod_launch_restores_ra2_switch",
+                    "--test-threads=1",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            assert!(
+                String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "RA2 refusal probe did not run: {output:?}"
+            );
+            return;
+        }
+        let _restore = Ra2Selection::new(false);
+        let mut session = session(Path::new("missing-retail"));
+        let request::Request::CreateGame(mut create) = skirmish(3) else {
+            unreachable!()
+        };
+        create.data = Some(proto::GameData {
+            mod_folder: std::env::temp_dir()
+                .join(format!("missing-{}", seat_token().unwrap()))
+                .to_string_lossy()
+                .into_owned(),
+            ra2_mode: Some(true),
+            ..Default::default()
+        });
+        let Some(response::Response::CreateGame(refused)) =
+            send(&mut session, true, request::Request::CreateGame(create)).response
+        else {
+            panic!("create had no typed response");
+        };
+        assert_eq!(
+            refused.error(),
+            proto::response_create_game::Error::ModNotFound
+        );
+        assert!(!vera20k_core::util::ra2_launch::enabled());
+    }
+
+    #[test]
+    #[ignore = "requires the retail install: loads a replay before refusing its viewer"]
+    fn refused_replay_after_loading_restores_ra2_switch() {
+        const CHILD: &str = "VERA20K_API_RA2_REPLAY_REFUSAL_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "session::tests::refused_replay_after_loading_restores_ra2_switch",
+                    "--ignored",
+                    "--test-threads=1",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            assert!(
+                String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "{output:?}"
+            );
+            return;
+        }
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            start(&mut session, 5);
+            step(&mut session, 1);
+            let replay = save_replay(&mut session, true);
+            assert!(replay.error_details.is_empty());
+            send(
+                &mut session,
+                true,
+                request::Request::LeaveGame(proto::RequestLeaveGame {}),
+            );
+            vera20k_core::util::ra2_launch::set(true);
+            let request = proto::RequestStartReplay {
+                replay: Some(proto::ReplaySource {
+                    replay: Some(proto::replay_source::Replay::ReplayData(replay.data)),
+                }),
+                observed_player_id: Some(u32::MAX),
+                ..Default::default()
+            };
+            let Some(response::Response::StartReplay(refused)) =
+                send(&mut session, true, request::Request::StartReplay(request)).response
+            else {
+                panic!("start_replay had no typed response");
+            };
+            assert_eq!(
+                refused.error(),
+                proto::response_start_replay::Error::InvalidObservedPlayer
+            );
+            assert!(vera20k_core::util::ra2_launch::enabled());
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the retail install: plays a modded match and replay"]
+    fn modded_match_reports_rules_and_replay_rejects_changed_or_missing_mod() {
+        on_game_stack(|| {
+            let root = std::env::temp_dir().join(format!("vera-api-mod-{}", seat_token().unwrap()));
+            std::fs::create_dir(&root).unwrap();
+            let rules = root.join("MPBattleMD.ini");
+            std::fs::write(&rules, b"[E1]\nCost=777\n").unwrap();
+            let mut session = session(&retail_dir());
+            start(&mut session, 5);
+            let cost = |session: &mut Session| {
+                let request = proto::RequestData {
+                    unit_types: true,
+                    ..Default::default()
+                };
+                let Some(response::Response::Data(data)) =
+                    send(session, true, request::Request::Data(request)).response
+                else {
+                    panic!("data was refused");
+                };
+                data.unit_types
+                    .iter()
+                    .find(|unit| unit.name == "E1")
+                    .unwrap()
+                    .cost
+            };
+            let stock_cost = cost(&mut session);
+            assert_eq!(stock_cost, 200);
+            send(
+                &mut session,
+                true,
+                request::Request::LeaveGame(proto::RequestLeaveGame {}),
+            );
+
+            let request::Request::CreateGame(mut request) = skirmish(5) else {
+                unreachable!()
+            };
+            request.data = Some(proto::GameData {
+                mod_folder: root.to_string_lossy().into_owned(),
+                ..Default::default()
+            });
+            let Some(response::Response::CreateGame(created)) =
+                send(&mut session, true, request::Request::CreateGame(request)).response
+            else {
+                panic!("create_game was refused");
+            };
+            assert!(
+                created.error_details.is_empty(),
+                "{}",
+                created.error_details
+            );
+            send(
+                &mut session,
+                false,
+                request::Request::JoinGame(proto::RequestJoinGame {
+                    seat_token: created.seat_tokens[0].clone(),
+                }),
+            );
+            assert_eq!(cost(&mut session), 777);
+            let Some(response::Response::GameInfo(info)) = send(
+                &mut session,
+                true,
+                request::Request::GameInfo(proto::RequestGameInfo {}),
+            )
+            .response
+            else {
+                panic!("game_info was refused");
+            };
+            assert_eq!(info.data.unwrap().mod_folder, root.to_string_lossy());
+            assert!(!info.rules_digest.is_empty());
+            step(&mut session, 8);
+            let saved = save_replay(&mut session, true);
+            assert!(saved.error_details.is_empty());
+            let log = vera20k_core::sim::replay::ReplayLog::decode_json(&saved.data).unwrap();
+            assert!(
+                vera20k_core::sim::replay::ReplayRunner::verify(&retail_dir(), &log, None).is_ok()
+            );
+            send(
+                &mut session,
+                true,
+                request::Request::LeaveGame(proto::RequestLeaveGame {}),
+            );
+
+            let refuse_replay = |session: &mut Session| {
+                let request = proto::RequestStartReplay {
+                    replay: Some(proto::ReplaySource {
+                        replay: Some(proto::replay_source::Replay::ReplayData(saved.data.clone())),
+                    }),
+                    ..Default::default()
+                };
+                let Some(response::Response::StartReplay(reply)) =
+                    send(session, true, request::Request::StartReplay(request)).response
+                else {
+                    panic!("start_replay was not answered");
+                };
+                assert_eq!(
+                    reply.error(),
+                    proto::response_start_replay::Error::LoadFailed
+                );
+                assert!(!reply.error_details.is_empty());
+            };
+            std::fs::write(&rules, b"[E1]\nCost=778\n").unwrap();
+            refuse_replay(&mut session);
+            std::fs::remove_file(&rules).unwrap();
+            std::fs::remove_dir(&root).unwrap();
+            refuse_replay(&mut session);
+        });
     }
 
     fn start_replay(session: &mut Session, data: Vec<u8>, observed: Option<u32>) {

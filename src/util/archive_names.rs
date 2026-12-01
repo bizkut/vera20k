@@ -3,7 +3,7 @@
 //! A mod can rename these files without changing when they mount or which
 //! native fallbacks run. Names never select another directory or executable.
 
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ArchiveNames {
     pub expansion_prefix: String,
     pub map_prefix: String,

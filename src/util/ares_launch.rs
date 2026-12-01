@@ -35,7 +35,7 @@ static SHIPS_ARES: AtomicBool = AtomicBool::new(false);
 
 /// VERA: the player's Ares extension setting for a launch. Like a mod, it is
 /// chosen before the game's files open and holds until the next start.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum AresSetting {
     /// The game's data decides (`rules::ares_switch`): a selected mod that
     /// mounts `ares.mix` makes an Ares game, and Ares keys in its rules or

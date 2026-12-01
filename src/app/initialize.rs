@@ -8,11 +8,13 @@ use crate::app::frontend::startup_options::{RetailStartupOptions, ScreenSize};
 use crate::app::persistence::options_profile::{RetailOptionsLoad, RetailOptionsProfile};
 
 use super::{
-    ActiveEventLoop, App, AppState, Arc, AssetManager, BTreeMap, BasicSection, BatchRenderer,
+    ActiveEventLoop, App, AppState, Arc, BTreeMap, BasicSection, BatchRenderer,
     BitFont, GameConfig, GameScreen, GpuContext, HashMap, HouseRoster, Instant, PhysicalSize,
     PlatformState, RandomMapGenerationRetention, Result, SidebarChromeLayoutSpec, SidebarTab,
     StartupAudioDisposition, Window, WindowAttributes, frontend::startup_splash,
 };
+#[cfg(test)]
+use super::AssetManager;
 #[cfg(not(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown")))]
 use super::{MusicPlayer, SfxPlayer};
 use crate::map::scenario_sources;
@@ -841,22 +843,22 @@ impl App {
         let sidebar_layout_spec = SidebarChromeLayoutSpec::stock();
         let mut startup_asset_manager = game_config.as_ref().and_then(|config| {
             startup_asset_or_error(
-                AssetManager::with_mod_and_ares(
+                vera20k_core::process_assets::open_manager(
                     &config.paths.ra2_dir,
-                    mods.dir(),
+                    &resources,
                     startup_options.media_archive_mode,
                     ares_setting,
-                    &resources.archives,
+                    kratos_setting,
+                    npatch_setting,
+                    None,
                 )
-                .and_then(|assets| assets.with_resource_config(&resources))
                     .with_context(|| crate::i18n::tr("VERA:CannotLoadArchives")),
                 &mut main_menu_shell_error,
             )
         });
         // This is the game the launch plays (`util::ares_launch`).
         if let Some(assets) = &mut startup_asset_manager {
-            assets.set_kratos_setting(kratos_setting);
-            assets.set_npatch_setting(npatch_setting);
+            // The shared manager factory already applied extension settings.
             assets.open_for_play();
         }
         // Native process startup seeds Scenario before the MPModes loader. The
@@ -977,6 +979,7 @@ impl App {
             )
             .with_resources(resources)
             .with_mod_name(mods.active.as_ref().map(|active| active.folder.clone()))
+            .with_mod_source_dir(mods.active.as_ref().map(|active| active.source_dir.clone()))
             .with_personal_rules(personal_rules)
             .with_ares_setting(ares_setting)
             .with_kratos_setting(kratos_setting)

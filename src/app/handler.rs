@@ -1451,6 +1451,20 @@ impl App {
                 );
                 if let Some(request) = self.replay_request.take() {
                     let loading = request.replay.standalone_startup().and_then(|startup| {
+                        startup.ensure_known_asset_selection()?;
+                        if let Some(selection) = startup.asset_selection() {
+                            let current = state.process_assets.replay_asset_selection()
+                                .map_err(anyhow::Error::msg)?;
+                            anyhow::ensure!(
+                                &current == selection,
+                                "replay assets differ from this launch; start the recorded mod and settings"
+                            );
+                        } else {
+                            anyhow::ensure!(
+                                state.process_assets.manager().is_some_and(|assets| !assets.mod_selected()),
+                                "legacy replay requires an original-game launch"
+                            );
+                        }
                         crate::app::loading::pump::LoadingRequest::replay(
                             startup,
                             request.map_beside.as_deref(),

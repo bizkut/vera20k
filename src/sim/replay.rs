@@ -980,7 +980,8 @@ pub fn house_results(sim: &Simulation) -> Vec<ReplayHouseResult> {
 }
 
 pub const REPLAY_VERSION: u32 = 6;
-const REPLAY_STARTUP_VERSION: u32 = 6;
+const REPLAY_STARTUP_VERSION: u32 = 7;
+const LEGACY_REPLAY_STARTUP_VERSION: u32 = 6;
 
 mod blueprint;
 use crate::sim::anim_class::effect_anims_presented;
@@ -1000,6 +1001,12 @@ pub struct ReplayStartOptions {
     pub quick_coop_starts: bool,
     pub personal_rules: crate::rules::personal_rules::PersonalRules,
     pub campaign_carry_over: Option<crate::sim::campaign_carry_over::CampaignCarryOver>,
+    /// Exact asset selection captured for this match; absent means stock.
+    pub asset_selection: Option<crate::mod_launch::ReplayAssetSelection>,
+    /// Asset capture failed; the recording remains useful diagnostically but cannot be replayed.
+    pub asset_selection_unknown: bool,
+    /// Multiplayer rules agreement, when the launch computed one.
+    pub rules_digest: Option<String>,
 }
 
 /// The deterministic launch and frame-zero simulation session carry the
@@ -1008,6 +1015,12 @@ pub struct ReplayStartOptions {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReplayStartup {
     version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    asset_selection: Option<crate::mod_launch::ReplayAssetSelection>,
+    #[serde(default)]
+    asset_selection_unknown: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rules_digest: Option<String>,
     #[serde(default)]
     native_id_prefix: Option<u32>,
     tick_ms: u32,
@@ -1023,6 +1036,29 @@ pub struct ReplayStartup {
 }
 
 impl ReplayStartup {
+    /// Reject recordings whose asset selection could not be captured.
+    pub fn ensure_known_asset_selection(&self) -> Result<()> {
+        anyhow::ensure!(
+            !self.asset_selection_unknown,
+            "replay asset selection is unknown because capture failed; this recording cannot be played"
+        );
+        Ok(())
+    }
+
+    /// Rules agreement recorded at launch, absent from older recordings.
+    pub fn rules_digest(&self) -> Option<&str> {
+        self.rules_digest.as_deref()
+    }
+
+    /// Older startup records always use stock data, regardless of current config.
+    pub fn asset_selection(&self) -> Option<&crate::mod_launch::ReplayAssetSelection> {
+        if self.version == LEGACY_REPLAY_STARTUP_VERSION {
+            None
+        } else {
+            self.asset_selection.as_ref()
+        }
+    }
+
     pub fn map_sha256(&self) -> &str {
         &self.map_sha256
     }
@@ -1091,7 +1127,7 @@ impl ReplayStartup {
         source: &crate::map::source::LoadedMapSource,
         map_hash: u64,
         tick_ms: u32,
-        options: ReplayStartOptions,
+        mut options: ReplayStartOptions,
     ) -> Result<Self> {
         let sim = &runtime.simulation;
         anyhow::ensure!(
@@ -1138,9 +1174,15 @@ impl ReplayStartup {
             "invalid replay tick duration"
         );
         let every_frame_network = options.every_frame_network;
+        let asset_selection = options.asset_selection.take();
+        let asset_selection_unknown = options.asset_selection_unknown;
+        let rules_digest = options.rules_digest.take();
         let blueprint = MatchStartBlueprint::capture(launch, sim.session(), options)?;
         Ok(Self {
             version: REPLAY_STARTUP_VERSION,
+            asset_selection,
+            asset_selection_unknown,
+            rules_digest,
             native_id_prefix: Some(
                 native_identity_prefix_checkpoint(sim.native_unique_ids.as_ref())
                     .context("replay native-ID prefix")?,
@@ -1160,7 +1202,7 @@ impl ReplayStartup {
 
     fn validate_header(&self, header: &ReplayHeader) -> Result<()> {
         check_replay_version(header.version, REPLAY_VERSION, "diagnostic replay")?;
-        check_replay_version(self.version, REPLAY_STARTUP_VERSION, "replay startup")?;
+        check_replay_startup_version(self.version)?;
         self.native_id_prefix()?;
         anyhow::ensure!(
             self.tick_ms != 0
@@ -1199,6 +1241,14 @@ fn check_replay_version(actual: u32, expected: u32, format: &str) -> Result<()> 
     anyhow::ensure!(
         actual == expected,
         "incompatible {format} version {actual}; expected {expected}. Record a fresh replay."
+    );
+    Ok(())
+}
+
+fn check_replay_startup_version(actual: u32) -> Result<()> {
+    anyhow::ensure!(
+        matches!(actual, LEGACY_REPLAY_STARTUP_VERSION | REPLAY_STARTUP_VERSION),
+        "incompatible replay startup version {actual}; expected {LEGACY_REPLAY_STARTUP_VERSION} or {REPLAY_STARTUP_VERSION}. Record a fresh replay."
     );
     Ok(())
 }
@@ -1405,7 +1455,7 @@ impl ReplayLog {
         const MAX_INTERFACE_TRACK_BYTES: usize = 32 * 1024 * 1024;
         check_replay_version(versions.header.version, REPLAY_VERSION, "diagnostic replay")?;
         if let Some(startup) = versions.startup {
-            check_replay_version(startup.version, REPLAY_STARTUP_VERSION, "replay startup")?;
+            check_replay_startup_version(startup.version)?;
         }
         let replay: Self = serde_json::from_slice(bytes)
             .context("Failed to parse deterministic diagnostic JSON")?;
@@ -1847,6 +1897,16 @@ impl ReplayRunner {
         launch: ReplayLaunchInput<'_>,
         frames: u32,
     ) -> Result<ReplayLog> {
+        Self::record_authored_match_with_assets(scene, launch, frames, None)
+    }
+
+    /// Record with the exact asset selection used to construct the world.
+    pub fn record_authored_match_with_assets(
+        scene: &mut crate::headless_scenario::HeadlessScenario,
+        launch: ReplayLaunchInput<'_>,
+        frames: u32,
+        asset_selection: Option<crate::mod_launch::ReplayAssetSelection>,
+    ) -> Result<ReplayLog> {
         let sim = &mut scene.runtime.simulation;
         sim.prepare_for_play();
         sim.hash_state_every(std::num::NonZeroU64::MIN);
@@ -1865,6 +1925,7 @@ impl ReplayRunner {
             tick_ms,
             ReplayStartOptions {
                 every_frame_network: true,
+                asset_selection,
                 ..Default::default()
             },
         )?));
@@ -2361,10 +2422,45 @@ mod tests {
             22,
             ReplayStartOptions {
                 every_frame_network: true,
+                rules_digest: Some("recorded agreement".into()),
                 ..Default::default()
             },
         )
         .unwrap();
+        let unknown = ReplayStartup::capture(
+            &scene.runtime,
+            ReplayLaunchInput::Slots(&launch),
+            &scene.source,
+            scene.map.ini.content_hash(),
+            22,
+            ReplayStartOptions {
+                asset_selection_unknown: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let unknown: ReplayStartup =
+            serde_json::from_slice(&serde_json::to_vec(&unknown).unwrap()).unwrap();
+        assert!(unknown.asset_selection().is_none());
+        assert!(
+            unknown
+                .ensure_known_asset_selection()
+                .unwrap_err()
+                .to_string()
+                .contains("asset selection is unknown")
+        );
+        let error = crate::headless_scenario::load_replay_start(&root, "XMP03T4.MAP", &unknown)
+            .err()
+            .expect("unknown replay assets must be refused");
+        assert!(
+            error.to_string().contains("asset selection is unknown"),
+            "{error:#}"
+        );
+        let mut legacy = serde_json::to_value(&startup).unwrap();
+        legacy.as_object_mut().unwrap().remove("asset_selection_unknown");
+        let legacy: ReplayStartup = serde_json::from_value(legacy).unwrap();
+        assert!(legacy.asset_selection().is_none());
+        assert!(legacy.ensure_known_asset_selection().is_ok());
         let mut log = ReplayLog::new(ReplayHeader {
             version: REPLAY_VERSION,
             tick_hz: 45,
@@ -2449,6 +2545,10 @@ mod tests {
         log.finish(scene.sim());
         let decoded: ReplayLog =
             serde_json::from_slice(&serde_json::to_vec(&log).unwrap()).unwrap();
+        assert_eq!(
+            decoded.startup.as_ref().unwrap().rules_digest(),
+            Some("recorded agreement")
+        );
         // Started is process lifecycle, deliberately absent from serialized
         // ScenarioSession. Reconstruction must retain the loader publication.
         assert!(!decoded.startup.as_ref().unwrap().session().started());

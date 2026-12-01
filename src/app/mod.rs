@@ -99,7 +99,7 @@ pub mod match_bootstrap;
 pub(crate) mod match_diagnostics;
 pub(crate) mod match_runtime;
 pub(crate) mod mod_additions;
-pub(crate) mod mod_files;
+pub(crate) use vera20k_core::mod_files;
 #[cfg(any(windows, target_os = "macos", target_os = "linux", target_os = "android"))]
 mod mod_import_picker;
 pub(crate) mod mods;
@@ -122,7 +122,7 @@ pub(crate) mod random_map_file;
 mod random_map_lifecycle_tests;
 pub(crate) mod renderer_state;
 pub(crate) mod restart;
-pub(crate) mod rules_parts;
+pub(crate) use vera20k_core::rules_parts;
 pub(crate) mod scenario_catalog;
 mod shell_campaign;
 pub(crate) mod shell_lan;

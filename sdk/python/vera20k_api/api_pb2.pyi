@@ -256,7 +256,7 @@ class MapData(_message.Message):
     def __init__(self, name: _Optional[str] = ..., data: _Optional[bytes] = ...) -> None: ...
 
 class RequestCreateGame(_message.Message):
-    __slots__ = ("installed_map", "local_map_path", "map_data", "game_mode", "player_setup", "options", "random_seed", "realtime", "max_game_loops", "allow_debug", "allow_whole_map_view", "action_delay_frames", "record_replay", "topology", "seat_timeout_ms", "lockstep_timing")
+    __slots__ = ("installed_map", "local_map_path", "map_data", "game_mode", "player_setup", "options", "random_seed", "realtime", "max_game_loops", "allow_debug", "allow_whole_map_view", "action_delay_frames", "record_replay", "topology", "seat_timeout_ms", "lockstep_timing", "data")
     INSTALLED_MAP_FIELD_NUMBER: _ClassVar[int]
     LOCAL_MAP_PATH_FIELD_NUMBER: _ClassVar[int]
     MAP_DATA_FIELD_NUMBER: _ClassVar[int]
@@ -273,6 +273,7 @@ class RequestCreateGame(_message.Message):
     TOPOLOGY_FIELD_NUMBER: _ClassVar[int]
     SEAT_TIMEOUT_MS_FIELD_NUMBER: _ClassVar[int]
     LOCKSTEP_TIMING_FIELD_NUMBER: _ClassVar[int]
+    DATA_FIELD_NUMBER: _ClassVar[int]
     installed_map: str
     local_map_path: str
     map_data: MapData
@@ -289,7 +290,22 @@ class RequestCreateGame(_message.Message):
     topology: Topology
     seat_timeout_ms: int
     lockstep_timing: LockstepTiming
-    def __init__(self, installed_map: _Optional[str] = ..., local_map_path: _Optional[str] = ..., map_data: _Optional[_Union[MapData, _Mapping]] = ..., game_mode: _Optional[int] = ..., player_setup: _Optional[_Iterable[_Union[PlayerSetup, _Mapping]]] = ..., options: _Optional[_Union[GameOptions, _Mapping]] = ..., random_seed: _Optional[int] = ..., realtime: _Optional[bool] = ..., max_game_loops: _Optional[int] = ..., allow_debug: _Optional[bool] = ..., allow_whole_map_view: _Optional[bool] = ..., action_delay_frames: _Optional[int] = ..., record_replay: _Optional[bool] = ..., topology: _Optional[_Union[Topology, str]] = ..., seat_timeout_ms: _Optional[int] = ..., lockstep_timing: _Optional[_Union[LockstepTiming, _Mapping]] = ...) -> None: ...
+    data: GameData
+    def __init__(self, installed_map: _Optional[str] = ..., local_map_path: _Optional[str] = ..., map_data: _Optional[_Union[MapData, _Mapping]] = ..., game_mode: _Optional[int] = ..., player_setup: _Optional[_Iterable[_Union[PlayerSetup, _Mapping]]] = ..., options: _Optional[_Union[GameOptions, _Mapping]] = ..., random_seed: _Optional[int] = ..., realtime: _Optional[bool] = ..., max_game_loops: _Optional[int] = ..., allow_debug: _Optional[bool] = ..., allow_whole_map_view: _Optional[bool] = ..., action_delay_frames: _Optional[int] = ..., record_replay: _Optional[bool] = ..., topology: _Optional[_Union[Topology, str]] = ..., seat_timeout_ms: _Optional[int] = ..., lockstep_timing: _Optional[_Union[LockstepTiming, _Mapping]] = ..., data: _Optional[_Union[GameData, _Mapping]] = ...) -> None: ...
+
+class GameData(_message.Message):
+    __slots__ = ("mod_folder", "ares", "kratos", "npatch", "ra2_mode")
+    MOD_FOLDER_FIELD_NUMBER: _ClassVar[int]
+    ARES_FIELD_NUMBER: _ClassVar[int]
+    KRATOS_FIELD_NUMBER: _ClassVar[int]
+    NPATCH_FIELD_NUMBER: _ClassVar[int]
+    RA2_MODE_FIELD_NUMBER: _ClassVar[int]
+    mod_folder: str
+    ares: bool
+    kratos: bool
+    npatch: bool
+    ra2_mode: bool
+    def __init__(self, mod_folder: _Optional[str] = ..., ares: _Optional[bool] = ..., kratos: _Optional[bool] = ..., npatch: _Optional[bool] = ..., ra2_mode: _Optional[bool] = ...) -> None: ...
 
 class LockstepTiming(_message.Message):
     __slots__ = ("max_ahead_frames", "send_rate")
@@ -314,6 +330,8 @@ class ResponseCreateGame(_message.Message):
         UNSUPPORTED_PLAYER_SETUP: _ClassVar[ResponseCreateGame.Error]
         INVALID_OPTIONS: _ClassVar[ResponseCreateGame.Error]
         LOAD_FAILED: _ClassVar[ResponseCreateGame.Error]
+        MOD_NOT_FOUND: _ClassVar[ResponseCreateGame.Error]
+        RULES_LOAD_FAILED: _ClassVar[ResponseCreateGame.Error]
     ERROR_UNSPECIFIED: ResponseCreateGame.Error
     MISSING_MAP: ResponseCreateGame.Error
     INVALID_MAP_PATH: ResponseCreateGame.Error
@@ -325,6 +343,8 @@ class ResponseCreateGame(_message.Message):
     UNSUPPORTED_PLAYER_SETUP: ResponseCreateGame.Error
     INVALID_OPTIONS: ResponseCreateGame.Error
     LOAD_FAILED: ResponseCreateGame.Error
+    MOD_NOT_FOUND: ResponseCreateGame.Error
+    RULES_LOAD_FAILED: ResponseCreateGame.Error
     ERROR_FIELD_NUMBER: _ClassVar[int]
     ERROR_DETAILS_FIELD_NUMBER: _ClassVar[int]
     SEAT_TOKENS_FIELD_NUMBER: _ClassVar[int]
@@ -462,7 +482,7 @@ class BuildInfo(_message.Message):
     def __init__(self, game_version: _Optional[str] = ..., api_version: _Optional[str] = ...) -> None: ...
 
 class ResponseGameInfo(_message.Message):
-    __slots__ = ("map", "game_mode", "topology", "realtime", "random_seed", "player_info", "options", "rules_hash", "build", "debug_allowed", "max_game_loops", "start_raw", "whole_map_view_allowed", "action_delay_frames")
+    __slots__ = ("map", "game_mode", "topology", "realtime", "random_seed", "player_info", "options", "rules_hash", "build", "debug_allowed", "max_game_loops", "start_raw", "whole_map_view_allowed", "action_delay_frames", "data", "rules_digest")
     MAP_FIELD_NUMBER: _ClassVar[int]
     GAME_MODE_FIELD_NUMBER: _ClassVar[int]
     TOPOLOGY_FIELD_NUMBER: _ClassVar[int]
@@ -477,6 +497,8 @@ class ResponseGameInfo(_message.Message):
     START_RAW_FIELD_NUMBER: _ClassVar[int]
     WHOLE_MAP_VIEW_ALLOWED_FIELD_NUMBER: _ClassVar[int]
     ACTION_DELAY_FRAMES_FIELD_NUMBER: _ClassVar[int]
+    DATA_FIELD_NUMBER: _ClassVar[int]
+    RULES_DIGEST_FIELD_NUMBER: _ClassVar[int]
     map: MapInfo
     game_mode: int
     topology: Topology
@@ -491,7 +513,9 @@ class ResponseGameInfo(_message.Message):
     start_raw: _raw_pb2.StartRaw
     whole_map_view_allowed: bool
     action_delay_frames: int
-    def __init__(self, map: _Optional[_Union[MapInfo, _Mapping]] = ..., game_mode: _Optional[int] = ..., topology: _Optional[_Union[Topology, str]] = ..., realtime: _Optional[bool] = ..., random_seed: _Optional[int] = ..., player_info: _Optional[_Iterable[_Union[PlayerInfo, _Mapping]]] = ..., options: _Optional[_Union[GameOptions, _Mapping]] = ..., rules_hash: _Optional[int] = ..., build: _Optional[_Union[BuildInfo, _Mapping]] = ..., debug_allowed: _Optional[bool] = ..., max_game_loops: _Optional[int] = ..., start_raw: _Optional[_Union[_raw_pb2.StartRaw, _Mapping]] = ..., whole_map_view_allowed: _Optional[bool] = ..., action_delay_frames: _Optional[int] = ...) -> None: ...
+    data: GameData
+    rules_digest: str
+    def __init__(self, map: _Optional[_Union[MapInfo, _Mapping]] = ..., game_mode: _Optional[int] = ..., topology: _Optional[_Union[Topology, str]] = ..., realtime: _Optional[bool] = ..., random_seed: _Optional[int] = ..., player_info: _Optional[_Iterable[_Union[PlayerInfo, _Mapping]]] = ..., options: _Optional[_Union[GameOptions, _Mapping]] = ..., rules_hash: _Optional[int] = ..., build: _Optional[_Union[BuildInfo, _Mapping]] = ..., debug_allowed: _Optional[bool] = ..., max_game_loops: _Optional[int] = ..., start_raw: _Optional[_Union[_raw_pb2.StartRaw, _Mapping]] = ..., whole_map_view_allowed: _Optional[bool] = ..., action_delay_frames: _Optional[int] = ..., data: _Optional[_Union[GameData, _Mapping]] = ..., rules_digest: _Optional[str] = ...) -> None: ...
 
 class RequestStep(_message.Message):
     __slots__ = ("count",)
@@ -1018,7 +1042,7 @@ class RequestReplayInfo(_message.Message):
     def __init__(self, replay: _Optional[_Union[ReplaySource, _Mapping]] = ...) -> None: ...
 
 class ResponseReplayInfo(_message.Message):
-    __slots__ = ("error", "error_details", "map_name", "map_sha256", "topology", "game_mode", "random_seed", "players", "player_result", "game_loops", "game_seconds", "build", "build_matches", "rules_hash", "has_interface_track")
+    __slots__ = ("error", "error_details", "map_name", "map_sha256", "topology", "game_mode", "random_seed", "players", "player_result", "game_loops", "game_seconds", "build", "build_matches", "rules_hash", "has_interface_track", "rules_digest")
     class Error(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
         __slots__ = ()
         ERROR_UNSPECIFIED: _ClassVar[ResponseReplayInfo.Error]
@@ -1046,6 +1070,7 @@ class ResponseReplayInfo(_message.Message):
     BUILD_MATCHES_FIELD_NUMBER: _ClassVar[int]
     RULES_HASH_FIELD_NUMBER: _ClassVar[int]
     HAS_INTERFACE_TRACK_FIELD_NUMBER: _ClassVar[int]
+    RULES_DIGEST_FIELD_NUMBER: _ClassVar[int]
     error: ResponseReplayInfo.Error
     error_details: str
     map_name: str
@@ -1061,7 +1086,8 @@ class ResponseReplayInfo(_message.Message):
     build_matches: bool
     rules_hash: int
     has_interface_track: bool
-    def __init__(self, error: _Optional[_Union[ResponseReplayInfo.Error, str]] = ..., error_details: _Optional[str] = ..., map_name: _Optional[str] = ..., map_sha256: _Optional[str] = ..., topology: _Optional[_Union[Topology, str]] = ..., game_mode: _Optional[int] = ..., random_seed: _Optional[int] = ..., players: _Optional[_Iterable[_Union[ReplayPlayer, _Mapping]]] = ..., player_result: _Optional[_Iterable[_Union[PlayerResult, _Mapping]]] = ..., game_loops: _Optional[int] = ..., game_seconds: _Optional[float] = ..., build: _Optional[str] = ..., build_matches: _Optional[bool] = ..., rules_hash: _Optional[int] = ..., has_interface_track: _Optional[bool] = ...) -> None: ...
+    rules_digest: str
+    def __init__(self, error: _Optional[_Union[ResponseReplayInfo.Error, str]] = ..., error_details: _Optional[str] = ..., map_name: _Optional[str] = ..., map_sha256: _Optional[str] = ..., topology: _Optional[_Union[Topology, str]] = ..., game_mode: _Optional[int] = ..., random_seed: _Optional[int] = ..., players: _Optional[_Iterable[_Union[ReplayPlayer, _Mapping]]] = ..., player_result: _Optional[_Iterable[_Union[PlayerResult, _Mapping]]] = ..., game_loops: _Optional[int] = ..., game_seconds: _Optional[float] = ..., build: _Optional[str] = ..., build_matches: _Optional[bool] = ..., rules_hash: _Optional[int] = ..., has_interface_track: _Optional[bool] = ..., rules_digest: _Optional[str] = ...) -> None: ...
 
 class ReplayPlayer(_message.Message):
     __slots__ = ("type", "name", "country", "difficulty")

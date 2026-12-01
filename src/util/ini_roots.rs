@@ -15,7 +15,7 @@
 //! Optional catalogs keep their stock names when omitted. They are never
 //! probed here; each reader retains its own missing-file behavior.
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum IniProfile {
     #[default]
@@ -66,7 +66,7 @@ pub struct IniRootConfig {
 
 /// Frozen file names, resolved once before any consumer builds game data.
 /// This is host resource configuration, not a second Rules/AI state owner.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct IniRoots {
     profile: IniProfile,
     rules: String,

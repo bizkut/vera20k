@@ -257,46 +257,136 @@ pub fn load_with_launch_in(
     .map_err(|error| error.to_string())
 }
 
+/// Load using the caller's already selected assets and process-owned Rules.
+pub fn load_with_launch_and_process_in(
+    retail_dir: &Path,
+    map_file_name: &str,
+    seed: u32,
+    launch: &crate::sim::scenario_bootstrap::MatchLaunchDescriptor,
+    assets: &mut AssetManager,
+    game_mode: crate::sim::scenario_session::ScenarioGameMode,
+    process_rules: &mut crate::rules::process_owner::NativeRulesProcessOwner,
+) -> Result<HeadlessScenario, String> {
+    load_with_assets(
+        retail_dir,
+        map_file_name,
+        seed,
+        HeadlessLaunch::Slots(launch),
+        assets,
+        game_mode,
+        None,
+        Some(process_rules),
+    )
+    .map_err(|error| error.to_string())
+}
+
 /// Rebuild an authored map from the values recorded at frame zero.
 pub fn load_replay_start(
     retail_dir: &Path,
     map: &str,
     startup: &crate::sim::replay::ReplayStartup,
 ) -> anyhow::Result<HeadlessScenario> {
-    let mode = startup.game_mode();
-    let descriptor;
-    let launch = if let Some(start) = startup.authored_campaign() {
-        HeadlessLaunch::Campaign {
-            launch: crate::sim::scenario_bootstrap::AuthoredCampaignLaunch {
-                start,
-                mode,
-                local_source: Some(0),
-            },
-            manifest: None,
-            game_speed: Some(startup.game_speed()),
-            logical_map: Some(startup.map_name()),
-        }
-    } else {
-        descriptor = startup.launch_descriptor(map)?;
-        HeadlessLaunch::Slots(&descriptor)
-    };
-    let mut assets = AssetManager::new(retail_dir, MediaArchiveMode::STOCK_DIGITAL)?;
-    if matches!(launch, HeadlessLaunch::Slots(_)) {
-        assets = assets.with_ini_roots(&Default::default())?;
+    with_replay_ra2_rollback(|| {
+        let mode = startup.game_mode();
+        let descriptor;
+        let launch = if let Some(start) = startup.authored_campaign() {
+            HeadlessLaunch::Campaign {
+                launch: crate::sim::scenario_bootstrap::AuthoredCampaignLaunch {
+                    start,
+                    mode,
+                    local_source: Some(0),
+                },
+                manifest: None,
+                game_speed: Some(startup.game_speed()),
+                logical_map: Some(startup.map_name()),
+            }
+        } else {
+            descriptor = startup.launch_descriptor(map)?;
+            HeadlessLaunch::Slots(&descriptor)
+        };
+        startup.ensure_known_asset_selection()?;
+        let mut assets = match startup.asset_selection() {
+            Some(selection) => selection
+                .open(retail_dir)
+                .map_err(|error| anyhow::anyhow!("replay asset selection: {error}"))?,
+            None => {
+                crate::util::ra2_launch::set(false);
+                let assets = AssetManager::new(retail_dir, MediaArchiveMode::STOCK_DIGITAL)?;
+                if matches!(launch, HeadlessLaunch::Slots(_)) {
+                    assets.with_ini_roots(&Default::default())?
+                } else {
+                    assets
+                }
+            }
+        };
+        load_with_inputs(
+            retail_dir,
+            map,
+            startup.seed(),
+            launch,
+            &mut assets,
+            mode,
+            Some(startup.native_id_prefix()?),
+            None,
+            None,
+            Some(startup.tiberium_flags()),
+        )
+        .map_err(anyhow::Error::from)
+    })
+}
+
+fn with_replay_ra2_rollback<T>(load: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
+    let previous_ra2 = crate::util::ra2_launch::enabled();
+    let result = load();
+    if result.is_err() {
+        crate::util::ra2_launch::set(previous_ra2);
     }
-    load_with_inputs(
-        retail_dir,
-        map,
-        startup.seed(),
-        launch,
-        &mut assets,
-        mode,
-        Some(startup.native_id_prefix()?),
-        None,
-        None,
-        Some(startup.tiberium_flags()),
-    )
-    .map_err(anyhow::Error::from)
+    result
+}
+
+#[cfg(all(test, tests_scenario, not(target_arch = "wasm32")))]
+mod replay_ra2_rollback_tests {
+    use super::with_replay_ra2_rollback;
+    use crate::util::ra2_launch;
+
+    #[test]
+    fn replay_load_restores_mode_on_error_and_keeps_it_on_success() {
+        const CHILD: &str = "VERA20K_REPLAY_RA2_ROLLBACK_TEST";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "headless_scenario::replay_ra2_rollback_tests::replay_load_restores_mode_on_error_and_keeps_it_on_success",
+                    "--test-threads=1",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            assert!(
+                String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "rollback probe did not run: {output:?}"
+            );
+            return;
+        }
+
+        for previous in [false, true] {
+            ra2_launch::set(previous);
+            let failure: anyhow::Result<()> = with_replay_ra2_rollback(|| {
+                ra2_launch::set(!previous);
+                Err(anyhow::anyhow!("load failed after switching mode"))
+            });
+            assert!(failure.is_err());
+            assert_eq!(ra2_launch::enabled(), previous);
+
+            with_replay_ra2_rollback(|| {
+                ra2_launch::set(!previous);
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(ra2_launch::enabled(), !previous);
+        }
+    }
 }
 
 /// Load a lockstep campaign from the map's own Houses and the accepted role
@@ -4205,6 +4295,64 @@ mod launch_special_flags_tests {
                 .checked_hashes,
             1
         );
+        // v6 predates asset selection and must still reconstruct stock data.
+        let mut legacy: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        legacy["startup"]["version"] = serde_json::json!(6);
+        legacy["startup"].as_object_mut().unwrap().remove("asset_selection");
+        let legacy = ReplayLog::decode_json(&serde_json::to_vec(&legacy).unwrap()).unwrap();
+        assert!(legacy.standalone_startup().unwrap().asset_selection().is_none());
+        assert!(legacy.standalone_startup().unwrap().rules_digest().is_none());
+        assert_eq!(
+            ReplayRunner::verify(&retail, &legacy, None).unwrap().checked_hashes,
+            1
+        );
+    }
+
+    #[test]
+    #[ignore = "requires the retail install: verifies a modded replay"]
+    fn replay_reconstructs_selected_mod_and_rejects_changed_or_missing_files() {
+        use crate::sim::replay::{ReplayLaunchInput, ReplayLog, ReplayRunner};
+
+        let (retail, _) = crate::rules::retail_ini_fixture::retail_assets()
+            .expect("set RA2_DIR to the retail install");
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("MPBattleMD.ini");
+        std::fs::write(&file, b"[E1]\nCost=777\n").unwrap();
+        let mut assets = AssetManager::with_mod(
+            &retail,
+            Some(dir.path()),
+            MediaArchiveMode::STOCK_DIGITAL,
+        )
+        .unwrap()
+        .with_ini_roots(&Default::default())
+        .unwrap();
+        let selection = crate::mod_launch::ReplayAssetSelection::capture(
+            &assets,
+            Some(dir.path()),
+            MediaArchiveMode::STOCK_DIGITAL,
+        )
+        .unwrap();
+        let map = "XMP03T4.MAP";
+        let launch = battle_session(map, &[(LaunchCountry::Russia, AiDifficulty::Easy)]);
+        let descriptor = MatchLaunchDescriptor::from_resolved(launch.clone()).unwrap();
+        let mut scene = load_with_launch_in(
+            &retail, map, 1, &descriptor, &mut assets, ScenarioGameMode::Skirmish,
+        )
+        .unwrap();
+        assert_eq!(scene.runtime.resources.rules.object("E1").unwrap().cost, 777);
+        let log = ReplayRunner::record_authored_match_with_assets(
+            &mut scene, ReplayLaunchInput::Slots(&launch), 1, Some(selection),
+        )
+        .unwrap();
+        let log = ReplayLog::decode_json(&serde_json::to_vec(&log).unwrap()).unwrap();
+        assert_eq!(ReplayRunner::verify(&retail, &log, None).unwrap().checked_hashes, 1);
+
+        std::fs::write(&file, b"[E1]\nCost=778\n").unwrap();
+        let changed = ReplayRunner::verify(&retail, &log, None).unwrap_err().to_string();
+        assert!(changed.contains("changed"), "{changed}");
+        std::fs::remove_file(&file).unwrap();
+        let missing = ReplayRunner::verify(&retail, &log, None).unwrap_err().to_string();
+        assert!(missing.contains("changed") || missing.contains("missing"), "{missing}");
     }
 
     /// The nonzero game mode's session-flags replacement (`0x00687C16..

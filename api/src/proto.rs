@@ -2093,6 +2093,9 @@ pub struct RequestCreateGame {
     /// every frame).
     #[prost(message, optional, tag = "17")]
     pub lockstep_timing: ::core::option::Option<LockstepTiming>,
+    /// Data selection and launch switches. Omitted fields use game defaults.
+    #[prost(message, optional, tag = "18")]
+    pub data: ::core::option::Option<GameData>,
     #[prost(oneof = "request_create_game::Map", tags = "1, 2, 3")]
     pub map: ::core::option::Option<request_create_game::Map>,
 }
@@ -2111,6 +2114,20 @@ pub mod request_create_game {
         #[prost(message, tag = "3")]
         MapData(super::MapData),
     }
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GameData {
+    /// Folder under Mods/, or an absolute administrator-selected folder.
+    #[prost(string, tag = "1")]
+    pub mod_folder: ::prost::alloc::string::String,
+    #[prost(bool, optional, tag = "2")]
+    pub ares: ::core::option::Option<bool>,
+    #[prost(bool, optional, tag = "3")]
+    pub kratos: ::core::option::Option<bool>,
+    #[prost(bool, optional, tag = "4")]
+    pub npatch: ::core::option::Option<bool>,
+    #[prost(bool, optional, tag = "5")]
+    pub ra2_mode: ::core::option::Option<bool>,
 }
 /// A lockstep match's command timing (RFC 0002 section 5).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
@@ -2176,6 +2193,8 @@ pub mod response_create_game {
         InvalidOptions = 9,
         /// The match could not be built from the game's files.
         LoadFailed = 10,
+        ModNotFound = 11,
+        RulesLoadFailed = 12,
     }
     impl Error {
         /// String value of the enum field names used in the ProtoBuf definition.
@@ -2195,6 +2214,8 @@ pub mod response_create_game {
                 Self::UnsupportedPlayerSetup => "UNSUPPORTED_PLAYER_SETUP",
                 Self::InvalidOptions => "INVALID_OPTIONS",
                 Self::LoadFailed => "LOAD_FAILED",
+                Self::ModNotFound => "MOD_NOT_FOUND",
+                Self::RulesLoadFailed => "RULES_LOAD_FAILED",
             }
         }
         /// Creates an enum from field names used in the ProtoBuf definition.
@@ -2211,6 +2232,8 @@ pub mod response_create_game {
                 "UNSUPPORTED_PLAYER_SETUP" => Some(Self::UnsupportedPlayerSetup),
                 "INVALID_OPTIONS" => Some(Self::InvalidOptions),
                 "LOAD_FAILED" => Some(Self::LoadFailed),
+                "MOD_NOT_FOUND" => Some(Self::ModNotFound),
+                "RULES_LOAD_FAILED" => Some(Self::RulesLoadFailed),
                 _ => None,
             }
         }
@@ -2458,6 +2481,11 @@ pub struct ResponseGameInfo {
     pub whole_map_view_allowed: bool,
     #[prost(uint32, tag = "14")]
     pub action_delay_frames: u32,
+    #[prost(message, optional, tag = "15")]
+    pub data: ::core::option::Option<GameData>,
+    /// Multiplayer rules agreement digest for the selected game mode.
+    #[prost(string, tag = "16")]
+    pub rules_digest: ::prost::alloc::string::String,
 }
 /// Advance a stepped match. From a seat's connection. The actions sent since
 /// the last step are sealed by it: they are admitted on the first frame it
@@ -3282,6 +3310,9 @@ pub struct ResponseReplayInfo {
     /// Whether it holds the per-seat interface track (RFC 0002 section 17).
     #[prost(bool, tag = "15")]
     pub has_interface_track: bool,
+    /// Multiplayer rules agreement digest when recorded.
+    #[prost(string, tag = "16")]
+    pub rules_digest: ::prost::alloc::string::String,
 }
 /// Nested message and enum types in `ResponseReplayInfo`.
 pub mod response_replay_info {

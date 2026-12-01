@@ -56,6 +56,19 @@ pub mod net;
 // Shared utilities — config, fixed-point math, color helpers.
 pub mod util;
 
+/// Mod selection and resolved resource configuration shared by all launchers.
+pub mod mod_launch;
+/// Serializable multiplayer rules agreement components.
+pub mod rules_parts;
+/// Mod file inventory and match agreement.
+pub mod mod_files;
+/// Mod-supplied map additions.
+pub mod mod_additions;
+/// Multiplayer rules agreement over selected process sources.
+pub mod rules_agreement;
+/// Process-resident asset manager and native Rules authority.
+pub mod process_assets;
+
 /// Headless retail-scenario loading for parity runs (no GPU, no window).
 pub mod headless_scenario;
 

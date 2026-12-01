@@ -254,6 +254,17 @@ message RequestCreateGame {
   // stamped. Left out: a LAN match's timing (`max_ahead_frames` 10, sent
   // every frame).
   LockstepTiming lockstep_timing = 17;
+  // Data selection and launch switches. Omitted fields use game defaults.
+  GameData data = 18;
+}
+
+message GameData {
+  // Folder under Mods/, or an absolute administrator-selected folder.
+  string mod_folder = 1;
+  optional bool ares = 2;
+  optional bool kratos = 3;
+  optional bool npatch = 4;
+  optional bool ra2_mode = 5;
 }
 
 // A lockstep match's command timing (RFC 0002 section 5).
@@ -284,6 +295,8 @@ message ResponseCreateGame {
     INVALID_OPTIONS = 9;
     // The match could not be built from the game's files.
     LOAD_FAILED = 10;
+    MOD_NOT_FOUND = 11;
+    RULES_LOAD_FAILED = 12;
   }
   Error error = 1;
   string error_details = 2;
@@ -427,6 +440,9 @@ message ResponseGameInfo {
   StartRaw start_raw = 12;
   bool whole_map_view_allowed = 13;
   uint32 action_delay_frames = 14;
+  GameData data = 15;
+  // Multiplayer rules agreement digest for the selected game mode.
+  string rules_digest = 16;
 }
 
 // ---------------------------------------------------------------------------
@@ -974,6 +990,8 @@ message ResponseReplayInfo {
   uint64 rules_hash = 14;
   // Whether it holds the per-seat interface track (RFC 0002 section 17).
   bool has_interface_track = 15;
+  // Multiplayer rules agreement digest when recorded.
+  string rules_digest = 16;
 }
 
 // One row of a replay's launch.

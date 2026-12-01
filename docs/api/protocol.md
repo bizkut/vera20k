@@ -1,7 +1,7 @@
 # Machine API protocol
 
 How a program plays VERA20k without the window: the wire, the roles, the match's statuses and
-every request of protocol version 0.7. The design and its later phases are
+every request of protocol version 0.8. The design and its later phases are
 [RFC 0002](../rfcs/0002-machine-api-and-rl-environment.md); the messages are
 [`api/proto/vera20k_api/api.proto`](../../api/proto/vera20k_api/api.proto) and
 [`raw.proto`](../../api/proto/vera20k_api/raw.proto), whose comments describe each field. A
@@ -153,6 +153,11 @@ value was wrong.
   `game_info`.
 - **Options**: any of the screen's options; what is left out keeps the game's default.
   `game_info` reports the values the match plays with.
+- **Data**: `data.mod_folder` names a folder under the game folder's `Mods`, or an absolute
+  folder on the administrator's machine. An empty name selects the original game. Optional
+  `ares`, `kratos`, `npatch` and `ra2_mode` choose the launch switches; omitted values use
+  their defaults. `game_info` reports the selection and multiplayer rules digest. A missing
+  mod returns `MOD_NOT_FOUND`; a data or rules load failure returns `RULES_LOAD_FAILED`.
 - `random_seed`, `realtime`, `max_game_loops`, `allow_debug`, `allow_whole_map_view` (lets
   `observation.disable_fog` read the whole map), `action_delay_frames` (the delay `D` of
   [Timing](#timing), at most 1024; in a lockstep match it is MaxAhead) and `record_replay`
@@ -442,6 +447,9 @@ ends. The windowed game writes the same file for a match it plays, and `vera20k
   server built from one checkout) and the engine's gameplay features (`phobos`, `verax`).
   `replay_info` reports it and whether it is this one; `start_replay` refuses another build's
   replay (`WRONG_BUILD`, naming both), and one that names none.
+- **Data selection.** Replays retain the selected mod and launch data. Playback refuses a
+  missing mod or changed files instead of silently playing stock data; older replay starts
+  without a selection use stock data. A windowed replay must be launched with matching data.
 - **`replay_info`** reads a replay without playing it: map and its SHA-256, topology, mode,
   seed, the launch's rows (players with country, computers with difficulty), each house's result
   by `player_id`, its length in frames and game seconds, build and rules hash, and whether an
