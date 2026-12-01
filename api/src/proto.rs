@@ -2418,7 +2418,10 @@ pub struct RequestDebug {
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct DebugCommand {
-    #[prost(oneof = "debug_command::Command", tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10")]
+    #[prost(
+        oneof = "debug_command::Command",
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12"
+    )]
     pub command: ::core::option::Option<debug_command::Command>,
 }
 /// Nested message and enum types in `DebugCommand`.
@@ -2445,6 +2448,10 @@ pub mod debug_command {
         SetScore(super::DebugSetScore),
         #[prost(message, tag = "10")]
         TestProcess(super::DebugTestProcess),
+        #[prost(message, tag = "11")]
+        RevealMap(super::DebugRevealMap),
+        #[prost(message, tag = "12")]
+        TriggerAction(super::DebugTriggerAction),
     }
 }
 /// Hash the whole match state: equal hashes on equal builds and files mean the
@@ -2568,6 +2575,38 @@ pub struct DebugSetScore {
     pub player_id: u32,
     #[prost(int32, tag = "2")]
     pub value: i32,
+}
+/// The player's map revealed, as the Spy Satellite reveals it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct DebugRevealMap {
+    #[prost(uint32, tag = "1")]
+    pub player_id: u32,
+}
+/// Any stock or atomic action (RFC 0001 appendix 5), as a module's direct
+/// `action` call without text: `kind`, its target reference, and the
+/// `ActionParams` fields. An object the action creates is in `created`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct DebugTriggerAction {
+    #[prost(int32, tag = "1")]
+    pub kind: i32,
+    #[prost(int64, tag = "2")]
+    pub target: i64,
+    #[prost(int32, tag = "3")]
+    pub id: i32,
+    #[prost(int32, tag = "4")]
+    pub arg: i32,
+    #[prost(int32, tag = "5")]
+    pub arg2: i32,
+    #[prost(int64, tag = "6")]
+    pub value: i64,
+    #[prost(int64, tag = "7")]
+    pub value2: i64,
+    #[prost(int64, tag = "8")]
+    pub cell: i64,
+    #[prost(int64, tag = "9")]
+    pub house: i64,
+    #[prost(int64, tag = "10")]
+    pub other: i64,
 }
 /// The server process itself, for robustness tests: never part of a match.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]

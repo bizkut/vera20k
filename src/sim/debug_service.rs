@@ -5,8 +5,9 @@
 //! as `RecordedServiceInput::Debug` so a replay applies it again at the same
 //! place. Each runs a deterministic write path modules already have: the
 //! atomic actions of [`crate::sim::ext_modules::run_action`] (`CreateObject`,
-//! `Kill`, `AddMoney`, `SetProperty`, `EndFor`, `SetScore`), called as a
-//! direct action from the mod source.
+//! `Kill`, `AddMoney`, `SetProperty`, `EndFor`, `SetScore`, or any action
+//! for `TriggerAction`), called as a direct action from the mod source, and
+//! the map reveal the Spy Satellite runs (`reveal_map_for_owner`).
 //!
 //! The caller lends the actions the process boundaries a frame of its would
 //! (`FrameEffects`: sound, radar, outcome wait, the production strip). They
@@ -49,7 +50,7 @@ pub enum DebugHouseControl {
 
 /// One debug command. Houses are house array indices.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "command", rename_all = "snake_case")]
 pub enum DebugServiceInput {
     /// `count` objects of rules type `type_name` for `house`, at `cell` or
     /// the nearest cells with room.
@@ -84,6 +85,18 @@ pub enum DebugServiceInput {
     SetScore {
         house: u32,
         value: i32,
+    },
+    /// The house's map revealed, as a Spy Satellite or the Reveal crate
+    /// reveals it (`MapClass::Reveal @ 0x00577D90`).
+    RevealMap {
+        house: u32,
+    },
+    /// Any stock or atomic action, as a module's direct `action` call with
+    /// no text (`run_action`).
+    TriggerAction {
+        kind: i32,
+        target: i64,
+        params: ActionParams,
     },
 }
 
@@ -264,6 +277,34 @@ impl DebugServiceInput {
                 )?;
                 outcome.refused += u32::from(status != Status::Ok);
             }
+            Self::RevealMap { house: index } => {
+                let owner = *sim
+                    .houses()
+                    .order()
+                    .get(*index as usize)
+                    .ok_or_else(|| format!("house {index} is not in this match"))?;
+                sim.note_revision();
+                sim.reveal_map_for_owner(owner, rules);
+            }
+            Self::TriggerAction {
+                kind,
+                target,
+                params,
+            } => {
+                if params.text_len != 0 || params.extra_len != 0 {
+                    return Err("a debug action takes no text".into());
+                }
+                match act(sim, rules, effects, *kind, *target, params)? {
+                    (handle, Status::Ok) => {
+                        if let Ok(handle) = u64::try_from(handle)
+                            && handle != 0
+                        {
+                            outcome.created.push(handle);
+                        }
+                    }
+                    _ => outcome.refused += 1,
+                }
+            }
         }
         Ok(outcome)
     }
@@ -366,6 +407,22 @@ mod tests {
         .apply(sim, &rules, &mut FrameEffects::empty())
         .unwrap();
         assert_eq!(sim.houses[&seat].economy().credits(), credits + 1000);
+        // Any action: AddScore (1032) on the house.
+        let score = sim.houses[&seat].economy().score();
+        DebugServiceInput::TriggerAction {
+            kind: 1032,
+            target: house_ref(index as usize),
+            params: ActionParams {
+                value: 7,
+                ..ActionParams::default()
+            },
+        }
+        .apply(sim, &rules, &mut FrameEffects::empty())
+        .unwrap();
+        assert_eq!(sim.houses[&seat].economy().score(), score + 7);
+        DebugServiceInput::RevealMap { house: index }
+            .apply(sim, &rules, &mut FrameEffects::empty())
+            .unwrap();
         let killed = DebugServiceInput::KillUnits {
             tags: vec![created.created[1], u64::MAX],
         }

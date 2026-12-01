@@ -47,6 +47,7 @@ use crate::raw::reports::{Delivery, FrameReports, Reports};
 use crate::raw::score::ScoreBook;
 use crate::raw::{self, CellFrame, Reader};
 use vera20k_core::sim::debug_service::{DebugHouseControl, DebugServiceInput, DebugUnitProperty};
+use vera20k_wasm_ext::ActionParams;
 
 /// One WebSocket connection, as the listener numbers them.
 pub type ConnId = u64;
@@ -1245,6 +1246,24 @@ fn debug_input(command: &proto::debug_command::Command) -> Result<DebugServiceIn
         Command::SetScore(score) => DebugServiceInput::SetScore {
             house: score.player_id,
             value: score.value,
+        },
+        Command::RevealMap(reveal) => DebugServiceInput::RevealMap {
+            house: reveal.player_id,
+        },
+        Command::TriggerAction(action) => DebugServiceInput::TriggerAction {
+            kind: action.kind,
+            target: action.target,
+            params: ActionParams {
+                id: action.id,
+                arg: action.arg,
+                arg2: action.arg2,
+                value: action.value,
+                value2: action.value2,
+                cell: action.cell,
+                house: action.house,
+                other: action.other,
+                ..ActionParams::default()
+            },
         },
         Command::StateHash(_) | Command::TestProcess(_) => {
             return Err("not a match command".into());

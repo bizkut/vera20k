@@ -636,7 +636,7 @@ class RequestDebug(_message.Message):
     def __init__(self, debug: _Optional[_Iterable[_Union[DebugCommand, _Mapping]]] = ...) -> None: ...
 
 class DebugCommand(_message.Message):
-    __slots__ = ("state_hash", "create_unit", "kill_unit", "set_unit_value", "add_credits", "tech_all", "instant_build", "end_game", "set_score", "test_process")
+    __slots__ = ("state_hash", "create_unit", "kill_unit", "set_unit_value", "add_credits", "tech_all", "instant_build", "end_game", "set_score", "test_process", "reveal_map", "trigger_action")
     STATE_HASH_FIELD_NUMBER: _ClassVar[int]
     CREATE_UNIT_FIELD_NUMBER: _ClassVar[int]
     KILL_UNIT_FIELD_NUMBER: _ClassVar[int]
@@ -647,6 +647,8 @@ class DebugCommand(_message.Message):
     END_GAME_FIELD_NUMBER: _ClassVar[int]
     SET_SCORE_FIELD_NUMBER: _ClassVar[int]
     TEST_PROCESS_FIELD_NUMBER: _ClassVar[int]
+    REVEAL_MAP_FIELD_NUMBER: _ClassVar[int]
+    TRIGGER_ACTION_FIELD_NUMBER: _ClassVar[int]
     state_hash: DebugStateHash
     create_unit: DebugCreateUnit
     kill_unit: DebugKillUnit
@@ -657,7 +659,9 @@ class DebugCommand(_message.Message):
     end_game: DebugEndGame
     set_score: DebugSetScore
     test_process: DebugTestProcess
-    def __init__(self, state_hash: _Optional[_Union[DebugStateHash, _Mapping]] = ..., create_unit: _Optional[_Union[DebugCreateUnit, _Mapping]] = ..., kill_unit: _Optional[_Union[DebugKillUnit, _Mapping]] = ..., set_unit_value: _Optional[_Union[DebugSetUnitValue, _Mapping]] = ..., add_credits: _Optional[_Union[DebugAddCredits, _Mapping]] = ..., tech_all: _Optional[_Union[DebugHouseSwitch, _Mapping]] = ..., instant_build: _Optional[_Union[DebugHouseSwitch, _Mapping]] = ..., end_game: _Optional[_Union[DebugEndGame, _Mapping]] = ..., set_score: _Optional[_Union[DebugSetScore, _Mapping]] = ..., test_process: _Optional[_Union[DebugTestProcess, _Mapping]] = ...) -> None: ...
+    reveal_map: DebugRevealMap
+    trigger_action: DebugTriggerAction
+    def __init__(self, state_hash: _Optional[_Union[DebugStateHash, _Mapping]] = ..., create_unit: _Optional[_Union[DebugCreateUnit, _Mapping]] = ..., kill_unit: _Optional[_Union[DebugKillUnit, _Mapping]] = ..., set_unit_value: _Optional[_Union[DebugSetUnitValue, _Mapping]] = ..., add_credits: _Optional[_Union[DebugAddCredits, _Mapping]] = ..., tech_all: _Optional[_Union[DebugHouseSwitch, _Mapping]] = ..., instant_build: _Optional[_Union[DebugHouseSwitch, _Mapping]] = ..., end_game: _Optional[_Union[DebugEndGame, _Mapping]] = ..., set_score: _Optional[_Union[DebugSetScore, _Mapping]] = ..., test_process: _Optional[_Union[DebugTestProcess, _Mapping]] = ..., reveal_map: _Optional[_Union[DebugRevealMap, _Mapping]] = ..., trigger_action: _Optional[_Union[DebugTriggerAction, _Mapping]] = ...) -> None: ...
 
 class DebugStateHash(_message.Message):
     __slots__ = ("owners",)
@@ -738,6 +742,36 @@ class DebugSetScore(_message.Message):
     player_id: int
     value: int
     def __init__(self, player_id: _Optional[int] = ..., value: _Optional[int] = ...) -> None: ...
+
+class DebugRevealMap(_message.Message):
+    __slots__ = ("player_id",)
+    PLAYER_ID_FIELD_NUMBER: _ClassVar[int]
+    player_id: int
+    def __init__(self, player_id: _Optional[int] = ...) -> None: ...
+
+class DebugTriggerAction(_message.Message):
+    __slots__ = ("kind", "target", "id", "arg", "arg2", "value", "value2", "cell", "house", "other")
+    KIND_FIELD_NUMBER: _ClassVar[int]
+    TARGET_FIELD_NUMBER: _ClassVar[int]
+    ID_FIELD_NUMBER: _ClassVar[int]
+    ARG_FIELD_NUMBER: _ClassVar[int]
+    ARG2_FIELD_NUMBER: _ClassVar[int]
+    VALUE_FIELD_NUMBER: _ClassVar[int]
+    VALUE2_FIELD_NUMBER: _ClassVar[int]
+    CELL_FIELD_NUMBER: _ClassVar[int]
+    HOUSE_FIELD_NUMBER: _ClassVar[int]
+    OTHER_FIELD_NUMBER: _ClassVar[int]
+    kind: int
+    target: int
+    id: int
+    arg: int
+    arg2: int
+    value: int
+    value2: int
+    cell: int
+    house: int
+    other: int
+    def __init__(self, kind: _Optional[int] = ..., target: _Optional[int] = ..., id: _Optional[int] = ..., arg: _Optional[int] = ..., arg2: _Optional[int] = ..., value: _Optional[int] = ..., value2: _Optional[int] = ..., cell: _Optional[int] = ..., house: _Optional[int] = ..., other: _Optional[int] = ...) -> None: ...
 
 class DebugTestProcess(_message.Message):
     __slots__ = ("test", "delay_ms")
