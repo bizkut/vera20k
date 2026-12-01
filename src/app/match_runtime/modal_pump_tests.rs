@@ -107,13 +107,28 @@ fn flushing_lent_frame_verifies_its_completed_replay() {
     sim.hash_state_every(std::num::NonZeroU64::MIN);
     let mut diagnostics = MatchDiagnosticsState::default();
     diagnostics.get_or_begin_replay(&scene.runtime).unwrap();
+    let captures = std::cell::Cell::new(0);
     diagnostics.retain_replay_startup(
         &scene.runtime,
         Some(crate::sim::replay::ReplayLaunchInput::Slots(&launch)),
         Some(&scene.source),
         Some(scene.map.ini.content_hash()),
-        Default::default(),
+        || {
+            captures.set(captures.get() + 1);
+            Default::default()
+        },
     );
+    diagnostics.retain_replay_startup(
+        &scene.runtime,
+        Some(crate::sim::replay::ReplayLaunchInput::Slots(&launch)),
+        Some(&scene.source),
+        Some(scene.map.ini.content_hash()),
+        || {
+            captures.set(captures.get() + 1);
+            Default::default()
+        },
+    );
+    assert_eq!(captures.get(), 1);
     let mut first = scene
         .runtime
         .advance_frame(

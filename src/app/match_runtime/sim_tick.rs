@@ -118,38 +118,40 @@ pub(crate) fn prepare_replay_recording(
                     .or_else(|| match_state.startup.offline_launch())
                     .map(ReplayLaunchInput::Slots)
             });
-        let (asset_selection, asset_selection_unknown) =
-            match process_assets.replay_asset_selection() {
-                Ok(selection) => (Some(selection), false),
-                Err(error) => {
-                    log::error!("Cannot capture replay asset selection: {error}");
-                    (None, true)
-                }
-            };
         let _ = match_state.match_diagnostics.get_or_begin_replay(rt);
         match_state.match_diagnostics.retain_replay_startup(
             rt,
             launch,
             match_state.loaded_map_source.as_ref(),
             match_state.loaded_map_hash,
-            crate::sim::replay::ReplayStartOptions {
-                asset_selection,
-                asset_selection_unknown,
-                // The accepted room agreement is not retained by MatchSession.
-                rules_digest: None,
-                every_frame_network: match_state
-                    .live_network
-                    .as_ref()
-                    .is_some_and(|live| live.dispatches_every_frame()),
-                quick_coop_starts: match_state
-                    .session
-                    .network_wol_start()
-                    .is_some_and(|start| start.quick_coop),
-                personal_rules: process_assets
-                    .native_rules()
-                    .map(|owner| owner.personal_rules().clone())
-                    .unwrap_or_default(),
-                campaign_carry_over: match_state.session.network_campaign_carry_over(),
+            || {
+                let (asset_selection, asset_selection_unknown) =
+                    match process_assets.replay_asset_selection() {
+                        Ok(selection) => (Some(selection), false),
+                        Err(error) => {
+                            log::error!("Cannot capture replay asset selection: {error}");
+                            (None, true)
+                        }
+                    };
+                crate::sim::replay::ReplayStartOptions {
+                    asset_selection,
+                    asset_selection_unknown,
+                    // The accepted room agreement is not retained by MatchSession.
+                    rules_digest: None,
+                    every_frame_network: match_state
+                        .live_network
+                        .as_ref()
+                        .is_some_and(|live| live.dispatches_every_frame()),
+                    quick_coop_starts: match_state
+                        .session
+                        .network_wol_start()
+                        .is_some_and(|start| start.quick_coop),
+                    personal_rules: process_assets
+                        .native_rules()
+                        .map(|owner| owner.personal_rules().clone())
+                        .unwrap_or_default(),
+                    campaign_carry_over: match_state.session.network_campaign_carry_over(),
+                }
             },
         );
     }
