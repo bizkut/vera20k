@@ -84,15 +84,15 @@ python -m pyvera.bin.evaluate --ppo beacon.pt --step-mul 16 --point-resolution 1
 
 | Episodes | Mean score | Max |
 | --- | --- | --- |
-| 1–400 | 0.42 | 4 |
-| 801–1,200 | 0.60 | 4 |
-| 1,201–1,600 | 1.31 | 6 |
-| 1,601–2,000 | 5.22 | 11 |
-| 2,001–2,400 | 8.53 | 13 |
-| 3,201–3,528 | 8.98 | 13 |
+| 1–400 | 0.44 | 4 |
+| 801–1,200 | 0.50 | 3 |
+| 1,201–1,600 | 0.60 | 3 |
+| 1,601–2,000 | 2.48 | 9 |
+| 2,001–2,400 | 8.66 | 13 |
+| 3,201–3,528 | 9.73 | 15 |
 
 On the ladder's ten seeds the trained policy, still sampling its actions, scores a mean of 9.60
-(max 11, min 8). The scripted agent there scores 9.30 and random 0.30.
+(max 12, min 8). The scripted agent there scores 9.30 and random 0.30.
 
 The reward is sparse for a learner: the GI needs several consistent decisions to reach a beacon.
 Earlier runs had not improved by 120,000 to 160,000 steps. They had the beacon anywhere in the

@@ -1220,7 +1220,9 @@ What implementing changed in the plan, and what phase 3 leaves:
   - With it, `FocusFire`'s mean scores over the same ten episodes (`bin.agent --seed 7`) rose
     against focusing the weakest enemy in sight: `FindAndDefeatDogs` 5.9 → 9.4, `DefeatRhinos`
     8.7 → 14.9, `DefeatConscriptsAndTerrorists` 32.6 → 78.1.
-  - The macro bot won 11 of 14 Alamo seeds (Allied and Soviet, seeds 1 to 7) against Easy AI.
+  - The macro bot won 11 of 14 Alamo seeds (Allied and Soviet, seeds 1 to 7) against Easy AI,
+    2 of 14 against Normal and none against Hard (games cut at 54,000 frames). Its fixed base and
+    12-unit waves are the baseline a learner has to beat, not a strong player.
   - The static Verses table's counter production made the macro bot lose seeds its fixed choice
     won, so it is opt-in (`raw_bot_match --counters`). Verses alone ignore cost, damage, rate of
     fire and range.
@@ -1229,8 +1231,8 @@ What implementing changed in the plan, and what phase 3 leaves:
     part of 0.3's one profile; the `fair` profile has no `threat` query.
   - A disguised candidate is refused unscored, as the seat would expect of what it seems to be.
   - A shooter whose Hunt scan walks the rings answers `Unknown`: that walk is not modelled.
-- **The learner** improves on `MoveToBeacon`, from a mean score of 0.42 over its first 400
-  episodes to 8.98 over its last 328, in 400,000 steps. On the ladder it scores 9.60, against
+- **The learner** improves on `MoveToBeacon`, from a mean score of 0.44 over its first 400
+  episodes to 9.73 over its last 328, in 400,000 steps. On the ladder it scores 9.60, against
   scripted 9.30 and random 0.30 ([mini-games](../api/mini_games.md#learner)).
   MoveToBeacon's reward is sparse for a learner: a GI needs many consistent decisions to reach a
   beacon. The learner trains on a coarser point grid (`point_resolution`) and longer decisions
