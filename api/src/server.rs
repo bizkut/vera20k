@@ -13,6 +13,7 @@
 //! loopback name, and the administrator's token travels in the
 //! `Authorization` header.
 
+use std::collections::VecDeque;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
@@ -46,6 +47,11 @@ const MAX_HANDSHAKES: usize = 64;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 /// A connection that takes no response for this long is dropped.
 const WRITE_STALL: Duration = Duration::from_secs(30);
+/// How long one wait for a parked answer lasts before the socket is checked
+/// for the client closing, and the peek's own wait so a live socket does not
+/// slow the poll.
+const PARKED_POLL: Duration = Duration::from_millis(50);
+const PEER_CHECK_WAIT: Duration = Duration::from_millis(1);
 /// The largest request that is not a map upload, and the largest message a
 /// connection without the token may send.
 const MAX_REQUEST_BYTES: usize = 4 * 1024 * 1024;
@@ -588,41 +594,49 @@ fn serve(
         .set_read_timeout(None)
         .map_err(|error| text(&error))?;
 
+    // A request that reached the socket while an answer was parked, kept in
+    // arrival order; it is handled before reading another frame.
+    let mut pending: VecDeque<Message> = VecDeque::new();
     loop {
-        let bytes = match socket.read() {
-            Ok(Message::Binary(bytes)) => bytes,
-            Ok(Message::Close(_)) => return Ok(()),
+        let message = match pending.pop_front() {
+            Some(message) => message,
+            None => socket.read().map_err(|error| text(&error))?,
+        };
+        let bytes = match message {
+            Message::Binary(bytes) => bytes,
+            Message::Close(_) => return Ok(()),
             // tungstenite answers a ping itself; a pong needs no answer.
-            Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_)) => continue,
-            Ok(Message::Text(_)) => {
-                exchange(&mut socket, events, |reply| Event::Unreadable {
-                    reason: "requests are binary protobuf messages, not text".to_owned(),
-                    reply,
+            Message::Ping(_) | Message::Pong(_) | Message::Frame(_) => continue,
+            Message::Text(_) => {
+                exchange(&mut socket, events, &mut pending, connection, |reply| {
+                    Event::Unreadable {
+                        reason: "requests are binary protobuf messages, not text".to_owned(),
+                        reply,
+                    }
                 })?;
                 continue;
             }
-            Err(error) => return Err(text(&error)),
         };
         let event = match proto::Request::decode(bytes.as_ref()) {
             Err(error) => {
                 let reason = format!("the message is not a Request: {error}");
-                exchange(&mut socket, events, |reply| Event::Unreadable {
-                    reason,
-                    reply,
+                exchange(&mut socket, events, &mut pending, connection, |reply| {
+                    Event::Unreadable { reason, reply }
                 })?
             }
             Ok(request) if bytes.len() > MAX_REQUEST_BYTES && !carries_upload(&request) => {
                 let reason = format!("the request is larger than {MAX_REQUEST_BYTES} bytes");
-                exchange(&mut socket, events, |reply| Event::Unreadable {
-                    reason,
-                    reply,
+                exchange(&mut socket, events, &mut pending, connection, |reply| {
+                    Event::Unreadable { reason, reply }
                 })?
             }
-            Ok(request) => exchange(&mut socket, events, |reply| Event::Request {
-                connection,
-                admin,
-                request,
-                reply,
+            Ok(request) => exchange(&mut socket, events, &mut pending, connection, |reply| {
+                Event::Request {
+                    connection,
+                    admin,
+                    request,
+                    reply,
+                }
             })?,
         };
         if event == proto::Status::Quit {
@@ -635,23 +649,84 @@ fn serve(
 
 /// Hand one event to the session thread and write its answer back. Returns
 /// the status the answer carried.
+///
+/// A lockstep join or step parks its answer until the match settles it, which
+/// may be long: the wait keeps reading the socket so a client that goes away
+/// is reported at once. Otherwise its seat stays taken until the connection
+/// thread notices the close only after `serve` returns. A request that
+/// arrives meanwhile is queued for `serve` to handle after this answer.
 fn exchange(
     socket: &mut WebSocket<DeadlineStream>,
     events: &Sender<Event>,
+    pending: &mut VecDeque<Message>,
+    connection: ConnId,
     event: impl FnOnce(Sender<proto::Response>) -> Event,
 ) -> Result<proto::Status, String> {
     let (reply, answer) = mpsc::channel();
     events
         .send(event(reply))
         .map_err(|_| "the server is shutting down".to_owned())?;
-    let response = answer
-        .recv()
-        .map_err(|_| "the server is shutting down".to_owned())?;
+    let response = loop {
+        match answer.recv_timeout(PARKED_POLL) {
+            Ok(response) => break response,
+            Err(RecvTimeoutError::Timeout) => match read_while_parked(socket)? {
+                ParkedRead::Waiting => {}
+                ParkedRead::Message(message) => pending.push_back(message),
+                ParkedRead::Closed => {
+                    // The session frees the seat and drops the parked answer.
+                    let _ = events.send(Event::Closed(connection));
+                    return Err("the client closed while its answer was parked".to_owned());
+                }
+            },
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err("the server is shutting down".to_owned());
+            }
+        }
+    };
     let status = response.status();
     socket
         .send(Message::Binary(response.encode_to_vec().into()))
         .map_err(|error| error.to_string())?;
     Ok(status)
+}
+
+/// What one read from a socket awaiting a parked answer found.
+enum ParkedRead {
+    /// No complete frame yet; a partial one stays buffered in the socket.
+    Waiting,
+    /// A frame the connection must handle after the parked answer.
+    Message(Message),
+    /// The client closed the connection, gracefully or not.
+    Closed,
+}
+
+/// Read one frame while an answer is parked. A read that has nothing to take
+/// yet is not an error, and tungstenite keeps a partially read frame for the
+/// next call; a close frame, EOF, or any other failure ends the connection.
+fn read_while_parked(socket: &mut WebSocket<DeadlineStream>) -> Result<ParkedRead, String> {
+    let stream = &socket.get_ref().stream;
+    let previous = stream.read_timeout().ok().flatten();
+    stream
+        .set_read_timeout(Some(PEER_CHECK_WAIT))
+        .map_err(|error| error.to_string())?;
+    let read = socket.read();
+    let _ = socket.get_ref().stream.set_read_timeout(previous);
+    Ok(match read {
+        Ok(Message::Close(_)) => ParkedRead::Closed,
+        // tungstenite answers a ping itself; a pong needs no answer.
+        Ok(Message::Ping(_) | Message::Pong(_) | Message::Frame(_)) => ParkedRead::Waiting,
+        Ok(message) => ParkedRead::Message(message),
+        Err(tungstenite::Error::Io(error))
+            if matches!(
+                error.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut | io::ErrorKind::Interrupted
+            ) =>
+        {
+            ParkedRead::Waiting
+        }
+        // EOF without a close frame, a reset, or a protocol failure: gone.
+        Err(_) => ParkedRead::Closed,
+    })
 }
 
 #[cfg(test)]
@@ -716,6 +791,244 @@ mod tests {
             Some(proto::response::Response::Ping(ping)) => ping,
             other => panic!("ping was answered with {other:?}"),
         }
+    }
+
+    /// A server serving a retail install, on a thread of its own.
+    fn serve_retail_on_a_thread() -> (SocketAddr, std::thread::JoinHandle<bool>) {
+        let data_dir = std::path::PathBuf::from(std::env::var_os("RA2_DIR").expect("set RA2_DIR"));
+        let server = Server::bind(ServerConfig {
+            port: 0,
+            admin_token: TOKEN.to_owned(),
+            session: SessionConfig {
+                data_dir,
+                maps_dir: std::env::temp_dir()
+                    .join(format!("vera20k-api-tests-maps-{}", std::process::id())),
+            },
+        })
+        .unwrap();
+        let address = server.address();
+        (address, std::thread::spawn(move || server.run()))
+    }
+
+    /// A two-participant lockstep match on a stock map; its seat tokens.
+    fn create_lockstep(socket: &mut WebSocket<TcpStream>) -> Vec<String> {
+        let participant = || proto::PlayerSetup {
+            r#type: proto::PlayerType::Participant as i32,
+            ..Default::default()
+        };
+        let response = ask(
+            socket,
+            proto::request::Request::CreateGame(proto::RequestCreateGame {
+                map: Some(proto::request_create_game::Map::InstalledMap(
+                    "XMP29U2.MAP".to_owned(),
+                )),
+                player_setup: vec![participant(), participant()],
+                random_seed: Some(37),
+                allow_debug: true,
+                topology: proto::Topology::Lockstep as i32,
+                action_delay_frames: 8,
+                ..Default::default()
+            }),
+        );
+        let Some(proto::response::Response::CreateGame(created)) = response.response else {
+            panic!("create_game was answered with {:?}", response.response);
+        };
+        assert_eq!(created.error_details, "");
+        assert_eq!(created.seat_tokens.len(), 2);
+        created.seat_tokens
+    }
+
+    /// Send a join and wait `wait` for its answer; `None` when it parks.
+    fn join_or_park(
+        socket: &mut WebSocket<TcpStream>,
+        token: &str,
+        wait: Duration,
+    ) -> Option<proto::Response> {
+        let request = proto::Request {
+            id: 11,
+            request: Some(proto::request::Request::JoinGame(proto::RequestJoinGame {
+                seat_token: token.to_owned(),
+            })),
+        };
+        socket
+            .send(Message::Binary(request.encode_to_vec().into()))
+            .unwrap();
+        socket.get_ref().set_read_timeout(Some(wait)).unwrap();
+        let read = socket.read();
+        socket.get_ref().set_read_timeout(None).unwrap();
+        match read {
+            Ok(Message::Binary(bytes)) => Some(proto::Response::decode(bytes.as_ref()).unwrap()),
+            Err(tungstenite::Error::Io(error))
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) =>
+            {
+                None
+            }
+            other => panic!("join_game was answered with {other:?}"),
+        }
+    }
+
+    /// Join `token` until the session has freed the seat and the join parks.
+    /// While the closed client's seat is still taken the join is refused.
+    fn join_until_parked(socket: &mut WebSocket<TcpStream>, token: &str) {
+        for _ in 0..100 {
+            match join_or_park(socket, token, Duration::from_millis(500)) {
+                None => return,
+                Some(response) => {
+                    let Some(proto::response::Response::JoinGame(joined)) = response.response
+                    else {
+                        panic!("join_game was answered with {:?}", response.response);
+                    };
+                    assert_eq!(
+                        joined.error(),
+                        proto::response_join_game::Error::SeatTaken,
+                        "{}",
+                        joined.error_details
+                    );
+                    // Give the session a moment to notice the close.
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            }
+        }
+        panic!("the closed client's seat stayed taken");
+    }
+
+    /// The answer a parked join owes, once the match starts.
+    fn read_answer(socket: &mut WebSocket<TcpStream>) -> proto::Response {
+        socket
+            .get_ref()
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let read = socket.read();
+        socket.get_ref().set_read_timeout(None).unwrap();
+        match read {
+            Ok(Message::Binary(bytes)) => proto::Response::decode(bytes.as_ref()).unwrap(),
+            other => panic!("no join answer: {other:?}"),
+        }
+    }
+
+    /// A client that goes away while its join is parked frees its seat at
+    /// once; another connection takes it with the same token, and the match
+    /// still starts.
+    #[test]
+    #[ignore = "requires the retail install: joins two seats of a stock map"]
+    fn a_parked_join_whose_client_disconnects_frees_its_seat() {
+        let (address, server) = serve_retail_on_a_thread();
+        let bearer = format!("Bearer {TOKEN}");
+        let mut admin = connect(address, &[("authorization", &bearer)]).unwrap();
+        let tokens = create_lockstep(&mut admin);
+
+        // The first client takes seat 0; its join parks until seat 1 joins,
+        // and the client goes away without reading the answer.
+        let mut first = connect(address, &[]).unwrap();
+        let request = proto::Request {
+            id: 10,
+            request: Some(proto::request::Request::JoinGame(proto::RequestJoinGame {
+                seat_token: tokens[0].clone(),
+            })),
+        };
+        first
+            .send(Message::Binary(request.encode_to_vec().into()))
+            .unwrap();
+        drop(first);
+
+        // The seat is free again: a new connection with the same token takes
+        // it and parks.
+        let mut second = connect(address, &[]).unwrap();
+        join_until_parked(&mut second, &tokens[0]);
+        // A request pipelined while the join is parked is answered after it,
+        // in order.
+        let request = proto::Request {
+            id: 12,
+            request: Some(proto::request::Request::Ping(proto::RequestPing {})),
+        };
+        second
+            .send(Message::Binary(request.encode_to_vec().into()))
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+
+        // The last seat starts the match, and both joins are answered.
+        let mut third = connect(address, &[]).unwrap();
+        let started = join_or_park(&mut third, &tokens[1], Duration::from_secs(10))
+            .expect("the last join starts the match");
+        let Some(proto::response::Response::JoinGame(started)) = started.response else {
+            panic!("join_game was answered with {:?}", started.response);
+        };
+        assert_eq!(started.error_details, "");
+        let parked_answer = read_answer(&mut second);
+        assert_eq!(parked_answer.id, 11);
+        assert_eq!(parked_answer.status(), proto::Status::InGame);
+        let joined = match parked_answer.response {
+            Some(proto::response::Response::JoinGame(joined)) => joined,
+            other => panic!("the parked join was answered with {other:?}"),
+        };
+        assert_eq!(joined.error_details, "");
+        assert_ne!(joined.player_id, started.player_id);
+        let pipelined = read_answer(&mut second);
+        assert_eq!(pipelined.id, 12);
+        assert!(matches!(
+            pipelined.response,
+            Some(proto::response::Response::Ping(_))
+        ));
+
+        let quit = ask(
+            &mut admin,
+            proto::request::Request::Quit(proto::RequestQuit {}),
+        );
+        assert_eq!(quit.status(), proto::Status::Quit);
+        assert!(server.join().unwrap());
+    }
+
+    /// The same, for a client that closes the WebSocket gracefully: the Close
+    /// frame is left for the parked wait, not an abrupt FIN.
+    #[test]
+    #[ignore = "requires the retail install: joins two seats of a stock map"]
+    fn a_parked_join_whose_client_closes_gracefully_frees_its_seat() {
+        let (address, server) = serve_retail_on_a_thread();
+        let bearer = format!("Bearer {TOKEN}");
+        let mut admin = connect(address, &[("authorization", &bearer)]).unwrap();
+        let tokens = create_lockstep(&mut admin);
+
+        let mut first = connect(address, &[]).unwrap();
+        let request = proto::Request {
+            id: 10,
+            request: Some(proto::request::Request::JoinGame(proto::RequestJoinGame {
+                seat_token: tokens[0].clone(),
+            })),
+        };
+        first
+            .send(Message::Binary(request.encode_to_vec().into()))
+            .unwrap();
+        first.close(None).unwrap();
+        drop(first);
+
+        let mut second = connect(address, &[]).unwrap();
+        join_until_parked(&mut second, &tokens[0]);
+
+        let mut third = connect(address, &[]).unwrap();
+        let started = join_or_park(&mut third, &tokens[1], Duration::from_secs(10))
+            .expect("the last join starts the match");
+        let Some(proto::response::Response::JoinGame(started)) = started.response else {
+            panic!("join_game was answered with {:?}", started.response);
+        };
+        assert_eq!(started.error_details, "");
+        let parked_answer = read_answer(&mut second);
+        assert_eq!(parked_answer.status(), proto::Status::InGame);
+        let joined = match parked_answer.response {
+            Some(proto::response::Response::JoinGame(joined)) => joined,
+            other => panic!("the parked join was answered with {other:?}"),
+        };
+        assert_eq!(joined.error_details, "");
+        assert_ne!(joined.player_id, started.player_id);
+
+        let quit = ask(
+            &mut admin,
+            proto::request::Request::Quit(proto::RequestQuit {}),
+        );
+        assert_eq!(quit.status(), proto::Status::Quit);
+        assert!(server.join().unwrap());
     }
 
     #[test]

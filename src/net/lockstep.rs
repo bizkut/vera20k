@@ -1,13 +1,17 @@
 //! Lockstep session timing and the network send policy.
 //!
-//! The LAN, WOL and co-op start blocks' timing tables, and `NetworkSendPolicy`,
-//! which `net::command_exchange` applies when SendOutList649CA0 stamps and
-//! sends the local commands. Simulation owns the OutList and DoList
+//! The LAN, WOL and co-op start blocks' timing tables, and the re-export of
+//! `NetworkSendPolicy`: it is owned by `sim::command_queue`, so the simulation
+//! can stamp in-process lockstep seats without depending on `net`, and
+//! `net::command_exchange` applies it when SendOutList649CA0 stamps and sends
+//! the local commands. Simulation owns the OutList and DoList
 //! (`sim::command_queue`).
 
-use std::num::{NonZeroU8, NonZeroU32};
+use std::num::NonZeroU8;
 
 use crate::sim::game_options::GAME_SPEED_90_TPS;
+
+pub use crate::sim::command_queue::NetworkSendPolicy;
 
 /// Initial LAN host5DD48D / guest5DD2CD MaxAhead calculation. Native
 /// IPX response getter5424C0 is observed twice only when the first calculation
@@ -175,63 +179,6 @@ pub fn cooperative_continuation_timing(game_speed: i32, pings: &[i32]) -> (i32, 
     let ping = pings.iter().copied().fold(0, i32::max);
     let latency_fudge = if ping > 1000 { 2 } else { 1 };
     (max_ahead, latency_fudge)
-}
-
-/// Transfer cadence and the execution frame assigned to local commands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NetworkSendPolicy {
-    /// VERA solo online play: no other human needs a synchronization window.
-    /// Keep the shared command dispatcher, with only frame0's priming delay.
-    Local,
-    /// Send every frame and stamp `current_frame + max_ahead`.
-    EveryFrame,
-    /// Mode 2 sends only on `frame_send_rate` boundaries and rounds the
-    /// execute frame up to a boundary as well.
-    FrameSendRate2 { frame_send_rate: NonZeroU32 },
-}
-
-impl NetworkSendPolicy {
-    /// Whether the network path transfers its local queue on this frame.
-    pub fn should_send(self, current_frame: u32) -> bool {
-        match self {
-            Self::Local | Self::EveryFrame => true,
-            Self::FrameSendRate2 { frame_send_rate } => {
-                let rate = frame_send_rate.get();
-                let boundary = current_frame
-                    .wrapping_add(rate.wrapping_sub(1))
-                    .wrapping_div(rate)
-                    .wrapping_mul(rate);
-                current_frame == boundary
-            }
-        }
-    }
-
-    /// Frame written into each record at network transfer time.
-    pub fn execute_frame(self, current_frame: u32, max_ahead: u32) -> u32 {
-        match self {
-            Self::Local => current_frame.max(1),
-            Self::EveryFrame => current_frame.wrapping_add(max_ahead),
-            Self::FrameSendRate2 { frame_send_rate } => {
-                let rate = frame_send_rate.get();
-                rate.wrapping_add(current_frame)
-                    .wrapping_sub(1)
-                    .wrapping_add(max_ahead)
-                    .wrapping_div(rate)
-                    .wrapping_mul(rate)
-            }
-        }
-    }
-
-    /// FRAMEINFO reports the source frame as execute-frame minus delay.
-    /// Native policies retain MaxAhead's low byte, independent of rounding.
-    pub fn delay(self, current_frame: u32, max_ahead: u32) -> u8 {
-        match self {
-            Self::Local => self
-                .execute_frame(current_frame, max_ahead)
-                .wrapping_sub(current_frame) as u8,
-            Self::EveryFrame | Self::FrameSendRate2 { .. } => max_ahead as u8,
-        }
-    }
 }
 
 #[cfg(all(test, tests_net))]
