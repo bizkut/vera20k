@@ -1,20 +1,24 @@
 # Machine API protocol
 
 How a program plays VERA20k without the window: the wire, the roles, the match's statuses and
-every request of protocol version 0.4. The design and its later phases are
+every request of protocol version 0.5. The design and its later phases are
 [RFC 0002](../rfcs/0002-machine-api-and-rl-environment.md); the messages are
 [`api/proto/vera20k_api/api.proto`](../../api/proto/vera20k_api/api.proto) and
 [`raw.proto`](../../api/proto/vera20k_api/raw.proto), whose comments describe each field. A
 Python client is in [`sdk/python`](../../sdk/python/README.md).
 
-Version 0.4 runs one kind of match: a Skirmish with **one seat** and computer houses. The seat
-plays through the [raw interface](#the-raw-interface): it sees what its player's own screen may
-show, gives the game's own orders, and asks the game's read-only questions. 0.4 adds
-[replays](#replays) to 0.3: a match keeps the game's own replay, which `save_replay` returns,
-`replay_info` reads and `start_replay` plays back, with the observed player's commands as
-labels. 0.3 added the seat's [score](#score), the [debug commands](#debug-commands),
-[quick save and load](#quick-save-and-load), and the `threat` query with the static data's
-targeting inputs ([Data and queries](#data-and-queries)).
+Version 0.5 runs two topologies. **OFFLINE** is the Skirmish rules: one seat and computer
+houses. **LOCKSTEP** is the network rules: every participant is a seat of one server's
+simulation, their commands cross in the core's per-seat exchange, and `step` is a
+[decision barrier](#lockstep-matches): the match runs when every seat has stepped, to the
+smallest frame they asked for. A seat plays through the [raw interface](#the-raw-interface): it
+sees what its player's own screen may show, gives the game's own orders, and asks the game's
+read-only questions. 0.4 added [replays](#replays): a match keeps the game's own replay, which
+`save_replay` returns, `replay_info` reads and `start_replay` plays back, with the observed
+player's commands as labels; 0.5 records and plays back a lockstep match the same way. 0.3
+added the seat's [score](#score), the [debug commands](#debug-commands), [quick save and
+load](#quick-save-and-load), and the `threat` query with the static data's targeting inputs
+([Data and queries](#data-and-queries)).
 
 A match the server builds now starts from the world the windowed game plays from (batched path
 searches and target scans, separate turn streams: `Simulation::prepare_for_play`), so its
@@ -67,7 +71,7 @@ cannot read is answered too, with `Response.error` set.
 | Role | How a connection gets it | What it may send |
 | --- | --- | --- |
 | Administrator | `Authorization: Bearer <token>` in the handshake | Everything but `step`, which is the seat's |
-| Seat | `join_game` with the seat's token from `ResponseCreateGame.seat_tokens` | `step`, `action`, `query`, `observation`, `data`, `game_info`, `leave_game`, and what anyone may |
+| Seat | `join_game` with one of the tokens from `ResponseCreateGame.seat_tokens`; a lockstep match has one seat per participant, each on its own connection | `step`, `action`, `query`, `observation`, `data`, `game_info`, `leave_game`, and what anyone may |
 | Anyone | — | `ping`, `available_maps`, `join_game` |
 
 One connection can be both: the administrator's connection that `pyvera`'s `ServerProcess`
@@ -81,7 +85,7 @@ Every `Response.status` is the server's status after the request.
 | Status | Meaning |
 | --- | --- |
 | `STATUS_LAUNCHED` | No match |
-| `STATUS_INIT_GAME` | A match is built, at frame 0, and waits for its seat to join |
+| `STATUS_INIT_GAME` | A match is built, at frame 0, and waits for its seats to join (a lockstep match: all of them) |
 | `STATUS_IN_GAME` | The match is being played |
 | `STATUS_IN_REPLAY` | A replay is being played |
 | `STATUS_ENDED` | The match has its result or reached its loop limit; it can still be read |
@@ -94,14 +98,14 @@ Every `Response.status` is the server's status after the request.
 | `ping` | anyone | any | The game's version, the protocol version, whether this connection is the administrator's |
 | `available_maps` | anyone | any | The maps the Skirmish screen's Choose Map lists, with their start positions and modes |
 | `save_map` | administrator | any | Keeps a map file in the server's map folder, where `installed_map` and `available_maps` find it, and returns the name to use: `<stem>.map`, or `<stem>-<first 8 hex digits of its SHA-256>.map` when one of the game's maps or another file already holds that name. Nothing is replaced, and the same bytes sent again reuse the kept file |
-| `create_game` | administrator | `LAUNCHED`, `ENDED` | Builds the match at frame 0 and returns its seat's token, the seed and the topology |
-| `join_game` | holder of the token | `INIT_GAME`, or later when the seat's connection has closed | Gives this connection the seat; the match starts |
-| `restart_game` | administrator | `IN_GAME`, `ENDED` | Builds the same setup again at frame 0; the seat stays joined. With no seed it is the same match again |
-| `leave_game` | seat or administrator | a match exists | Drops the match |
+| `create_game` | administrator | `LAUNCHED`, `ENDED` | Builds the match at frame 0 and returns one seat token per participant, the seed and the topology |
+| `join_game` | holder of a token | `INIT_GAME`, or later when the seat's connection has closed | Gives this connection the seat; a connection holds at most one (`ALREADY_JOINED`). A lockstep match starts when every participant has joined; a join before that is answered then, and is refused if its connection closes first |
+| `restart_game` | administrator | `IN_GAME`, `ENDED` | Builds the same setup again at frame 0; the seats stay joined. With no seed it is the same match again. A match still waiting for its seats (`INIT_GAME`) is refused |
+| `leave_game` | a seat or administrator | a match exists | Drops the match |
 | `game_info` | seat or administrator | a match exists | Map, mode, seed, options, houses, rules hash, versions, and the map at frame 0 (`start_raw`) |
-| `step` | seat | `IN_GAME`, stepped matches; `IN_REPLAY` | Seals the seat's staged actions, then runs `count` frames (at most 65,536), or fewer when the match stops; returns the frame reached. In a replay, runs its recorded frames |
+| `step` | seat | `IN_GAME`, stepped matches; `IN_REPLAY` | Seals the seat's staged actions, then runs `count` frames (at most 65,536), or fewer when the match stops; returns the frame reached. In a lockstep match it runs when every seat has stepped (see [Lockstep matches](#lockstep-matches)). In a replay, runs its recorded frames |
 | `action` | seat | `IN_GAME` | Checks a batch of actions and stages it for the next `step` (in a realtime match, the next frame) |
-| `observation` | seat or administrator | `IN_GAME`, `IN_REPLAY`, `ENDED` | What the seat sees now and its reports since its previous observation; once the match has stopped, every playing house's result and why it stopped |
+| `observation` | seat or administrator | `IN_GAME`, `IN_REPLAY`, `ENDED` | What the seat sees now and its reports since its previous observation; the seats that detached since it, and once the match has stopped, every playing house's result and why it stopped |
 | `data` | seat or administrator | a match exists | The rules' static tables: types, weapons, warheads, superweapons, names, abilities |
 | `query` | seat | `IN_GAME`, `IN_REPLAY`, `ENDED` | Pathing, placement, buildable, engage, threat and superweapon-target answers |
 | `debug` | administrator | matches created with `allow_debug` | `state_hash` (the hash of the whole match state, and of each part of it on request) and the [debug commands](#debug-commands) |
@@ -130,19 +134,74 @@ value was wrong.
   map folder first).
 - **A mode**: an id from the game's mode list (`MPModesMD.ini`); left out, Battle. Team Alliance
   needs a team on every row, and Free For All allows none, as on the screen.
-- **Rows** (`player_setup`): exactly one `PARTICIPANT` and one or more `COMPUTER` rows. Each may
-  name a country, color, start position and team; what is left out is the screen's Random, Auto
-  or none. Random rows are resolved by the screen's own rule (humans, then computers; country
-  before color; a color is redrawn until free) from a stream seeded by `random_seed`.
+- **Rows** (`player_setup`): one or more `PARTICIPANT` rows and any number of `COMPUTER` rows. An
+  OFFLINE match has exactly one participant and at least one computer; a LOCKSTEP match has at
+  least one participant, each its own seat. Observer rows are refused (`UNSUPPORTED_PLAYER_SETUP`)
+  until the observer chain. Each row may name a country, color, start position and team; what is
+  left out is the screen's Random, Auto or none. Random rows are resolved by the screen's own
+  rule (humans, then computers; country before color; a color is redrawn until free) from a
+  stream seeded by `random_seed`. Participant names are made distinct from each other and from
+  the loader's houses, so a seat can be told apart in `game_info`.
 - **Options**: any of the screen's options; what is left out keeps the game's default.
   `game_info` reports the values the match plays with.
 - `random_seed`, `realtime`, `max_game_loops`, `allow_debug`, `allow_whole_map_view` (lets
   `observation.disable_fog` read the whole map), `action_delay_frames` (the delay `D` of
-  [Timing](#timing), at most 1024) and `record_replay` (left out: the match keeps its
-  [replay](#replays)).
+  [Timing](#timing), at most 1024; in a lockstep match it is MaxAhead) and `record_replay`
+  (left out: the match keeps its [replay](#replays)).
+- `topology`: `OFFLINE`, `LOCKSTEP`, or left out/`UNSPECIFIED` (one participant: OFFLINE;
+  several: LOCKSTEP). A lockstep match also takes `seat_timeout_ms` (default 30000, 0 for no
+  timeout) and `lockstep_timing` (`max_ahead_frames`, default 10; `send_rate`, absent for every
+  frame). `realtime` is refused for LOCKSTEP: a stepped match advances as it is stepped.
 
 Two matches created from the same request with the same `random_seed`, on the same build and
 game files, are the same match frame for frame: `debug.state_hash` shows it.
+
+### Lockstep matches
+
+A LOCKSTEP match runs the network rules (`ScenarioGameMode::Lan`) on one server, so several
+agents train against each other with the timing a LAN match has. Its seats share one
+simulation:
+
+- **Joining.** `create_game` returns one token per participant row. Each participant joins on
+  its own connection with its token; a join before the last is answered once the last arrives
+  (`STATUS_INIT_GAME` until then). A connection may hold one seat.
+- **The barrier.** `step` is a decision barrier. A seat's `step{count}` seals its staged
+  actions into the match's exchange at the current committed frame F and pledges frame
+  `F + count`; the answer waits. When every active seat has pledged, the match runs to the
+  smallest pledged frame. Seats whose pledge is reached are answered with `ResponseStep
+  {game_loop}`; seats that asked for a later frame stay pledged (their earlier step answers
+  when the match reaches it). Requests on one connection are serialized, so a parked step is
+  the only one that connection has in flight.
+- **Timing.** A seat's commands are transferred on the first frame the `send_rate` policy
+  sends on (every frame when absent, as the LAN minimum; otherwise on multiples of
+  `send_rate`, FrameSendRate2) and stamped `T + max_ahead_frames`, where T is that transfer
+  frame. They execute in the frame's tail, so the earliest their effects show is that frame
+  plus one. `action_delay_frames`, when given, is MaxAhead. A command stands in the exchange
+  between the step that sealed it and the transfer, as a LAN client's send stands until the
+  next send boundary.
+- **Per-seat reports.** Each seat has its own ledger, reports, events, alerts and score; its
+  observations carry only its own actions and refusals. Every seat's sidebar strip runs at
+  each frame boundary, and a unit or building it completes leaves the factory through that
+  seat's own send, as each LAN client's strip does.
+- **Results.** The match stops when the network completion decides it
+  (`network_match_winners`: winners flagged, the houses that lost defeat) or at
+  `max_game_loops`. `observation.player_result` then lists every non-passive house. A seat
+  whose own house is defeated while the match runs sees `RESULT_DEFEAT` for it alone, and its
+  next `step` is answered at once with the last committed frame; the other seats keep playing.
+- **Detaching.** A seat's connection closing detaches it: its house stays in the match and
+  takes no further commands, and its sidebar strip stops running (a detached client has none,
+  so its production waits). A seat that owes a step for longer than `seat_timeout_ms` is
+  detached too. The other seats' observations carry a `SeatDetached` report (player, frame,
+  reason), `game_info` marks the seat `detached`, and the barrier no longer waits for it. A
+  detached seat's connection can no longer send seat requests; the match may be rejoined with
+  its token until the match ends, and its reports from before and during the detach are kept
+  for its next observation. The native game instead treats a lost connection as a removal:
+  `DestroyConnection @ 0x005DA750` sends `EVENT_REMOVEPLAYER` (`0x005DA898..0x005DA8F0`),
+  which kills the house (`Flag_To_Die`) on every peer. The API keeps the house deliberately
+  (RFC 0002 section 5, "a detached seat's house plays on"), so a match with one defeated seat
+  and one detached seat has no network completion and stops only at `max_game_loops`.
+- **Replays.** A lockstep match records the game's own replay, and `start_replay` plays it
+  back; a LAN replay reaches the same state hashes (`ReplayRunner`).
 
 ### Time
 
@@ -167,9 +226,12 @@ stops on that frame; the windowed game would go on to show the result after its 
 
 The game decides a Skirmish for its one player only, so when the seat is defeated the
 computers left standing are `RESULT_UNDECIDED`: with several of them, none has won yet.
-`end_reason` is `END_REASON_GAME`, or `END_REASON_LOOP_LIMIT` when `max_game_loops` cut the
-match short (the seat undecided; a computer defeated earlier is `RESULT_DEFEAT`). A stopped
-match takes no more steps; `restart_game`, `create_game` or `leave_game` moves on.
+A LOCKSTEP match stops when its network completion decides it: the winners are
+`RESULT_VICTORY` and the houses that lost `RESULT_DEFEAT`; while it runs, a seat whose own
+house is defeated reads `RESULT_DEFEAT` for itself alone. `end_reason` is
+`END_REASON_GAME`, or `END_REASON_LOOP_LIMIT` when `max_game_loops` cut the match short (the
+seat undecided; a computer defeated earlier is `RESULT_DEFEAT`). A stopped match takes no
+more steps; `restart_game`, `create_game` or `leave_game` moves on.
 
 ## The raw interface
 
@@ -304,9 +366,12 @@ saying which applied. Drawing debug shapes waits for a renderer (phase 6).
 
 ### Quick save and load
 
-`quick_save` keeps the whole match in memory, its modules' state and the seat's pending actions
-and reports included. After `quick_load` the same actions reach the same state hash on every
-frame as before. The seat reads an observation before it may act again. The match's replay
+`quick_save` keeps the whole match in memory, its modules' state and the seats' pending actions
+and reports included. A lockstep match's quick save also has to keep the command exchange's
+queues; it refuses a save taken while the barrier holds sealed commands (the exchange is not
+part of the save). After `quick_load` the same actions reach the same state hash on every frame
+as before, and every step parked before the load is answered at the loaded frame, so no
+connection is left waiting. A seat reads an observation before it may act again. The match's replay
 forks there: the frames after the quick save are dropped from it. A replay is not quick saved.
 Saving a match to bytes (`save_state`, `load_state`) is reserved for a later version.
 
@@ -318,9 +383,11 @@ frame that ends the match, the debug commands between frames, and each house's r
 ends. The windowed game writes the same file for a match it plays, and `vera20k
 --replay-verify` plays either.
 
-- **Recording.** A match keeps its replay unless created with `record_replay` false.
-  `save_replay` returns it up to the frame reached: the administrator any time, the seat once the
-  match has ended, since a running match's replay holds every player's commands. A match the
+- **Recording.** A match keeps its replay unless created with `record_replay` false. A
+  lockstep match records after it negotiates its timing, so a playback installs the same
+  MaxAhead. `save_replay` returns it up to the frame reached: the administrator any time, a
+  seat once the match has ended, since a running match's replay holds every player's
+  commands. A match the
   game cannot replay (a map from a path the game does not share) answers `NOT_RECORDING` with
   the reason.
 - **The build.** A replay names the build that recorded it: the game version, the checkout's
@@ -360,7 +427,10 @@ recorded yet (`has_interface_track` is false).
 
 Field numbers and enum values never change meaning. A later version adds fields, enum values and
 request kinds; the numbers of the kinds the RFC plans are reserved in `Request` and `Response`
-now. A server answers a kind it does not know with `Response.error`.
+now. A server answers a kind it does not know with `Response.error`. Version 0.5 adds the
+lockstep topology and its barrier (`topology`, `lockstep_timing`, `seat_timeout_ms`,
+`ResponseObservation.detached`, `PlayerInfo.detached`); an 0.4 client still works, since every
+addition has a default that keeps the Skirmish rules.
 
 After editing `api/proto/vera20k_api/api.proto`, regenerate the committed Rust and Python
 messages and check them:

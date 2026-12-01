@@ -237,10 +237,34 @@ message RequestCreateGame {
   // in the match. A match created with it is marked so in `game_info`.
   bool allow_whole_map_view = 12;
   // Frames between the frame an action is sealed for and the frame it is
-  // admitted (RFC 0002 section 5, "D"). 0: the next frame.
+  // admitted (RFC 0002 section 5, "D"). 0: the next frame. In a lockstep
+  // match this is MaxAhead when it is set: a seat's order is stamped that
+  // many frames ahead of the transfer that carries it.
   uint32 action_delay_frames = 13;
   // Keep the match's replay for `save_replay`. Left out: kept.
   optional bool record_replay = 14;
+  // How the match's frames are run. Left out or UNSPECIFIED: OFFLINE with one
+  // participant, LOCKSTEP with several.
+  Topology topology = 15;
+  // Lockstep only: how long a seat that owes a step may take before it is
+  // detached, in milliseconds. Left out: 30000. 0: no timeout.
+  optional uint32 seat_timeout_ms = 16;
+  // Lockstep only: the send policy, which sets how far ahead commands are
+  // stamped. Left out: a LAN match's timing (`max_ahead_frames` 10, sent
+  // every frame).
+  LockstepTiming lockstep_timing = 17;
+}
+
+// A lockstep match's command timing (RFC 0002 section 5).
+message LockstepTiming {
+  // Frames between the frame a seat's commands are transferred and the frame
+  // they execute (MaxAhead). 0: 10, the LAN minimum. `RequestCreateGame
+  // .action_delay_frames` sets it when given.
+  uint32 max_ahead_frames = 1;
+  // A LAN match sends on every frame when left out. Set: commands are sent
+  // only on each multiple of this many frames (FrameSendRate2), as every
+  // ordinary LAN and online match does.
+  optional uint32 send_rate = 2;
 }
 
 message ResponseCreateGame {
@@ -253,9 +277,8 @@ message ResponseCreateGame {
     INVALID_GAME_MODE = 5;
     MISSING_PLAYER_SETUP = 6;
     INVALID_PLAYER_SETUP = 7;
-    // The setup is one this version cannot run yet: more or fewer than one
-    // participant, or an observer seat. Those need the network rules
-    // (RFC 0002 phase 4).
+    // The setup is one this version cannot run yet: an observer seat. Those
+    // need the observer chain (RFC 0002 phase 4).
     UNSUPPORTED_PLAYER_SETUP = 8;
     INVALID_OPTIONS = 9;
     // The match could not be built from the game's files.
@@ -277,6 +300,8 @@ message RequestJoinGame {
   string seat_token = 1;
 }
 
+// A lockstep match starts when every participant has joined. A join before
+// that is answered once the last one has joined.
 message ResponseJoinGame {
   enum Error {
     ERROR_UNSPECIFIED = 0;
@@ -341,6 +366,10 @@ message PlayerInfo {
   // True for a house that neither wins nor loses (the neutral and special
   // houses of a map).
   bool passive = 6;
+  // True for a lockstep seat whose connection closed or whose step timed
+  // out: its house stays in the match and gets no further commands. A
+  // rejoined seat is not detached.
+  bool detached = 7;
 }
 
 message MapInfo {
@@ -395,7 +424,9 @@ message ResponseGameInfo {
 
 // Advance a stepped match. From a seat's connection. The actions sent since
 // the last step are sealed by it: they are admitted on the first frame it
-// runs (plus `action_delay_frames`).
+// runs (plus `action_delay_frames`). In a lockstep match the request runs
+// when every seat has stepped: the match advances to the smallest frame the
+// seats asked for, and a seat whose frame is reached is answered then.
 message RequestStep {
   // Frames to run, at most 65,536; 0 counts as 1. The step stops early when
   // the match ends.
@@ -520,7 +551,9 @@ message Score {
 
 message ResponseObservation {
   Observation observation = 1;
-  // Empty while the match runs; every non-passive house once it has stopped.
+  // While the match runs: the observing seat's own result once the game has
+  // flagged its house defeated (DEFEAT); empty otherwise. Once it has stopped:
+  // every non-passive house's result.
   repeated PlayerResult player_result = 2;
   EndReason end_reason = 3;
   // The seat's actions that executed since the last observation.
@@ -530,6 +563,18 @@ message ResponseObservation {
   // The numbers of the reports (actions, errors, events, alerts) this
   // observation carries.
   ReportRange report = 6;
+  // The lockstep seats detached since this seat's previous observation,
+  // reported to every seat that is still connected.
+  repeated SeatDetached detached = 7;
+}
+
+// A lockstep seat whose connection closed or whose step timed out. Its house
+// stays in the match; it gets no further commands.
+message SeatDetached {
+  uint32 player_id = 1;
+  uint64 game_loop = 2;
+  // "connection closed", or "did not step within <n> ms".
+  string reason = 3;
 }
 
 // The seat's reports are numbered from 0 in the order they happen.

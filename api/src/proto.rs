@@ -1993,12 +1993,27 @@ pub struct RequestCreateGame {
     #[prost(bool, tag = "12")]
     pub allow_whole_map_view: bool,
     /// Frames between the frame an action is sealed for and the frame it is
-    /// admitted (RFC 0002 section 5, "D"). 0: the next frame.
+    /// admitted (RFC 0002 section 5, "D"). 0: the next frame. In a lockstep
+    /// match this is MaxAhead when it is set: a seat's order is stamped that
+    /// many frames ahead of the transfer that carries it.
     #[prost(uint32, tag = "13")]
     pub action_delay_frames: u32,
     /// Keep the match's replay for `save_replay`. Left out: kept.
     #[prost(bool, optional, tag = "14")]
     pub record_replay: ::core::option::Option<bool>,
+    /// How the match's frames are run. Left out or UNSPECIFIED: OFFLINE with one
+    /// participant, LOCKSTEP with several.
+    #[prost(enumeration = "Topology", tag = "15")]
+    pub topology: i32,
+    /// Lockstep only: how long a seat that owes a step may take before it is
+    /// detached, in milliseconds. Left out: 30000. 0: no timeout.
+    #[prost(uint32, optional, tag = "16")]
+    pub seat_timeout_ms: ::core::option::Option<u32>,
+    /// Lockstep only: the send policy, which sets how far ahead commands are
+    /// stamped. Left out: a LAN match's timing (`max_ahead_frames` 10, sent
+    /// every frame).
+    #[prost(message, optional, tag = "17")]
+    pub lockstep_timing: ::core::option::Option<LockstepTiming>,
     #[prost(oneof = "request_create_game::Map", tags = "1, 2, 3")]
     pub map: ::core::option::Option<request_create_game::Map>,
 }
@@ -2017,6 +2032,20 @@ pub mod request_create_game {
         #[prost(message, tag = "3")]
         MapData(super::MapData),
     }
+}
+/// A lockstep match's command timing (RFC 0002 section 5).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct LockstepTiming {
+    /// Frames between the frame a seat's commands are transferred and the frame
+    /// they execute (MaxAhead). 0: 10, the LAN minimum. `RequestCreateGame
+    /// .action_delay_frames` sets it when given.
+    #[prost(uint32, tag = "1")]
+    pub max_ahead_frames: u32,
+    /// A LAN match sends on every frame when left out. Set: commands are sent
+    /// only on each multiple of this many frames (FrameSendRate2), as every
+    /// ordinary LAN and online match does.
+    #[prost(uint32, optional, tag = "2")]
+    pub send_rate: ::core::option::Option<u32>,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ResponseCreateGame {
@@ -2057,9 +2086,8 @@ pub mod response_create_game {
         InvalidGameMode = 5,
         MissingPlayerSetup = 6,
         InvalidPlayerSetup = 7,
-        /// The setup is one this version cannot run yet: more or fewer than one
-        /// participant, or an observer seat. Those need the network rules
-        /// (RFC 0002 phase 4).
+        /// The setup is one this version cannot run yet: an observer seat. Those
+        /// need the observer chain (RFC 0002 phase 4).
         UnsupportedPlayerSetup = 8,
         InvalidOptions = 9,
         /// The match could not be built from the game's files.
@@ -2110,6 +2138,8 @@ pub struct RequestJoinGame {
     #[prost(string, tag = "1")]
     pub seat_token: ::prost::alloc::string::String,
 }
+/// A lockstep match starts when every participant has joined. A join before
+/// that is answered once the last one has joined.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ResponseJoinGame {
     #[prost(enumeration = "response_join_game::Error", tag = "1")]
@@ -2258,6 +2288,11 @@ pub struct PlayerInfo {
     /// houses of a map).
     #[prost(bool, tag = "6")]
     pub passive: bool,
+    /// True for a lockstep seat whose connection closed or whose step timed
+    /// out: its house stays in the match and gets no further commands. A
+    /// rejoined seat is not detached.
+    #[prost(bool, tag = "7")]
+    pub detached: bool,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct MapInfo {
@@ -2333,7 +2368,9 @@ pub struct ResponseGameInfo {
 }
 /// Advance a stepped match. From a seat's connection. The actions sent since
 /// the last step are sealed by it: they are admitted on the first frame it
-/// runs (plus `action_delay_frames`).
+/// runs (plus `action_delay_frames`). In a lockstep match the request runs
+/// when every seat has stepped: the match advances to the smallest frame the
+/// seats asked for, and a seat whose frame is reached is answered then.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct RequestStep {
     /// Frames to run, at most 65,536; 0 counts as 1. The step stops early when
@@ -2456,7 +2493,9 @@ pub struct Score {
 pub struct ResponseObservation {
     #[prost(message, optional, tag = "1")]
     pub observation: ::core::option::Option<Observation>,
-    /// Empty while the match runs; every non-passive house once it has stopped.
+    /// While the match runs: the observing seat's own result once the game has
+    /// flagged its house defeated (DEFEAT); empty otherwise. Once it has stopped:
+    /// every non-passive house's result.
     #[prost(message, repeated, tag = "2")]
     pub player_result: ::prost::alloc::vec::Vec<PlayerResult>,
     #[prost(enumeration = "EndReason", tag = "3")]
@@ -2471,6 +2510,22 @@ pub struct ResponseObservation {
     /// observation carries.
     #[prost(message, optional, tag = "6")]
     pub report: ::core::option::Option<ReportRange>,
+    /// The lockstep seats detached since this seat's previous observation,
+    /// reported to every seat that is still connected.
+    #[prost(message, repeated, tag = "7")]
+    pub detached: ::prost::alloc::vec::Vec<SeatDetached>,
+}
+/// A lockstep seat whose connection closed or whose step timed out. Its house
+/// stays in the match; it gets no further commands.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SeatDetached {
+    #[prost(uint32, tag = "1")]
+    pub player_id: u32,
+    #[prost(uint64, tag = "2")]
+    pub game_loop: u64,
+    /// "connection closed", or "did not step within <n> ms".
+    #[prost(string, tag = "3")]
+    pub reason: ::prost::alloc::string::String,
 }
 /// The seat's reports are numbered from 0 in the order they happen.
 /// An observation carries those from `begin` to `end` (exclusive): the ones

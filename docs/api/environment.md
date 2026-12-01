@@ -4,6 +4,12 @@
 ([RFC 0002](../rfcs/0002-machine-api-and-rl-environment.md) sections 22, 23 and 25). One seat plays
 through the raw interface against the game's computers.
 
+A lockstep match of several seats is not an environment yet: it is played directly through
+`RemoteController`, one controller (one connection) per seat, with
+`remote_controller.join_seats([...], seat_tokens)` joining them at once and `step` called
+concurrently by each seat (the [barrier](protocol.md#lockstep-matches)).
+`pyvera/tests/test_lockstep.py` plays one.
+
 ## `VeraEnv`
 
 ```python

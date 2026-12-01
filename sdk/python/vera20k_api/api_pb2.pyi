@@ -252,7 +252,7 @@ class MapData(_message.Message):
     def __init__(self, name: _Optional[str] = ..., data: _Optional[bytes] = ...) -> None: ...
 
 class RequestCreateGame(_message.Message):
-    __slots__ = ("installed_map", "local_map_path", "map_data", "game_mode", "player_setup", "options", "random_seed", "realtime", "max_game_loops", "allow_debug", "allow_whole_map_view", "action_delay_frames", "record_replay")
+    __slots__ = ("installed_map", "local_map_path", "map_data", "game_mode", "player_setup", "options", "random_seed", "realtime", "max_game_loops", "allow_debug", "allow_whole_map_view", "action_delay_frames", "record_replay", "topology", "seat_timeout_ms", "lockstep_timing")
     INSTALLED_MAP_FIELD_NUMBER: _ClassVar[int]
     LOCAL_MAP_PATH_FIELD_NUMBER: _ClassVar[int]
     MAP_DATA_FIELD_NUMBER: _ClassVar[int]
@@ -266,6 +266,9 @@ class RequestCreateGame(_message.Message):
     ALLOW_WHOLE_MAP_VIEW_FIELD_NUMBER: _ClassVar[int]
     ACTION_DELAY_FRAMES_FIELD_NUMBER: _ClassVar[int]
     RECORD_REPLAY_FIELD_NUMBER: _ClassVar[int]
+    TOPOLOGY_FIELD_NUMBER: _ClassVar[int]
+    SEAT_TIMEOUT_MS_FIELD_NUMBER: _ClassVar[int]
+    LOCKSTEP_TIMING_FIELD_NUMBER: _ClassVar[int]
     installed_map: str
     local_map_path: str
     map_data: MapData
@@ -279,7 +282,18 @@ class RequestCreateGame(_message.Message):
     allow_whole_map_view: bool
     action_delay_frames: int
     record_replay: bool
-    def __init__(self, installed_map: _Optional[str] = ..., local_map_path: _Optional[str] = ..., map_data: _Optional[_Union[MapData, _Mapping]] = ..., game_mode: _Optional[int] = ..., player_setup: _Optional[_Iterable[_Union[PlayerSetup, _Mapping]]] = ..., options: _Optional[_Union[GameOptions, _Mapping]] = ..., random_seed: _Optional[int] = ..., realtime: _Optional[bool] = ..., max_game_loops: _Optional[int] = ..., allow_debug: _Optional[bool] = ..., allow_whole_map_view: _Optional[bool] = ..., action_delay_frames: _Optional[int] = ..., record_replay: _Optional[bool] = ...) -> None: ...
+    topology: Topology
+    seat_timeout_ms: int
+    lockstep_timing: LockstepTiming
+    def __init__(self, installed_map: _Optional[str] = ..., local_map_path: _Optional[str] = ..., map_data: _Optional[_Union[MapData, _Mapping]] = ..., game_mode: _Optional[int] = ..., player_setup: _Optional[_Iterable[_Union[PlayerSetup, _Mapping]]] = ..., options: _Optional[_Union[GameOptions, _Mapping]] = ..., random_seed: _Optional[int] = ..., realtime: _Optional[bool] = ..., max_game_loops: _Optional[int] = ..., allow_debug: _Optional[bool] = ..., allow_whole_map_view: _Optional[bool] = ..., action_delay_frames: _Optional[int] = ..., record_replay: _Optional[bool] = ..., topology: _Optional[_Union[Topology, str]] = ..., seat_timeout_ms: _Optional[int] = ..., lockstep_timing: _Optional[_Union[LockstepTiming, _Mapping]] = ...) -> None: ...
+
+class LockstepTiming(_message.Message):
+    __slots__ = ("max_ahead_frames", "send_rate")
+    MAX_AHEAD_FRAMES_FIELD_NUMBER: _ClassVar[int]
+    SEND_RATE_FIELD_NUMBER: _ClassVar[int]
+    max_ahead_frames: int
+    send_rate: int
+    def __init__(self, max_ahead_frames: _Optional[int] = ..., send_rate: _Optional[int] = ...) -> None: ...
 
 class ResponseCreateGame(_message.Message):
     __slots__ = ("error", "error_details", "seat_tokens", "topology", "random_seed")
@@ -388,20 +402,22 @@ class RequestGameInfo(_message.Message):
     def __init__(self) -> None: ...
 
 class PlayerInfo(_message.Message):
-    __slots__ = ("player_id", "type", "name", "country", "difficulty", "passive")
+    __slots__ = ("player_id", "type", "name", "country", "difficulty", "passive", "detached")
     PLAYER_ID_FIELD_NUMBER: _ClassVar[int]
     TYPE_FIELD_NUMBER: _ClassVar[int]
     NAME_FIELD_NUMBER: _ClassVar[int]
     COUNTRY_FIELD_NUMBER: _ClassVar[int]
     DIFFICULTY_FIELD_NUMBER: _ClassVar[int]
     PASSIVE_FIELD_NUMBER: _ClassVar[int]
+    DETACHED_FIELD_NUMBER: _ClassVar[int]
     player_id: int
     type: PlayerType
     name: str
     country: str
     difficulty: Difficulty
     passive: bool
-    def __init__(self, player_id: _Optional[int] = ..., type: _Optional[_Union[PlayerType, str]] = ..., name: _Optional[str] = ..., country: _Optional[str] = ..., difficulty: _Optional[_Union[Difficulty, str]] = ..., passive: _Optional[bool] = ...) -> None: ...
+    detached: bool
+    def __init__(self, player_id: _Optional[int] = ..., type: _Optional[_Union[PlayerType, str]] = ..., name: _Optional[str] = ..., country: _Optional[str] = ..., difficulty: _Optional[_Union[Difficulty, str]] = ..., passive: _Optional[bool] = ..., detached: _Optional[bool] = ...) -> None: ...
 
 class MapInfo(_message.Message):
     __slots__ = ("name", "sha256", "byte_length", "theater", "width", "height", "local_left", "local_top", "local_width", "local_height")
@@ -564,20 +580,32 @@ class Score(_message.Message):
     def __init__(self, score_type: _Optional[_Union[ScoreType, str]] = ..., score: _Optional[int] = ..., kills: _Optional[int] = ..., units_lost: _Optional[int] = ..., buildings_lost: _Optional[int] = ..., built: _Optional[int] = ..., credits: _Optional[int] = ..., spent_credits: _Optional[int] = ..., army_value: _Optional[int] = ..., structure_value: _Optional[int] = ..., killed_value_units: _Optional[int] = ..., killed_value_structures: _Optional[int] = ..., lost_value_units: _Optional[int] = ..., lost_value_structures: _Optional[int] = ..., damage_dealt: _Optional[int] = ..., damage_taken: _Optional[int] = ..., power_output: _Optional[int] = ..., power_drain: _Optional[int] = ..., low_power_frames: _Optional[int] = ..., idle_factory_frames: _Optional[int] = ..., idle_harvester_frames: _Optional[int] = ..., apm: _Optional[float] = ..., epm: _Optional[float] = ..., current_apm: _Optional[float] = ..., current_epm: _Optional[float] = ...) -> None: ...
 
 class ResponseObservation(_message.Message):
-    __slots__ = ("observation", "player_result", "end_reason", "actions", "action_errors", "report")
+    __slots__ = ("observation", "player_result", "end_reason", "actions", "action_errors", "report", "detached")
     OBSERVATION_FIELD_NUMBER: _ClassVar[int]
     PLAYER_RESULT_FIELD_NUMBER: _ClassVar[int]
     END_REASON_FIELD_NUMBER: _ClassVar[int]
     ACTIONS_FIELD_NUMBER: _ClassVar[int]
     ACTION_ERRORS_FIELD_NUMBER: _ClassVar[int]
     REPORT_FIELD_NUMBER: _ClassVar[int]
+    DETACHED_FIELD_NUMBER: _ClassVar[int]
     observation: Observation
     player_result: _containers.RepeatedCompositeFieldContainer[PlayerResult]
     end_reason: EndReason
     actions: _containers.RepeatedCompositeFieldContainer[_raw_pb2.ExecutedAction]
     action_errors: _containers.RepeatedCompositeFieldContainer[_raw_pb2.ActionError]
     report: ReportRange
-    def __init__(self, observation: _Optional[_Union[Observation, _Mapping]] = ..., player_result: _Optional[_Iterable[_Union[PlayerResult, _Mapping]]] = ..., end_reason: _Optional[_Union[EndReason, str]] = ..., actions: _Optional[_Iterable[_Union[_raw_pb2.ExecutedAction, _Mapping]]] = ..., action_errors: _Optional[_Iterable[_Union[_raw_pb2.ActionError, _Mapping]]] = ..., report: _Optional[_Union[ReportRange, _Mapping]] = ...) -> None: ...
+    detached: _containers.RepeatedCompositeFieldContainer[SeatDetached]
+    def __init__(self, observation: _Optional[_Union[Observation, _Mapping]] = ..., player_result: _Optional[_Iterable[_Union[PlayerResult, _Mapping]]] = ..., end_reason: _Optional[_Union[EndReason, str]] = ..., actions: _Optional[_Iterable[_Union[_raw_pb2.ExecutedAction, _Mapping]]] = ..., action_errors: _Optional[_Iterable[_Union[_raw_pb2.ActionError, _Mapping]]] = ..., report: _Optional[_Union[ReportRange, _Mapping]] = ..., detached: _Optional[_Iterable[_Union[SeatDetached, _Mapping]]] = ...) -> None: ...
+
+class SeatDetached(_message.Message):
+    __slots__ = ("player_id", "game_loop", "reason")
+    PLAYER_ID_FIELD_NUMBER: _ClassVar[int]
+    GAME_LOOP_FIELD_NUMBER: _ClassVar[int]
+    REASON_FIELD_NUMBER: _ClassVar[int]
+    player_id: int
+    game_loop: int
+    reason: str
+    def __init__(self, player_id: _Optional[int] = ..., game_loop: _Optional[int] = ..., reason: _Optional[str] = ...) -> None: ...
 
 class ReportRange(_message.Message):
     __slots__ = ("begin", "end", "history_lost")

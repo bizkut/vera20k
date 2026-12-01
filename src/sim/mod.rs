@@ -61,6 +61,7 @@ pub mod cloak_disguise;
 pub mod command;
 pub mod command_queue;
 pub mod components;
+pub mod seat_exchange; // E2: per-seat lockstep ingress in one process
 pub mod control_authority;
 pub(crate) mod conversion_health;
 pub mod crates; // scenario-start crate placement (Post_Map_Init step 3)

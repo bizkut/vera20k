@@ -226,7 +226,7 @@ pub(crate) fn other_undefeated_humans(houses: &Houses, owner: InternedId) -> usi
 impl Simulation {
     /// The house rung with its defeat pass: see [`Self::house_rung`].
     #[cfg(any(test, feature = "test-support"))]
-    pub(super) fn check_defeat(
+    pub(crate) fn check_defeat(
         &mut self,
         rules: Option<&RuleSet>,
         registry: Option<&OverlayTypeRegistry>,

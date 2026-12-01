@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import functools
 import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Iterable, Sequence
 
 import websocket
@@ -363,6 +364,22 @@ class RemoteController:
         return self.debug([command]).result[0].state_hash
 
 
+def join_seats(controllers: Sequence['RemoteController'],
+               seat_tokens: Sequence[str]) -> list[pb.ResponseJoinGame]:
+    """Join one seat on each controller at once.
+
+    A lockstep match starts when every participant has joined, and a join
+    before that waits for the last one: each seat needs its own connection,
+    so the joins run in parallel. Returns the answers in token order.
+    """
+    if len(controllers) != len(seat_tokens):
+        raise ValueError('one controller for each seat token')
+    with ThreadPoolExecutor(max_workers=len(controllers)) as pool:
+        futures = [pool.submit(controller.join_game, token)
+                   for controller, token in zip(controllers, seat_tokens)]
+        return [future.result() for future in futures]
+
+
 def _replay_source(replay: bytes | str) -> pb.ReplaySource:
     if isinstance(replay, bytes):
         return pb.ReplaySource(replay_data=replay)
@@ -388,17 +405,33 @@ def create_request(map_name: str, players: Sequence[pb.PlayerSetup], *,
                    allow_whole_map_view: bool = False,
                    action_delay_frames: int = 0,
                    game_mode: int | None = None,
-                   options: pb.GameOptions | None = None) -> pb.RequestCreateGame:
-    """A `create_game` request for a map the game finds by file name."""
+                   options: pb.GameOptions | None = None,
+                   topology: int = pb.TOPOLOGY_UNSPECIFIED,
+                   seat_timeout_ms: int | None = None,
+                   lockstep_max_ahead: int | None = None,
+                   lockstep_send_rate: int | None = None) -> pb.RequestCreateGame:
+    """A `create_game` request for a map the game finds by file name.
+
+    `topology` chooses the rules: left out, one participant runs the Skirmish
+    rules and several run the lockstep network rules. `seat_timeout_ms` and
+    the lockstep timing apply only to a lockstep match; `action_delay_frames`
+    is its MaxAhead when it is given.
+    """
     request = pb.RequestCreateGame(
         installed_map=map_name, player_setup=list(players), realtime=realtime,
         max_game_loops=max_game_loops, allow_debug=allow_debug,
         allow_whole_map_view=allow_whole_map_view,
-        action_delay_frames=action_delay_frames)
+        action_delay_frames=action_delay_frames, topology=topology)
     if random_seed is not None:
         request.random_seed = random_seed
     if game_mode is not None:
         request.game_mode = game_mode
     if options is not None:
         request.options.CopyFrom(options)
+    if seat_timeout_ms is not None:
+        request.seat_timeout_ms = seat_timeout_ms
+    if lockstep_max_ahead is not None:
+        request.lockstep_timing.max_ahead_frames = lockstep_max_ahead
+    if lockstep_send_rate is not None:
+        request.lockstep_timing.send_rate = lockstep_send_rate
     return request
