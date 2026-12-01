@@ -124,12 +124,12 @@ impl SeatExchange {
     /// The commands the frame starting at this committed state transfers, in
     /// sender order, each stamped with the policy's execute frame. Call once
     /// per frame, before `advance_frame`, and pass the result as that frame's
-    /// commands. A frame the policy does not send on returns nothing and
-    /// keeps the seats' queues for the next send.
+    /// commands. Locally staged commands stay queued for the next send.
     pub fn take_frame(&mut self, sim: &Simulation) -> Vec<CommandEnvelope> {
+        let mut transferred = Vec::new();
         let frame = sim.session().binary_frame();
         if !self.policy.should_send(frame) {
-            return Vec::new();
+            return transferred;
         }
         let execute_frame = self.policy.execute_frame(frame, self.max_ahead);
         // Semantic entries are due in the tail of the frame whose pre-commit
@@ -144,7 +144,6 @@ impl SeatExchange {
             let seat = &self.seats[index];
             (houses.index_of(seat.house).unwrap_or(usize::MAX), index)
         });
-        let mut transferred = Vec::new();
         for index in order {
             let seat = &mut self.seats[index];
             let Some(source) = seat_source(sim.session(), houses, seat.house) else {
@@ -729,6 +728,10 @@ mod tests {
         let (log, retail) = recording.expect("the recording run");
         let verification = ReplayRunner::verify(&retail, &log, Some(map)).expect("replay verifies");
         assert_eq!(verification.checked_hashes, recorded.len());
+        let exchanged = ReplayRunner::verify_through_exchange(&retail, &log, Some(map))
+            .expect("replay verifies through the exchange");
+        assert_eq!(exchanged.checked_hashes, verification.checked_hashes);
+        assert_eq!(exchanged.final_state_hash, verification.final_state_hash);
         assert_eq!(
             Some(verification.final_state_hash),
             recorded.last().copied().flatten()

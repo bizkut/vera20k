@@ -33,14 +33,16 @@ where
     I: IntoIterator<Item = OsString>,
 {
     let mut args = args.into_iter();
-    if args.next().as_deref() != Some(OsStr::new("--replay-verify")) {
+    let mode = args.next();
+    let through_exchange = mode.as_deref() == Some(OsStr::new("--replay-verify-exchange"));
+    if !through_exchange && mode.as_deref() != Some(OsStr::new("--replay-verify")) {
         return None;
     }
     Some((|| {
         let path = PathBuf::from(args.next().context("--replay-verify needs a replay file")?);
         ensure!(
             args.next().as_deref() == Some(OsStr::new("--ra2-dir")),
-            "usage: vera20k --replay-verify <replay.json> --ra2-dir <retail-directory>"
+            "usage: vera20k --replay-verify[-exchange] <replay.json> --ra2-dir <retail-directory>"
         );
         let retail_dir = PathBuf::from(args.next().context("--ra2-dir needs a retail directory")?);
         ensure!(
@@ -50,8 +52,15 @@ where
         let replay = crate::sim::replay::ReplayLog::load(&path)?;
         let map_sha256 = replay.standalone_startup()?.map_sha256();
         let map_beside = map_beside_replay(&path, &replay.header.map_name, map_sha256)?;
-        let receipt =
-            crate::sim::replay::ReplayRunner::verify(&retail_dir, &replay, map_beside.as_deref())?;
+        let receipt = if through_exchange {
+            crate::sim::replay::ReplayRunner::verify_through_exchange(
+                &retail_dir,
+                &replay,
+                map_beside.as_deref(),
+            )?
+        } else {
+            crate::sim::replay::ReplayRunner::verify(&retail_dir, &replay, map_beside.as_deref())?
+        };
         println!("{}", serde_json::to_string(&receipt)?);
         Ok(0)
     })())
