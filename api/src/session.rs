@@ -2703,7 +2703,26 @@ mod tests {
         }
         on_game_stack(|| {
             let mut session = session(&retail_dir());
-            let seat = start(&mut session, 9);
+            // With a delay, a command is admitted frames before it executes:
+            // its label is the frame it executes, as the live echo is.
+            let request::Request::CreateGame(mut create) = skirmish(9) else {
+                unreachable!()
+            };
+            create.action_delay_frames = 3;
+            let Some(response::Response::CreateGame(created)) =
+                send(&mut session, true, request::Request::CreateGame(create)).response
+            else {
+                panic!("create_game was refused");
+            };
+            let join = request::Request::JoinGame(proto::RequestJoinGame {
+                seat_token: created.seat_tokens[0].clone(),
+            });
+            let Some(response::Response::JoinGame(joined)) =
+                send(&mut session, false, join).response
+            else {
+                panic!("join_game was refused");
+            };
+            let seat = joined.player_id;
             let steps = [10, 1, 1, 5, 300];
             let mut live = Vec::new();
             for (index, &count) in steps.iter().enumerate() {
