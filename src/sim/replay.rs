@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::rules::ruleset::RuleSet;
-use crate::sim::command::{COMMAND_RECORD_LEN, CommandEnvelope, CommandRecord};
+use crate::sim::command::{COMMAND_RECORD_LEN, Command, CommandEnvelope, CommandRecord};
 #[cfg(any(test, feature = "test-support"))]
 use crate::sim::pathfinding::PathGrid;
 use crate::sim::scenario_session::ScenarioPauseChange;
@@ -1247,7 +1247,10 @@ fn check_replay_version(actual: u32, expected: u32, format: &str) -> Result<()> 
 
 fn check_replay_startup_version(actual: u32) -> Result<()> {
     anyhow::ensure!(
-        matches!(actual, LEGACY_REPLAY_STARTUP_VERSION | REPLAY_STARTUP_VERSION),
+        matches!(
+            actual,
+            LEGACY_REPLAY_STARTUP_VERSION | REPLAY_STARTUP_VERSION
+        ),
         "incompatible replay startup version {actual}; expected {LEGACY_REPLAY_STARTUP_VERSION} or {REPLAY_STARTUP_VERSION}. Record a fresh replay."
     );
     Ok(())
@@ -1550,6 +1553,10 @@ pub struct ReplayPlayback {
     index: usize,
     tick_ms: u32,
     network: ReplayNetworkBoundary,
+    exchange: Option<(
+        crate::sim::seat_exchange::SeatExchange,
+        std::collections::BTreeMap<u32, Vec<CommandEnvelope>>,
+    )>,
     initial_effects: Vec<crate::sim::trigger_runtime::TriggerEffect>,
     failure: Option<String>,
 }
@@ -1687,6 +1694,7 @@ impl ReplayPlayback {
             index: 0,
             tick_ms,
             initial_effects,
+            exchange: None,
             failure: None,
             network: ReplayNetworkBoundary {
                 checksum: crate::sim::command_queue::FrameChecksumState::new(),
@@ -1772,9 +1780,55 @@ impl ReplayPlayback {
             "replay command names an unknown house or type at tick {}",
             entry.tick
         );
-        let commands = runtime
-            .simulation
-            .take_due_replay_commands(entry.commands.iter().cloned());
+        let commands = if let Some((exchange, scheduled)) = &mut self.exchange {
+            let frame = runtime.simulation.session().binary_frame();
+            let mut expected = scheduled.remove(&frame).unwrap_or_default();
+            for command in &expected {
+                let Command::SynchronizedRecord { record } = &command.payload else {
+                    unreachable!("only native records are scheduled")
+                };
+                let source = record.house_id();
+                let index = runtime
+                    .simulation
+                    .session()
+                    .network_source_house(source)
+                    .context("replay record names an unknown network source")?;
+                let house = *runtime
+                    .simulation
+                    .houses()
+                    .order()
+                    .get(index)
+                    .context("replay record source names an unknown house")?;
+                exchange.stage_record(house, record.clone(), command.execute_tick);
+            }
+            let transferred = exchange.take_frame(&runtime.simulation);
+            // Execute_DoList (0x0064C380) scans one source at a time,
+            // preserving arrival order within each source.
+            expected.sort_by_key(|command| match &command.payload {
+                Command::SynchronizedRecord { record } => record.house_id(),
+                _ => unreachable!("only native records are scheduled"),
+            });
+            let actual: Vec<_> = transferred.iter().map(|command| &command.payload).collect();
+            let recorded: Vec<_> = expected.iter().map(|command| &command.payload).collect();
+            anyhow::ensure!(
+                actual == recorded,
+                "exchange dispatch order or stamps differ at transfer frame {frame}, execution frame {}",
+                exchange
+                    .policy()
+                    .execute_frame(frame, exchange.max_ahead_frames())
+            );
+            let semantic = entry
+                .commands
+                .iter()
+                .filter(|command| !matches!(command.payload, Command::SynchronizedRecord { .. }));
+            runtime
+                .simulation
+                .take_due_replay_commands(semantic.cloned().chain(transferred))
+        } else {
+            runtime
+                .simulation
+                .take_due_replay_commands(entry.commands.iter().cloned())
+        };
         let mut output = runtime.advance_frame(
             &commands,
             self.tick_ms,
@@ -1867,6 +1921,24 @@ impl ReplayRunner {
         replay: &ReplayLog,
         map_beside: Option<&str>,
     ) -> Result<ReplayVerification> {
+        Self::verify_with_exchange(retail_dir, replay, map_beside, false)
+    }
+
+    /// Verify a recording with its accepted stream entering through SeatExchange.
+    pub fn verify_through_exchange(
+        retail_dir: &Path,
+        replay: &ReplayLog,
+        map_beside: Option<&str>,
+    ) -> Result<ReplayVerification> {
+        Self::verify_with_exchange(retail_dir, replay, map_beside, true)
+    }
+
+    fn verify_with_exchange(
+        retail_dir: &Path,
+        replay: &ReplayLog,
+        map_beside: Option<&str>,
+        through_exchange: bool,
+    ) -> Result<ReplayVerification> {
         let startup = replay.standalone_startup()?;
         let map_file = map_beside.unwrap_or(&replay.header.map_name);
         let mut loaded =
@@ -1882,6 +1954,51 @@ impl ReplayRunner {
             &loaded.source,
             loaded.map.ini.content_hash(),
         )?;
+        if through_exchange {
+            let session = loaded.runtime.simulation.session();
+            let max_ahead = session
+                .network_max_ahead_frames()
+                .context("replay has no recorded network timing")?;
+            let max_ahead =
+                u32::try_from(max_ahead).context("replay has invalid network MaxAhead")?;
+            let policy = match session.network_command_timing() {
+                Some(timing) if timing.frame_send_rate().get() > 1 => {
+                    crate::sim::command_queue::NetworkSendPolicy::FrameSendRate2 {
+                        frame_send_rate: std::num::NonZeroU32::from(timing.frame_send_rate()),
+                    }
+                }
+                _ => crate::sim::command_queue::NetworkSendPolicy::EveryFrame,
+            };
+            let mut scheduled = std::collections::BTreeMap::<u32, Vec<CommandEnvelope>>::new();
+            for entry in &replay.ticks {
+                for command in &entry.commands {
+                    let Command::SynchronizedRecord { record } = &command.payload else {
+                        continue;
+                    };
+                    let execution = u32::try_from(record.frame_stamp())
+                        .context("negative recorded command frame")?;
+                    let latest = execution
+                        .checked_sub(max_ahead)
+                        .context("recorded command precedes MaxAhead")?;
+                    let frame = match policy {
+                        crate::sim::command_queue::NetworkSendPolicy::FrameSendRate2 {
+                            frame_send_rate,
+                        } => latest / frame_send_rate.get() * frame_send_rate.get(),
+                        _ => latest,
+                    };
+                    anyhow::ensure!(
+                        policy.should_send(frame)
+                            && policy.execute_frame(frame, max_ahead) == execution,
+                        "recorded command execution frame {execution} cannot be stamped by the recorded send policy"
+                    );
+                    scheduled.entry(frame).or_default().push(command.clone());
+                }
+            }
+            playback.exchange = Some((
+                crate::sim::seat_exchange::SeatExchange::new(policy, max_ahead),
+                scheduled,
+            ));
+        }
         while playback.can_advance() {
             playback.advance(
                 &mut loaded.runtime,
@@ -2457,7 +2574,10 @@ mod tests {
             "{error:#}"
         );
         let mut legacy = serde_json::to_value(&startup).unwrap();
-        legacy.as_object_mut().unwrap().remove("asset_selection_unknown");
+        legacy
+            .as_object_mut()
+            .unwrap()
+            .remove("asset_selection_unknown");
         let legacy: ReplayStartup = serde_json::from_value(legacy).unwrap();
         assert!(legacy.asset_selection().is_none());
         assert!(legacy.ensure_known_asset_selection().is_ok());

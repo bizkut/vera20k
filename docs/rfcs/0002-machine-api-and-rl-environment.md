@@ -2,8 +2,8 @@
 
 | | |
 | --- | --- |
-| RFC version | 0.11.0 |
-| Status | Draft. Phases 1 to 3 are implemented as protocol 0.3 (one seat against computers, raw interface, the `pyvera` environment and the mini-games: [protocol](../api/protocol.md), [environment](../api/environment.md), [mini-games](../api/mini_games.md)); each phase's residuals are listed below its as-built section ([2](#phase-2-as-built), [3](#phase-3-as-built)). Phase 4 is under way: its replay chain is protocol 0.4, the exchange chain (several seats under the barrier) is protocol 0.5, and observers and chat are protocol 0.6 ([as built so far](#phase-4-as-built-so-far)); the LAN comparison follows. Phase 0 is measured and written [below](#phase-0-results). Still open from phase 0: the exchange for several seats (phase 4) and the budgets' targets (observation time, checkpoint save and load, memory per worker), which are benchmark runs made when asked for |
+| RFC version | 0.12.0 |
+| Status | Draft. Phases 1 to 3 are implemented as protocol 0.3 (one seat against computers, raw interface, the `pyvera` environment and the mini-games: [protocol](../api/protocol.md), [environment](../api/environment.md), [mini-games](../api/mini_games.md)); each phase's residuals are listed below its as-built section ([2](#phase-2-as-built), [3](#phase-3-as-built)). Phase 4's replay, exchange, observers, chat, interface track and mod launches are built ([as built so far](#phase-4-as-built-so-far)); the LAN comparison is recorded below. The phase 0 budget targets remain to be measured when asked for. |
 | Created | 2026-11-30 |
 | APIs | `vera:api@0.8` (preview) |
 | References | [s2client-proto](https://github.com/Blizzard/s2client-proto), [pysc2](https://github.com/google-deepmind/pysc2), [RFC 0001](0001-wasm-extension-modules.md) |
@@ -1272,6 +1272,7 @@ and E8 for the topology that exists (one seat against computers); the exchange f
 | Playback | `headless_scenario::load_replay_start`, `ReplayPlayback` | The loader and cursor of `vera20k --replay-verify`; observations are built for the observed house as in a live match, or everyone's whole map |
 | Labels | `Simulation::command_label` (`ext_modules::orders`), `api/src/raw/labels.rs` | A command as the order table reads it for `Commanded`, now also with the row's plain value (factory kind, on-line switch); a windowed player's native record read by its header first (`decode_native_command_record`); labelled with the frame it executes, read before the frame that admits it; one label per click; cheer, resign and diplomacy as their actions; the strip's own mobile PLACE left out; the rest named `unrepresentable` |
 | Tools | `pyvera.bin.replay_info`, `pyvera.bin.replay_actions` | Replays to raw samples: a player's observation at a frame and the labels executed until the next |
+| LAN comparison | `vera20k --replay-verify-exchange <replay.json> --ra2-dir <retail-directory>` | Reconstructs LAN timing, stages recorded native commands by source with `SeatExchange::stage_record`, checks the policy's stamps and dispatch order, and compares recorded hashes |
 
 Tests: `an_api_match_replay_with_its_debug_commands_passes_the_games_verifier` (the API's replay,
 with a debug command, verified by `ReplayRunner::verify`, the code of `vera20k --replay-verify`;
@@ -1291,10 +1292,10 @@ What this chain leaves:
 - **A blueprint with no local player** and `replay_verify` of a match with no participant are
   admitted by the observers chain (protocol 0.6); an offline launch with no human row is still
   refused, since the Skirmish rules' local player indexes its human rows.
-- **The LAN comparison** (a two-process LAN match's replay driven through the exchange to its
-  recorded hashes) is the exchange chain's acceptance.
-- **Mod and data settings** in a replay: the API builds stock matches only, as the loader
-  plays them back; a replay of a mod match waits for the server's mod launches (E9).
+- **The LAN comparison** reconstructs a send boundary from each recorded execution stamp; it
+  cannot recover the original input time or packet arrival. A few FRAMEINFO records stamped
+  beyond the replay's end cannot execute within that recorded interval.
+- **Mod and data settings** are recorded and checked by the mod-launch chain (protocol 0.8).
 - **The interface track** now records raw-seat inputs (protocol 0.7); selection, modifiers,
   camera and order mode, and spatial and interface labels, wait for phases 5 and 6.
 - **A replay's seat color** is empty: a replay keeps no launch row for an observed house.
@@ -1473,19 +1474,20 @@ A request that does no simulation work (an `observation` in protocol 0.1) takes 
 
 A LAN match starts from its measured response time instead (`initial_multiplayer_max_ahead`, protocol 2): MaxAhead is that time rounded to 5 frames, 10 at least. So an order given at a transfer frame in a LAN match on one machine executes 10 frames later, and one given just after a transfer frame up to r − 1 frames later still. A server match in lockstep topology will take the timing as part of its setup: `Local` for the least delay, or a LAN or online row to train under the delay the agent will meet.
 
-**The two-process comparison.** Phase 0's gate asks that the in-process exchange be pinned by hash against a real two-process LAN match. Half of that is done: the route is pinned and the per-seat exchange is now built (protocol 0.5), but it has not yet been compared with a real two-process match.
+**The two-process comparison.** The per-seat exchange has now been compared against a real two-process LAN match.
 
 - The match: two windowed clients on one machine over the ordinary LAN service (`--shell-capture lan-live-host` and `lan-live-guest`, `--lan-isolation-seed 73`, `--lan-map XMP03T4.MAP`; [Networking](../Networking.md)), two rounds, real Move and Stop input from both players. In each round the two processes agree in all 300 recorded native frame checksums and in the 20 recorded state hashes.
-- The comparison: each process wrote a replay of each round (431 frames, about 100 recorded commands of two houses, 29 recorded state hashes). `vera20k --replay-verify` re-simulated all four in one process, feeding both houses' commands through the replay cursor into the lockstep frame route, and every recorded hash matched; the host's and the guest's replay of a round end in the same state hash.
-- What this shows: one process, given the commands of several sources, reproduces a real LAN match frame for frame. The API's exchange (E2) now takes seats' commands, stamps them by a send policy and journals them, and its recording verifies to the same hashes in one process (the exchange chain's tests). What it does not yet show: that this exchange reproduces a real two-process LAN match frame for frame. That comparison remains the phase-4 acceptance: a LAN replay driven through the seats' exchange, with the seats' match recorded and verified.
-- One run on one machine, with a build of this branch; the captures and replays were not kept.
+- The comparison: each process wrote a replay of each round (431 ticks, 29 recorded state hashes). Both `vera20k --replay-verify <replay.json> --ra2-dir <retail-directory>` and `vera20k --replay-verify-exchange <replay.json> --ra2-dir <retail-directory>` matched every hash in all four replays. Host and guest ended each round at the same hash.
+- Native records by source 0/1 were 5/94 and 7/91 in the host's two replays, and 91/7 and 93/5 in the guest's; each also had three local presentation commands. The records include network control traffic, not only player orders.
+- The verifier stages native records at the transfer frame implied by the recorded stamp and timing. The exchange stamps them again and orders them by house. Recorded packet-admission order can be local-first and differ between clients; `Execute_DoList` (`0x0064C380`) scans sources in order and keeps each source's own order, so execution order is not local-first. The verifier compares against that execution order. Opcode 4 is a MegaMission gameplay command; opcode 28 is FRAMEINFO checksum/timing traffic. Original input times and packet arrivals are not reconstructed.
+- Capture regression: on the #8 build the replay asset selection scanned INIs every frame, and the diagnostic failed to find a local mobile object in 3/3 paired attempts; moving selection into startup capture passed 3/3. The fix is separate (PR #9).
 
 ## Risks
 
 | Risk | Effect | Answer |
 | --- | --- | --- |
 | The seat-interface extraction touches the input code every player uses | A regression in the windowed game | Part-by-part chains, input-to-command parity tests, no behavior change allowed in those PRs |
-| The in-process lockstep exchange differs from a real LAN match | Multi-seat training diverges from the game | Hash parity with a two-process match: phase 0 pinned the one-process frame route that way; the seats' exchange (protocol 0.5) still owes that comparison |
+| The in-process exchange differs from a real LAN match | Multi-seat training diverges from the game | Recorded two-process LAN commands reached all hashes through the exchange; original send-time decisions and other maps remain untested by this comparison |
 | Offline and lockstep matches differ in timing and rules | An agent trained in one is weaker in the other | The topology is explicit, forced on request, recorded, and matched in evaluation |
 | Reset reloads rules and map every episode | Training too slow to be useful | The process-assets owner and load cache (E9), measured in phase 0 |
 | Observation cost at scale | Frames slow down in big matches | Index-driven lists, opt-in expensive fields, a scale test with a budget |
@@ -1497,7 +1499,7 @@ A LAN match starts from its measured response time instead (`initial_multiplayer
 
 ## Open questions
 
-1. **The in-process exchange.** Answered in part. [Phase 0](#phase-0-results) pinned the lockstep frame route in one process and re-simulated a real two-process LAN match to the same hashes; the send policies are tabled. The exchange chain (protocol 0.5) built the per-source ingress for seats (E2). Open: the seats' exchange compared with a real two-process LAN match.
+1. **The in-process exchange.** Answered for reconstructed transfer boundaries. [Phase 0](#phase-0-results) pinned the lockstep frame route and the exchange reproduces both clients' recorded hashes. A replay does not retain enough input timing to compare the original send-time decisions independently.
 2. **A defeated seat.** Answered. `HouseClass::MPlayer_Defeated @ 0x004FC0B0` reveals the defeated house's own map (`reveal_entire_map`, the call at `0x004FC20F`) and turns its radar on; in a network match this holds for each defeated human house, and the player stays in the match until its result is decided. That reveal is the house's map plane, not other houses' sight. The separate LAN observer view (Observe in the abort dialog, offered only while two undefeated humans remain) sees the whole map. So a defeated seat keeps its connection and reads through its own house's planes, now revealed; it gets no spectator view. A Skirmish offers no Observe and stops at the seat's result. `ShortGame` changes when a house counts as defeated, not what it sees. Engine work this needs (E2): VERA's `reveal_entire_map` reveals for the current house only, and another defeated house gets only its map-clear flag; with several seats in one process only one house is current, so each seat's reveal must be kept for its own house.
 3. **Planning Mode through the API.** Answered in part. The plan is simulation state (`sim::world::planning`: shared nodes, a path of at most 16 nodes for each actor). Appends are MegaMission records (opcode `0x04`) with planning flag 1; connecting an actor to a node of its own path (`0x2a`) makes the loop; the commit (`0x2b`) is a bare header, starts each eligible actor and publishes flag-2 copies after the DoList pass, stamped for the next send boundary (`ScenarioSession::generated_event_frame`), not a fixed number of frames ahead. An append fans out over every live member of the tail it extends, selected or not. In a lockstep match a frame's local records pass through the 128-record OutList (`command_queue::OUT_LIST_CAPACITY`), so a plan of N units by K nodes is not sure to be admitted in one frame there: `Plan` must be staged over frames, and the action must express append, connect, delete and commit without the client's cursor and highlight state. Open: the action's exact shape (phase 5).
 4. **Diplomacy's input gate.** Answered. The gate is on the input side, in the client (`app::input::diplomacy::ally`, the port of gamemd's `Ally @ 0x00731840..0x00731877`, which checks before it queues `EVENT_ALLY`): the rule policy's manual alliances, the scenario's FixedAlliance, the rules' `AlliesAllowed` and `AllyChangeAllowed`, and the room's alliance-change option, before `Command::Ally` is queued. The mode's `must_ally` and Cooperative's shared victory act at setup and at the result, not here. The seat interface (E10) therefore moves this check into core, where the window and the API both call it.
@@ -1523,6 +1525,7 @@ A LAN match starts from its measured response time instead (`initial_multiplayer
 
 | Version | Date | Change |
 | --- | --- | --- |
+| 0.12.0 | 2026-12-02 | Two-process LAN recordings verified through the per-seat exchange; recorded admission and send-time limits distinguished. |
 | 0.1.0 | 2026-11-30 | First draft |
 | 0.2.0 | 2026-11-30 | After review against the code and the references. Added Findings. Lockstep topology for several seats. The decision barrier and the frame table. Roles and limits on the listener. The `screen` class and side-channel rules. Planning Mode, diplomacy, beacons, chat and resign taken out of the order table. Debug through recorded host actions. Results apart from score rows. Seeded reset apart from checkpoints. Replay labels and the interface track. Spatial conventions and bundles. Profiles enforced by the game. Converter contract. The listener in every desktop build. Corrected paths, visibilities and game-speed rows |
 | 0.3.0 | 2026-11-30 | Second review. Server match and live match defined, and privileged requests keyed on them. Topology explicit, forceable and recorded; the frame table limited to offline, the lockstep table left to phase 0. The barrier made total: staging, sealing, due seats, ended matches, admin-stepped matches. Replays of a running match kept from seats. Findings 1, 4, 6, 7 and 10 narrowed to what the code shows. Snapshots, mission slots and sensor fields corrected. `Plan`, `raw_affects_selection` and click queries moved to the seat interface phase. Results: time limits leave houses undecided, elimination apart from the final team result. Checkpoint eligibility. Object layers by anchor, clicks by the pick. Fair profile narrowed and its queries listed. `pyvera` keys, rewards, tools and function families corrected against `pysc2`. Training in two stages |
