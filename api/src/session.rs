@@ -44,6 +44,7 @@ use crate::proto::{self, request, response};
 use crate::raw::events::EventState;
 use crate::raw::ledger::ActionLedger;
 use crate::raw::reports::{Delivery, FrameReports, Reports};
+use crate::raw::score::ScoreBook;
 use crate::raw::{self, CellFrame, Reader};
 
 /// One WebSocket connection, as the listener numbers them.
@@ -166,6 +167,8 @@ struct Game {
     reports: Reports,
     /// What the seat's event stream remembers between frames.
     events: EventState,
+    /// The seat's score bookkeeping (RFC 0002 section 13).
+    score: ScoreBook,
 }
 
 pub struct Session {
@@ -711,6 +714,7 @@ impl Session {
             ledger: ActionLedger::default(),
             reports: Reports::default(),
             events: EventState::default(),
+            score: ScoreBook::default(),
         })
     }
 
@@ -911,6 +915,8 @@ impl Session {
                             details: String::new(),
                         })
                         .collect();
+                    let game_loop = game.game_loop();
+                    game.score.admitted(checked.len(), game_loop);
                     game.ledger.stage(checked);
                     result
                 }
@@ -1045,6 +1051,14 @@ impl Session {
                 let (actions, errors) = game.ledger.take_report();
                 let outbox = game.scenario.runtime.simulation.take_client_outbox();
                 let seat = game.seat.player_id;
+                game.score.frame(
+                    &game.scenario,
+                    seat,
+                    &outbox,
+                    &game.events,
+                    actions.len(),
+                    reached,
+                );
                 let events = raw::events::frame_events(
                     &mut game.events,
                     &game.scenario,
@@ -1216,6 +1230,10 @@ impl Game {
         proto::ResponseObservation {
             observation: Some(proto::Observation {
                 game_loop: self.game_loop(),
+                score: player_common.as_ref().map(|_| {
+                    self.score
+                        .score(&self.scenario, self.seat.player_id, self.game_loop())
+                }),
                 player_common,
                 raw_data: Some(raw_data),
             }),

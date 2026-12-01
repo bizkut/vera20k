@@ -51,6 +51,12 @@ class EndReason(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     END_REASON_UNSPECIFIED: _ClassVar[EndReason]
     END_REASON_GAME: _ClassVar[EndReason]
     END_REASON_LOOP_LIMIT: _ClassVar[EndReason]
+
+class ScoreType(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+    __slots__ = ()
+    SCORE_TYPE_UNSPECIFIED: _ClassVar[ScoreType]
+    SCORE_TYPE_ECONOMY: _ClassVar[ScoreType]
+    SCORE_TYPE_CURRICULUM: _ClassVar[ScoreType]
 STATUS_UNKNOWN: Status
 STATUS_LAUNCHED: Status
 STATUS_INIT_GAME: Status
@@ -77,6 +83,9 @@ RESULT_UNDECIDED: Result
 END_REASON_UNSPECIFIED: EndReason
 END_REASON_GAME: EndReason
 END_REASON_LOOP_LIMIT: EndReason
+SCORE_TYPE_UNSPECIFIED: ScoreType
+SCORE_TYPE_ECONOMY: ScoreType
+SCORE_TYPE_CURRICULUM: ScoreType
 
 class Request(_message.Message):
     __slots__ = ("create_game", "join_game", "restart_game", "leave_game", "quit", "game_info", "observation", "action", "step", "data", "query", "available_maps", "save_map", "ping", "debug", "id")
@@ -463,14 +472,70 @@ class PlayerResult(_message.Message):
     def __init__(self, player_id: _Optional[int] = ..., result: _Optional[_Union[Result, str]] = ...) -> None: ...
 
 class Observation(_message.Message):
-    __slots__ = ("game_loop", "player_common", "raw_data")
+    __slots__ = ("game_loop", "player_common", "raw_data", "score")
     GAME_LOOP_FIELD_NUMBER: _ClassVar[int]
     PLAYER_COMMON_FIELD_NUMBER: _ClassVar[int]
     RAW_DATA_FIELD_NUMBER: _ClassVar[int]
+    SCORE_FIELD_NUMBER: _ClassVar[int]
     game_loop: int
     player_common: _raw_pb2.PlayerCommon
     raw_data: _raw_pb2.ObservationRaw
-    def __init__(self, game_loop: _Optional[int] = ..., player_common: _Optional[_Union[_raw_pb2.PlayerCommon, _Mapping]] = ..., raw_data: _Optional[_Union[_raw_pb2.ObservationRaw, _Mapping]] = ...) -> None: ...
+    score: Score
+    def __init__(self, game_loop: _Optional[int] = ..., player_common: _Optional[_Union[_raw_pb2.PlayerCommon, _Mapping]] = ..., raw_data: _Optional[_Union[_raw_pb2.ObservationRaw, _Mapping]] = ..., score: _Optional[_Union[Score, _Mapping]] = ...) -> None: ...
+
+class Score(_message.Message):
+    __slots__ = ("score_type", "score", "kills", "units_lost", "buildings_lost", "built", "credits", "spent_credits", "army_value", "structure_value", "killed_value_units", "killed_value_structures", "lost_value_units", "lost_value_structures", "damage_dealt", "damage_taken", "power_output", "power_drain", "low_power_frames", "idle_factory_frames", "idle_harvester_frames", "apm", "epm", "current_apm", "current_epm")
+    SCORE_TYPE_FIELD_NUMBER: _ClassVar[int]
+    SCORE_FIELD_NUMBER: _ClassVar[int]
+    KILLS_FIELD_NUMBER: _ClassVar[int]
+    UNITS_LOST_FIELD_NUMBER: _ClassVar[int]
+    BUILDINGS_LOST_FIELD_NUMBER: _ClassVar[int]
+    BUILT_FIELD_NUMBER: _ClassVar[int]
+    CREDITS_FIELD_NUMBER: _ClassVar[int]
+    SPENT_CREDITS_FIELD_NUMBER: _ClassVar[int]
+    ARMY_VALUE_FIELD_NUMBER: _ClassVar[int]
+    STRUCTURE_VALUE_FIELD_NUMBER: _ClassVar[int]
+    KILLED_VALUE_UNITS_FIELD_NUMBER: _ClassVar[int]
+    KILLED_VALUE_STRUCTURES_FIELD_NUMBER: _ClassVar[int]
+    LOST_VALUE_UNITS_FIELD_NUMBER: _ClassVar[int]
+    LOST_VALUE_STRUCTURES_FIELD_NUMBER: _ClassVar[int]
+    DAMAGE_DEALT_FIELD_NUMBER: _ClassVar[int]
+    DAMAGE_TAKEN_FIELD_NUMBER: _ClassVar[int]
+    POWER_OUTPUT_FIELD_NUMBER: _ClassVar[int]
+    POWER_DRAIN_FIELD_NUMBER: _ClassVar[int]
+    LOW_POWER_FRAMES_FIELD_NUMBER: _ClassVar[int]
+    IDLE_FACTORY_FRAMES_FIELD_NUMBER: _ClassVar[int]
+    IDLE_HARVESTER_FRAMES_FIELD_NUMBER: _ClassVar[int]
+    APM_FIELD_NUMBER: _ClassVar[int]
+    EPM_FIELD_NUMBER: _ClassVar[int]
+    CURRENT_APM_FIELD_NUMBER: _ClassVar[int]
+    CURRENT_EPM_FIELD_NUMBER: _ClassVar[int]
+    score_type: ScoreType
+    score: int
+    kills: int
+    units_lost: int
+    buildings_lost: int
+    built: int
+    credits: int
+    spent_credits: int
+    army_value: int
+    structure_value: int
+    killed_value_units: int
+    killed_value_structures: int
+    lost_value_units: int
+    lost_value_structures: int
+    damage_dealt: int
+    damage_taken: int
+    power_output: int
+    power_drain: int
+    low_power_frames: int
+    idle_factory_frames: int
+    idle_harvester_frames: int
+    apm: float
+    epm: float
+    current_apm: float
+    current_epm: float
+    def __init__(self, score_type: _Optional[_Union[ScoreType, str]] = ..., score: _Optional[int] = ..., kills: _Optional[int] = ..., units_lost: _Optional[int] = ..., buildings_lost: _Optional[int] = ..., built: _Optional[int] = ..., credits: _Optional[int] = ..., spent_credits: _Optional[int] = ..., army_value: _Optional[int] = ..., structure_value: _Optional[int] = ..., killed_value_units: _Optional[int] = ..., killed_value_structures: _Optional[int] = ..., lost_value_units: _Optional[int] = ..., lost_value_structures: _Optional[int] = ..., damage_dealt: _Optional[int] = ..., damage_taken: _Optional[int] = ..., power_output: _Optional[int] = ..., power_drain: _Optional[int] = ..., low_power_frames: _Optional[int] = ..., idle_factory_frames: _Optional[int] = ..., idle_harvester_frames: _Optional[int] = ..., apm: _Optional[float] = ..., epm: _Optional[float] = ..., current_apm: _Optional[float] = ..., current_epm: _Optional[float] = ...) -> None: ...
 
 class ResponseObservation(_message.Message):
     __slots__ = ("observation", "player_result", "end_reason", "actions", "action_errors", "report")

@@ -42,11 +42,11 @@ use super::observe::{alliance, cell_reference, house_index, read, type_name};
 use super::{Reader, seat_view};
 
 /// `EventRecord` offsets (appendix "Fixed layouts").
-const RECORD_KIND: usize = 4;
-const RECORD_SUBJECT: usize = 24;
-const RECORD_OTHER: usize = 32;
+pub(super) const RECORD_KIND: usize = 4;
+pub(super) const RECORD_SUBJECT: usize = 24;
+pub(super) const RECORD_OTHER: usize = 32;
 const RECORD_CELL: usize = 64;
-const RECORD_VALUE: usize = 72;
+pub(super) const RECORD_VALUE: usize = 72;
 const RECORD_VALUE2: usize = 80;
 const RECORD_X: usize = 96;
 const RECORD_Y: usize = 100;
@@ -73,6 +73,14 @@ pub(crate) struct EventState {
     scratch: Vec<SeenObject>,
     /// The gate's answers for one object, reused across objects.
     answers: Vec<(i64, Status)>,
+}
+
+impl EventState {
+    /// The house index and gate `Type` reference of object `tag` as the seat
+    /// read it at the previous call, if it could.
+    pub(crate) fn seen_before(&self, tag: u64) -> Option<(u32, i64)> {
+        seen_object(&self.seen, tag).map(|object| (object.owner, object.type_ref))
+    }
 }
 
 /// The entry for `tag` in an ascending `seen` list.
@@ -294,15 +302,15 @@ fn nonzero(value: u64) -> Option<u64> {
     (value != 0).then_some(value)
 }
 
-fn i32_at(record: &[u8; EventRecord::SIZE], at: usize) -> i32 {
+pub(super) fn i32_at(record: &[u8; EventRecord::SIZE], at: usize) -> i32 {
     i32::from_le_bytes(record[at..at + 4].try_into().unwrap_or_default())
 }
 
-fn u64_at(record: &[u8; EventRecord::SIZE], at: usize) -> u64 {
+pub(super) fn u64_at(record: &[u8; EventRecord::SIZE], at: usize) -> u64 {
     u64::from_le_bytes(record[at..at + 8].try_into().unwrap_or_default())
 }
 
-fn i64_at(record: &[u8; EventRecord::SIZE], at: usize) -> i64 {
+pub(super) fn i64_at(record: &[u8; EventRecord::SIZE], at: usize) -> i64 {
     i64::from_le_bytes(record[at..at + 8].try_into().unwrap_or_default())
 }
 
@@ -538,6 +546,7 @@ mod tests {
                 ClientSimEvent {
                     house: house_ref(0),
                     record,
+                    other_house: 0,
                 }
             };
             let outbox = ClientOutbox {

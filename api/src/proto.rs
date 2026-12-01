@@ -2193,6 +2193,79 @@ pub struct Observation {
     pub player_common: ::core::option::Option<PlayerCommon>,
     #[prost(message, optional, tag = "3")]
     pub raw_data: ::core::option::Option<ObservationRaw>,
+    /// The seat's score. Absent in a whole-map view.
+    #[prost(message, optional, tag = "4")]
+    pub score: ::core::option::Option<Score>,
+}
+/// The seat's score (RFC 0002 section 13). Fields 2 to 8 are the game's own
+/// counters; the rest are the server's bookkeeping from the frames it ran
+/// since the match started: not simulation state, never hashed.
+#[derive(Clone, Copy, PartialEq, ::prost::Message)]
+pub struct Score {
+    #[prost(enumeration = "ScoreType", tag = "1")]
+    pub score_type: i32,
+    #[prost(int64, tag = "2")]
+    pub score: i64,
+    /// The house's statistics: objects of other houses it killed, its units
+    /// and buildings lost, and the objects it built.
+    #[prost(int64, tag = "3")]
+    pub kills: i64,
+    #[prost(int64, tag = "4")]
+    pub units_lost: i64,
+    #[prost(int64, tag = "5")]
+    pub buildings_lost: i64,
+    #[prost(int64, tag = "6")]
+    pub built: i64,
+    #[prost(int64, tag = "7")]
+    pub credits: i64,
+    #[prost(int64, tag = "8")]
+    pub spent_credits: i64,
+    /// What the house owns now, at its own prices (`Cost_Of`): units, and
+    /// buildings.
+    #[prost(int64, tag = "9")]
+    pub army_value: i64,
+    #[prost(int64, tag = "10")]
+    pub structure_value: i64,
+    /// The prices of the objects the seat's objects killed, and of its own
+    /// that died, by units and buildings: from the deaths the seat saw, of
+    /// objects it could read the frame before. A sold building is no loss.
+    #[prost(int64, tag = "11")]
+    pub killed_value_units: i64,
+    #[prost(int64, tag = "12")]
+    pub killed_value_structures: i64,
+    #[prost(int64, tag = "13")]
+    pub lost_value_units: i64,
+    #[prost(int64, tag = "14")]
+    pub lost_value_structures: i64,
+    /// Damage the seat's objects dealt to other houses' objects, and took.
+    #[prost(int64, tag = "15")]
+    pub damage_dealt: i64,
+    #[prost(int64, tag = "16")]
+    pub damage_taken: i64,
+    #[prost(int64, tag = "17")]
+    pub power_output: i64,
+    #[prost(int64, tag = "18")]
+    pub power_drain: i64,
+    /// Frames with low power; and each frame, one per idle factory (every
+    /// factory of a kind `PlayerRaw.idle_factories` counts idle) and one per
+    /// idle harvester (`PlayerRaw.idle_harvesters`).
+    #[prost(uint64, tag = "19")]
+    pub low_power_frames: u64,
+    #[prost(uint64, tag = "20")]
+    pub idle_factory_frames: u64,
+    #[prost(uint64, tag = "21")]
+    pub idle_harvester_frames: u64,
+    /// Actions a game minute (900 frames): admitted at issue (`apm`), and
+    /// those the game executed (`epm`); over the whole match and over the
+    /// last game minute.
+    #[prost(float, tag = "22")]
+    pub apm: f32,
+    #[prost(float, tag = "23")]
+    pub epm: f32,
+    #[prost(float, tag = "24")]
+    pub current_apm: f32,
+    #[prost(float, tag = "25")]
+    pub current_epm: f32,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct ResponseObservation {
@@ -2612,6 +2685,40 @@ impl EndReason {
             "END_REASON_UNSPECIFIED" => Some(Self::Unspecified),
             "END_REASON_GAME" => Some(Self::Game),
             "END_REASON_LOOP_LIMIT" => Some(Self::LoopLimit),
+            _ => None,
+        }
+    }
+}
+/// What `Score.score` counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum ScoreType {
+    Unspecified = 0,
+    /// The house's own Economy score: refinery deposits, kills and captures,
+    /// the number the end screen starts from.
+    Economy = 1,
+    /// A mini-game's: the map's module sets it (atomic actions `SetScore` and
+    /// `AddScore`).
+    Curriculum = 2,
+}
+impl ScoreType {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "SCORE_TYPE_UNSPECIFIED",
+            Self::Economy => "SCORE_TYPE_ECONOMY",
+            Self::Curriculum => "SCORE_TYPE_CURRICULUM",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "SCORE_TYPE_UNSPECIFIED" => Some(Self::Unspecified),
+            "SCORE_TYPE_ECONOMY" => Some(Self::Economy),
+            "SCORE_TYPE_CURRICULUM" => Some(Self::Curriculum),
             _ => None,
         }
     }

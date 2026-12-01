@@ -437,6 +437,67 @@ message Observation {
   // The seat's house. Absent in a whole-map view.
   PlayerCommon player_common = 2;
   ObservationRaw raw_data = 3;
+  // The seat's score. Absent in a whole-map view.
+  Score score = 4;
+}
+
+// What `Score.score` counts.
+enum ScoreType {
+  SCORE_TYPE_UNSPECIFIED = 0;
+  // The house's own Economy score: refinery deposits, kills and captures,
+  // the number the end screen starts from.
+  SCORE_TYPE_ECONOMY = 1;
+  // A mini-game's: the map's module sets it (atomic actions `SetScore` and
+  // `AddScore`).
+  SCORE_TYPE_CURRICULUM = 2;
+}
+
+// The seat's score (RFC 0002 section 13). Fields 2 to 8 are the game's own
+// counters; the rest are the server's bookkeeping from the frames it ran
+// since the match started: not simulation state, never hashed.
+message Score {
+  ScoreType score_type = 1;
+  int64 score = 2;
+  // The house's statistics: objects of other houses it killed, its units
+  // and buildings lost, and the objects it built.
+  int64 kills = 3;
+  int64 units_lost = 4;
+  int64 buildings_lost = 5;
+  int64 built = 6;
+  int64 credits = 7;
+  int64 spent_credits = 8;
+  // What the house owns now, at its own prices (`Cost_Of`): units, and
+  // buildings.
+  int64 army_value = 9;
+  int64 structure_value = 10;
+  // The prices of the objects the seat's objects killed, and of its own
+  // that died, by units and buildings: from the deaths the seat saw, of
+  // objects it could read the frame before. A sold building is no loss.
+  int64 killed_value_units = 11;
+  int64 killed_value_structures = 12;
+  int64 lost_value_units = 13;
+  int64 lost_value_structures = 14;
+  // Damage the seat's objects dealt to other houses' objects, and took.
+  int64 damage_dealt = 15;
+  int64 damage_taken = 16;
+  int64 power_output = 17;
+  int64 power_drain = 18;
+  // Frames with low power; and each frame, one per idle factory (every
+  // factory of a kind `PlayerRaw.idle_factories` counts idle) and one per
+  // idle harvester (`PlayerRaw.idle_harvesters`).
+  uint64 low_power_frames = 19;
+  uint64 idle_factory_frames = 20;
+  uint64 idle_harvester_frames = 21;
+  // Actions a game minute (900 frames): admitted at issue (`apm`), and
+  // those the game executed (`epm`); over the whole match and over the
+  // last game minute.
+  float apm = 22;
+  float epm = 23;
+  float current_apm = 24;
+  float current_epm = 25;
+  // Collected credits, the collection rate and repaired health need an
+  // income and a repair report from the game; not yet.
+  reserved 26, 27, 28;
 }
 
 message ResponseObservation {

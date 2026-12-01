@@ -1316,6 +1316,17 @@ impl HouseState {
         self.retain_base_geometry(primary, radius);
     }
 
+    /// What this House pays for `object`: `TechnoTypeClass::Cost_Of
+    /// @ 0x00711F00` ([`RuleSet::cost_of`](crate::rules::ruleset::RuleSet::cost_of))
+    /// with its own factors.
+    pub fn price_of(
+        &self,
+        rules: &crate::rules::ruleset::RuleSet,
+        object: &crate::rules::object_type::ObjectType,
+    ) -> i32 {
+        rules.cost_of(object, Some(&self.cost_factors()))
+    }
+
     /// The House factors TechnoType `Cost_Of` (`0x00711F00`) reads: its
     /// country's `Cost*Mult=` and its FactoryPlant products.
     pub(crate) fn cost_factors(&self) -> crate::rules::ruleset::HouseCostFactors {

@@ -23,6 +23,7 @@ pub(crate) mod observe;
 pub(crate) mod player;
 pub(crate) mod query;
 pub(crate) mod reports;
+pub(crate) mod score;
 pub(crate) mod start;
 
 use vera20k_core::headless_scenario::HeadlessScenario;

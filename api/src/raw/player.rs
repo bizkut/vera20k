@@ -326,17 +326,19 @@ fn factory_counts(tracking: &HouseTracking) -> Vec<proto::FactoryCount> {
         .collect()
 }
 
-/// How many of the seat's factory kinds are idle, for `idle_factories`: the
-/// seat owns a factory of the kind (`HouseTracking::factory_count`), has
-/// nothing in production for it (`queue_view_for_owner` lists no head or
-/// queue entry), and could start something the rules admit now
-/// (`BuildOption::enabled`). RFC 0002 section 7 has no native button for this,
-/// so the server derives it: SC2's idle-worker count has no counterpart.
-fn idle_factory_kinds(
-    tracking: &HouseTracking,
-    queued: &[QueueItemView],
-    options: &[BuildOption],
-) -> i32 {
+/// The seat's idle factory kinds: the seat owns a factory of the kind
+/// (`HouseTracking::factory_count`), has nothing in production for it
+/// (`queue_view_for_owner` lists no head or queue entry), and could start
+/// something the rules admit now (`BuildOption::enabled`). RFC 0002 section
+/// 7 has no native button for this, so the server derives it: SC2's
+/// idle-worker count has no counterpart. Each kind comes with its factory
+/// count: a kind's factories all work on its one queue, so all of them idle
+/// together.
+fn idle_factory_slots<'a>(
+    tracking: &'a HouseTracking,
+    queued: &'a [QueueItemView],
+    options: &'a [BuildOption],
+) -> impl Iterator<Item = i32> + 'a {
     const KINDS: [(FactorySlot, ProductionCategory); 5] = [
         (FactorySlot::Building, ProductionCategory::Building),
         (FactorySlot::Infantry, ProductionCategory::Infantry),
@@ -344,16 +346,34 @@ fn idle_factory_kinds(
         (FactorySlot::Naval, ProductionCategory::Ship),
         (FactorySlot::Aircraft, ProductionCategory::Aircraft),
     ];
-    KINDS
-        .into_iter()
-        .filter(|(slot, category)| {
-            tracking.factory_count(*slot) > 0
-                && !queued.iter().any(|item| item.queue_category == *category)
-                && options
-                    .iter()
-                    .any(|option| option.queue_category == *category && option.enabled)
-        })
-        .count() as i32
+    KINDS.into_iter().filter_map(move |(slot, category)| {
+        let count = tracking.factory_count(slot);
+        (count > 0
+            && !queued.iter().any(|item| item.queue_category == category)
+            && options
+                .iter()
+                .any(|option| option.queue_category == category && option.enabled))
+        .then_some(count)
+    })
+}
+
+/// How many of the seat's factory kinds are idle, for `idle_factories`.
+pub(super) fn idle_factory_kinds(
+    tracking: &HouseTracking,
+    queued: &[QueueItemView],
+    options: &[BuildOption],
+) -> i32 {
+    idle_factory_slots(tracking, queued, options).count() as i32
+}
+
+/// How many of the seat's factories are idle, for the score's
+/// `idle_factory_frames`: every factory of an idle kind.
+pub(super) fn idle_factories(
+    tracking: &HouseTracking,
+    queued: &[QueueItemView],
+    options: &[BuildOption],
+) -> i32 {
+    idle_factory_slots(tracking, queued, options).sum()
 }
 
 /// The seat's harvesters doing nothing, for `idle_harvesters`.
@@ -366,7 +386,11 @@ fn idle_factory_kinds(
 /// `Return`, `Move`, `Attack` or another mission is working. The object ids
 /// come from the House's owned-object index; each mission comes through the
 /// read gate.
-fn idle_harvesters(scenario: &HeadlessScenario, view: &ClientView<'_>, house: InternedId) -> i32 {
+pub(super) fn idle_harvesters(
+    scenario: &HeadlessScenario,
+    view: &ClientView<'_>,
+    house: InternedId,
+) -> i32 {
     let sim = scenario.sim();
     let rules = &scenario.runtime.resources.rules;
     // The House's own gatherer count is the cheapest zero test: no harvester

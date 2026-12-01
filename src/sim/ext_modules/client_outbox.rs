@@ -78,6 +78,11 @@ pub struct ClientSimEvent {
     /// site; [`ClientOutbox::player_events`] returns copies with it zeroed
     /// where the player cannot see that object. `trigger` and `holder` are 0.
     pub record: [u8; EventRecord::SIZE],
+    /// The house reference of the record's `other` object when the event
+    /// happened (0 for none, or when `other` is zeroed): who dealt a hit or
+    /// a kill, whatever becomes of that object later in the frame. Not part
+    /// of the record modules receive.
+    pub other_house: i64,
 }
 
 /// The `other` reference inside an `EventRecord` (appendix "Fixed layouts").
@@ -136,9 +141,18 @@ impl ClientOutbox {
         self.sim_events
             .iter()
             .filter(|event| event.house == viewer.house)
-            .map(|event| ClientSimEvent {
-                house: event.house,
-                record: gated_record(view, event.record),
+            .map(|event| {
+                let record = gated_record(view, event.record);
+                let other_house = if record[RECORD_OTHER..RECORD_OTHER + 8] == [0; 8] {
+                    0
+                } else {
+                    event.other_house
+                };
+                ClientSimEvent {
+                    house: event.house,
+                    record,
+                    other_house,
+                }
             })
             .collect()
     }
@@ -232,11 +246,17 @@ impl Simulation {
             event,
             Some(event.house.unwrap_or(owner)),
         );
+        let other_house = self
+            .entities()
+            .get(event.other)
+            .and_then(|entity| self.houses.index_of(entity.owner()))
+            .map_or(0, house_ref);
         self.ext_modules
             .client_outbox
             .push_sim_event(ClientSimEvent {
                 house: house_ref(owner as usize),
                 record: record.to_bytes(),
+                other_house,
             });
     }
 }
@@ -268,7 +288,11 @@ mod tests {
         record[4..8].copy_from_slice(&EVENT_COMMANDED.to_le_bytes());
         record[32..40].copy_from_slice(&other.to_le_bytes());
         record[40..48].copy_from_slice(&house.to_le_bytes());
-        ClientSimEvent { house, record }
+        ClientSimEvent {
+            house,
+            record,
+            other_house: 0,
+        }
     }
 
     fn other(record: &[u8; EventRecord::SIZE]) -> i64 {
