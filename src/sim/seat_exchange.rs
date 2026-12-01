@@ -5,7 +5,7 @@
 //! stamped. In one process, several API seats share one simulation, so this
 //! owner is the in-process exchange: each seat stages the commands its client
 //! would put in its OutList, and every frame transfers them as the seat's own
-//! records, stamped by one [`NetworkSendPolicy`](crate::net::lockstep::NetworkSendPolicy)
+//! records, stamped by one [`NetworkSendPolicy`](crate::sim::command_queue::NetworkSendPolicy)
 //! and dispatched in sender order.
 //!
 //! The commands take the LAN route: they enter a frame as its admitted
@@ -16,9 +16,8 @@
 
 use std::collections::VecDeque;
 
-use crate::net::lockstep::NetworkSendPolicy;
 use crate::sim::command::{Command, CommandEnvelope};
-use crate::sim::command_queue::NETWORK_SOURCE_COMMAND_CAPACITY;
+use crate::sim::command_queue::{NETWORK_SOURCE_COMMAND_CAPACITY, NetworkSendPolicy};
 use crate::sim::houses::Houses;
 use crate::sim::intern::InternedId;
 use crate::sim::scenario_session::ScenarioSession;
@@ -211,8 +210,8 @@ mod tests {
 
     use super::*;
     use crate::headless_scenario::{HeadlessScenario, SIM_TICK_MS, battle_session};
-    use crate::net::lockstep::NetworkSendPolicy;
     use crate::sim::command::{Command, CommandRecord, StopRecord};
+    use crate::sim::command_queue::NetworkSendPolicy;
     use crate::sim::mission::MissionType;
     use crate::sim::replay::{
         ReplayHeader, ReplayLaunchInput, ReplayLog, ReplayRunner, ReplayStartOptions, ReplayStartup,

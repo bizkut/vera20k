@@ -7,12 +7,14 @@ pub use checksum::{
 };
 
 mod dispatch;
+mod policy;
 mod timing;
 pub use dispatch::{
     CommandDispatchClock, CommandDispatchHouse, CommandDispatchMode, DO_LIST_CAPACITY,
     DispatchSummary, DoList, DoListEvent, DoListHost, DoListInsertion, DoListRetimeWindow,
     NativeCommandOccupancy, SemanticEventHeader,
 };
+pub use policy::NetworkSendPolicy;
 pub use timing::NetworkCommandTiming;
 
 use std::collections::VecDeque;
