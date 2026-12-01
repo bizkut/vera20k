@@ -43,6 +43,8 @@ use crate::sim::world::cost_of;
 use crate::sim::world::encode_selected_production_record;
 use crate::sim::world::entity_object_type;
 use crate::sim::world::gated::DebugTools;
+use crate::sim::world::lifecycle::raise_factory_building_limbo;
+use crate::sim::world::lifecycle::restore_factory_building_limbo;
 use crate::sim::world::{SimSoundEvent, Simulation};
 
 /// An admitted HouseAbandon4FAA10 keeps this registry identity through
@@ -1435,51 +1437,51 @@ pub(in crate::sim) fn detach_building_production(
         else {
             continue;
         };
-        sim.with_factory_building_in_limbo(building, |sim| {
-            let selection = sim
-                .interner
-                .object_type_in_category(type_id, category.object_category(), rules)
-                .filter(|object| {
-                    find_factory(
-                        &sim.substrate.entities,
-                        &sim.interner,
-                        &sim.type_tech_levels,
-                        &sim.production,
-                        &sim.session,
-                        &sim.debug_tools,
-                        &sim.houses,
-                        &sim.trigger_runtime,
-                        &sim.ext_modules,
-                        rules,
-                        owner,
-                        object,
-                        true,
-                        false,
-                        false,
-                    )
-                    .is_none()
-                })
-                .and_then(|object| {
-                    // Detach44EE9E..44EEC3 uses the held type's array index,
-                    // the producer's Factory RTTI, and literal Naval0/all0.
-                    // Keep that selector out of the broad-name Type adapter.
-                    Some(super::ProductionSelection {
-                        rtti: factory_rtti,
-                        type_index: rules.type_array_index(object.category, &object.id)?,
-                        naval: false,
-                    })
-                });
-            if let Some(selection) = selection {
-                let _ = cancel_production_for_owner(
-                    sim,
+        let prior = raise_factory_building_limbo(&mut sim.substrate.entities, building);
+        let selection = sim
+            .interner
+            .object_type_in_category(type_id, category.object_category(), rules)
+            .filter(|object| {
+                find_factory(
+                    &sim.substrate.entities,
+                    &sim.interner,
+                    &sim.type_tech_levels,
+                    &sim.production,
+                    &sim.session,
+                    &sim.debug_tools,
+                    &sim.houses,
+                    &sim.trigger_runtime,
+                    &sim.ext_modules,
                     rules,
                     owner,
-                    ProductionCancellation::Selected(selection),
+                    object,
+                    true,
                     false,
-                    effects,
-                );
-            }
-        });
+                    false,
+                )
+                .is_none()
+            })
+            .and_then(|object| {
+                // Detach44EE9E..44EEC3 uses the held type's array index,
+                // the producer's Factory RTTI, and literal Naval0/all0.
+                // Keep that selector out of the broad-name Type adapter.
+                Some(super::ProductionSelection {
+                    rtti: factory_rtti,
+                    type_index: rules.type_array_index(object.category, &object.id)?,
+                    naval: false,
+                })
+            });
+        if let Some(selection) = selection {
+            let _ = cancel_production_for_owner(
+                sim,
+                rules,
+                owner,
+                ProductionCancellation::Selected(selection),
+                false,
+                effects,
+            );
+        }
+        restore_factory_building_limbo(&mut sim.substrate.entities, building, prior);
     }
 }
 
@@ -1819,7 +1821,7 @@ pub(crate) fn validate_restored_factory_state(
             continue;
         };
         let entity = entities.get(parent).expect("validated factory root");
-        let spawn_alias = entity.spawn_manager.as_ref().is_some_and(|manager| {
+        let spawn_alias = entity.spawn_manager().is_some_and(|manager| {
             manager
                 .slots()
                 .iter()
@@ -1827,8 +1829,7 @@ pub(crate) fn validate_restored_factory_state(
                 .any(|id| roots.contains(&id))
         });
         let slave_alias = entity
-            .slave_manager
-            .as_ref()
+            .slave_manager()
             .is_some_and(|manager| manager.slaves().any(|id| roots.contains(&id)));
         if spawn_alias || slave_alias {
             return Err(fail(owner, "factory root aliases a held constructor child"));

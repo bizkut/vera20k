@@ -1217,7 +1217,7 @@ pub(super) fn capability_cursor_for_hover(
         && rules
             .and_then(|rules| sim.interner().object_type(actor.type_ref(), rules))
             .is_some_and(|object| object.engineer)
-        && hovered_entity.is_some_and(|target| target.bomb.is_some())
+        && hovered_entity.is_some_and(|target| target.bomb().is_some())
         // Ares hook 0x51E488 (10056C00): an undetachable bomb is skipped.
         && rules.is_some_and(|rules| sim.bomb_detachable(hover.stable_id, rules))
         && sim.bomb_seen_by(hover.stable_id, actor.owner())
@@ -2565,7 +2565,7 @@ fn apply_cursor_confinement_impl(platform: &mut PlatformState, verbose: bool) {
     // reliable form of the same thing.
     #[cfg(target_os = "windows")]
     {
-        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        use raw_window_handle::RawWindowHandle;
         use std::ffi::c_void;
         use windows_sys::Win32::Foundation::{POINT, RECT};
         use windows_sys::Win32::Graphics::Gdi::ClientToScreen;

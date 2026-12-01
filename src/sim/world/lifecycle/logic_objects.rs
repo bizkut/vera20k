@@ -954,7 +954,7 @@ impl Simulation {
                 context.rules(),
             );
             let rules = context.rules();
-            context.effects().flush_sound(self, rules);
+            context.effects().flush_sound(|| self.client_world(), rules);
             unregister_logic_object(
                 &mut self.substrate,
                 &mut self.terrain_objects,
@@ -1130,21 +1130,6 @@ impl Simulation {
             .pending_delete
             .remove(DeferredDeleteTicket::Object(id));
         self.finalize_and_remove_common(id, UninitContext::new(rules).with_effects(effects), 1);
-    }
-
-    /// Open-topped cargo entry hides the passenger but then directly restores
-    /// its active membership. This is deliberately not Reveal: the passenger
-    /// remains limbo/unmarked while its AI stays in the live object order.
-    pub(crate) fn register_open_topped_passenger(&mut self, stable_id: u64) -> bool {
-        register_open_topped_passenger(
-            &mut self.substrate,
-            &mut self.terrain_objects,
-            &mut self.lifecycle_test_events,
-            &mut self.projectiles,
-            &mut self.waves,
-            self.smudge_grid.as_ref(),
-            stable_id,
-        )
     }
 }
 

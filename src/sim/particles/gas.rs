@@ -175,7 +175,16 @@ pub(super) fn tick_system(
             }
             // A web's hits run in this system's frame, as Gas's do.
             ParticleBehavesLike::Web => {
-                super::web::tick_particle(&mut p, sim, rules, context.reborrow());
+                super::web::tick_particle(
+                    &mut p,
+                    &sim.substrate.occupancy,
+                    &sim.substrate.entities,
+                    &mut sim.substrate.call_follow_ups,
+                    &mut sim.interner,
+                    &sim.terrain_objects,
+                    rules,
+                );
+                sim.apply_call_follow_ups(rules, context.effects());
                 super::system_ai::finish_lifetime(&mut p);
             }
             _ => super::system_ai::tick_particle(&mut p, sim, rules, owner_house, owner_entity),
@@ -193,7 +202,16 @@ pub(super) fn tick_system(
     else {
         return;
     };
-    super::system_ai::move_or_destroy_children(sim, rules, system, count, |sim, p| {
+    let mut index = count;
+    while let Some(p) = super::system_ai::next_marked_child(
+        &mut sim.substrate.particle_systems,
+        sim.resolved_terrain.as_ref(),
+        &sim.shared_cell_dummy,
+        sim.session.binary_frame(),
+        rules,
+        system,
+        &mut index,
+    ) {
         let pt = rules.particle_type(p.type_id);
         if let Some(next) = pt.next_particle {
             let coords = offset(p.coords, pt.next_particle_offset);
@@ -227,7 +245,7 @@ pub(super) fn tick_system(
         if let Some(parent) = parent {
             sim.retire_particle(parent, rules);
         }
-    });
+    }
 }
 
 /// Complete Gas body; the dispatcher separately owns its word-EC tail.

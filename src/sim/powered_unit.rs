@@ -67,7 +67,7 @@
 use crate::map::entities::EntityCategory;
 use crate::map::resolved_terrain::ResolvedTerrainGrid;
 use crate::rules::ruleset::RuleSet;
-use crate::sim::entity_store::EntityStore;
+use crate::sim::entity_store::{DescendingIds, EntityStore};
 use crate::sim::houses::Houses;
 use crate::sim::intern::InternedId;
 use crate::sim::intern::StringInterner;
@@ -76,6 +76,7 @@ use crate::sim::movement::ground_pose::object_location;
 use crate::sim::movement::locomotion::power::locomotor_power_off;
 use crate::sim::movement::locomotor::MovementLayer;
 use crate::sim::native_identity::NativeUniqueIdCursor;
+use crate::sim::occupancy::OccupancyGrid;
 use crate::sim::particles::spawn::spawn_particle_system;
 use crate::sim::powered_by::ares_is_powered;
 use crate::sim::projectile::ProjectileStore;
@@ -85,12 +86,15 @@ use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::vehicle_theft::ares_is_operated;
 use crate::sim::wave::WaveStore;
 use crate::sim::world::AlphaShapes;
+use crate::sim::world::CallFollowUp;
+use crate::sim::world::CallFollowUps;
 use crate::sim::world::FrameChannel;
 use crate::sim::world::ObjectSubstrate;
 use crate::sim::world::entity_object_type;
 use crate::sim::world::gated::LifecycleTestEvents;
 use crate::sim::world::lifecycle::object_placement_scope_active;
 use crate::sim::world::object_deselect;
+use crate::sim::world::techno_select;
 use crate::sim::world::{FrameEffects, SimSoundEvent, Simulation};
 
 /// String `0x00824E4C`.
@@ -230,9 +234,13 @@ impl Simulation {
         if house.gain_powered_center() != 1 {
             return;
         }
-        if self.for_each_powered_unit(owner, unit_type, |sim, id| {
-            sim.techno_reactivate(id, rules, effects);
-        }) {
+        let mut units = PoweredUnits::new(owner, unit_type);
+        let mut matched = false;
+        while let Some(id) = units.next(&self.substrate.entities, &self.interner) {
+            self.techno_reactivate(id, rules, effects);
+            matched = true;
+        }
+        if matched {
             self.sound_events.emit(SimSoundEvent::HouseEva {
                 owner,
                 event: EVA_ROBOT_TANKS_BACK_ONLINE,
@@ -258,9 +266,13 @@ impl Simulation {
         let Some(unit_type) = unit_type else {
             return;
         };
-        if self.for_each_powered_unit(owner, unit_type, |sim, id| {
-            sim.techno_deactivate(id, rules, effects);
-        }) {
+        let mut units = PoweredUnits::new(owner, unit_type);
+        let mut matched = false;
+        while let Some(id) = units.next(&self.substrate.entities, &self.interner) {
+            self.techno_deactivate(id, rules, effects);
+            matched = true;
+        }
+        if matched {
             self.sound_events.emit(SimSoundEvent::HouseEva {
                 owner,
                 event: EVA_ROBOT_TANKS_OFFLINE,
@@ -268,43 +280,49 @@ impl Simulation {
         }
     }
 
-    /// The walk both edges share (`0x0050E039..0x0050E081`,
-    /// `0x0050E104..0x0050E14C`): the TechnoClass array from its last entry,
-    /// its count read once, visiting each object `owner` owns whose type is
-    /// the UnitType `unit_type` names (`FindOrAllocate` matches names without
-    /// case) and that is not in limbo. Returns whether any matched; the line
-    /// plays only then.
-    fn for_each_powered_unit(
-        &mut self,
-        owner: InternedId,
-        unit_type: &str,
-        mut visit: impl FnMut(&mut Self, u64),
-    ) -> bool {
-        let mut matched = false;
-        let mut units = EntityStore::descending_ids(|category| category == EntityCategory::Unit);
-        while let Some(id) = units.next(&self.substrate.entities) {
-            let Some(entity) = self.substrate.entities.get(id) else {
-                continue;
-            };
-            if entity.owner() != owner
-                || !self
-                    .interner
-                    .resolve(entity.type_ref())
-                    .eq_ignore_ascii_case(unit_type)
-                || entity.lifecycle.in_limbo()
-            {
-                continue;
-            }
-            visit(self, id);
-            matched = true;
-        }
-        matched
-    }
-
     /// `HouseClass @ 0x0050E1B0`: the house counts a powered center.
     #[cfg(test)]
     pub(crate) fn has_powered_center(&self, owner: InternedId) -> bool {
         has_powered_center(&self.houses, owner)
+    }
+}
+
+/// The walk both edges share (`0x0050E039..0x0050E081`,
+/// `0x0050E104..0x0050E14C`): the TechnoClass array from its last entry,
+/// its count read once, giving each object `owner` owns whose type is the
+/// UnitType `unit_type` names (`FindOrAllocate` matches names without case)
+/// and that is not in limbo. The callers play their line only when it gave
+/// one. Each step reads the store again, as each visit may change it.
+struct PoweredUnits<'t> {
+    units: DescendingIds,
+    owner: InternedId,
+    unit_type: &'t str,
+}
+
+impl<'t> PoweredUnits<'t> {
+    fn new(owner: InternedId, unit_type: &'t str) -> Self {
+        Self {
+            units: EntityStore::descending_ids(|category| category == EntityCategory::Unit),
+            owner,
+            unit_type,
+        }
+    }
+
+    fn next(&mut self, entities: &EntityStore, interner: &StringInterner) -> Option<u64> {
+        while let Some(id) = self.units.next(entities) {
+            let Some(entity) = entities.get(id) else {
+                continue;
+            };
+            if entity.owner() == self.owner
+                && interner
+                    .resolve(entity.type_ref())
+                    .eq_ignore_ascii_case(self.unit_type)
+                && !entity.lifecycle.in_limbo()
+            {
+                return Some(id);
+            }
+        }
+        None
     }
 }
 
@@ -376,7 +394,7 @@ impl Simulation {
                 id,
                 rules,
             );
-            self.apply_stop_follow_ups(rules, effects);
+            self.apply_call_follow_ups(rules, effects);
         }
         let quiet = ares_activation_sound_mutex(self.object_placement_scope_depth(), rules);
         Self::latch_deactivated(
@@ -421,7 +439,19 @@ impl Simulation {
         if selected {
             let mut silent = effects.without_selection_voice();
             let context = crate::sim::world::UninitContext::new(rules).with_effects(&mut silent);
-            self.techno_select(id, context);
+            techno_select(
+                &mut self.substrate.entities,
+                &mut self.substrate.call_follow_ups,
+                &self.interner,
+                &self.session,
+                &self.fog,
+                &self.house_alliances,
+                &mut self.lifecycle_outputs,
+                &self.houses,
+                id,
+                context,
+            );
+            self.apply_call_follow_ups(rules, &mut silent);
         }
         if let Some(focus) = focus
             && let Some(entity) = self.substrate.entities.get_mut(id)
@@ -438,73 +468,79 @@ fn ares_activation_sound_mutex(object_placement_scope_depth: u32, rules: &RuleSe
     rules.ares() && object_placement_scope_active(object_placement_scope_depth)
 }
 
-impl Simulation {
-    /// Ares TechnoUpdate1004B439..1004B526, ordinary Foot branch. Operator
-    /// membership is derived by its existing owner; transitions use the same
-    /// Deactivate/Reactivate owners as power and EMP recovery.
-    pub(crate) fn update_ares_operator_operability(
-        &mut self,
-        id: u64,
-        rules: &RuleSet,
-        effects: &mut FrameEffects<'_>,
-    ) {
-        let (offline, powered, operated) = {
-            let Some(actor) = self.substrate.entities.get(id) else {
-                return;
-            };
-            if !actor.category().is_foot()
-                || entity_object_type(&self.interner, actor, rules).is_none_or(|kind| {
-                    matches!(
-                        kind.driver_rules().operator(),
-                        crate::rules::ares_driver::OperatorRequirement::None
-                    )
-                })
-            {
-                return;
-            }
-            let Some(terrain) = self.resolved_terrain.as_ref() else {
-                return;
-            };
-            let cells = crate::map::resolved_terrain::NativeCellQuery::canonical(terrain);
-            let cell = crate::sim::movement::ground_pose::query_object_cell(
-                &cells,
-                crate::sim::movement::ground_pose::object_location(actor, Some(terrain)),
-            );
-            let (rx, ry) = cells.coord(cell);
-            //1004B459/468: a Foot inside a building skips this update.
-            if u16::try_from(rx)
-                .ok()
-                .zip(u16::try_from(ry).ok())
-                .is_some_and(|(rx, ry)| {
-                    self.substrate
-                        .occupancy
-                        .first_building_on_layer(rx, ry, MovementLayer::Ground)
-                        .is_some()
-                })
-            {
-                return;
-            }
-            let Some(powered) = crate::sim::movement::motion_query::is_powered(actor, Some(&cells))
-            else {
-                return;
-            };
-            (
-                actor.deactivated.is_offline(),
-                powered,
-                ares_is_operated(&self.substrate.entities, &self.interner, id, rules),
-            )
+/// Ares TechnoUpdate1004B439..1004B526, ordinary Foot branch. Operator
+/// membership is derived by its existing owner; transitions use the same
+/// Deactivate/Reactivate owners as power and EMP recovery.
+pub(crate) fn update_ares_operator_operability(
+    occupancy: &OccupancyGrid,
+    entities: &EntityStore,
+    call_follow_ups: &mut CallFollowUps,
+    interner: &StringInterner,
+    resolved_terrain: Option<&ResolvedTerrainGrid>,
+    id: u64,
+    rules: &RuleSet,
+) {
+    let (offline, powered, operated) = {
+        let Some(actor) = entities.get(id) else {
+            return;
         };
-        if !operated {
-            if !offline {
-                self.techno_deactivate(id, rules, effects);
-            }
-        } else if powered == offline || offline {
-            //1004B4ED..1004B526 also repairs a mismatched locomotor power bit.
-            // Reactivate itself owns the EMP, power-source and Operator vetoes.
-            self.techno_reactivate(id, rules, effects);
+        if !actor.category().is_foot()
+            || entity_object_type(interner, actor, rules).is_none_or(|kind| {
+                matches!(
+                    kind.driver_rules().operator(),
+                    crate::rules::ares_driver::OperatorRequirement::None
+                )
+            })
+        {
+            return;
         }
+        let Some(terrain) = resolved_terrain else {
+            return;
+        };
+        let cells = crate::map::resolved_terrain::NativeCellQuery::canonical(terrain);
+        let cell = crate::sim::movement::ground_pose::query_object_cell(
+            &cells,
+            crate::sim::movement::ground_pose::object_location(actor, Some(terrain)),
+        );
+        let (rx, ry) = cells.coord(cell);
+        //1004B459/468: a Foot inside a building skips this update.
+        if u16::try_from(rx)
+            .ok()
+            .zip(u16::try_from(ry).ok())
+            .is_some_and(|(rx, ry)| {
+                occupancy
+                    .first_building_on_layer(rx, ry, MovementLayer::Ground)
+                    .is_some()
+            })
+        {
+            return;
+        }
+        let Some(powered) = crate::sim::movement::motion_query::is_powered(actor, Some(&cells))
+        else {
+            return;
+        };
+        (
+            actor.deactivated.is_offline(),
+            powered,
+            ares_is_operated(entities, interner, id, rules),
+        )
+    };
+    // Deactivate and Reactivate are this update's last acts: left for
+    // the world caller ([`CallFollowUp::Deactivate`],
+    // [`CallFollowUp::Reactivate`]), which makes them right after this
+    // returns.
+    if !operated {
+        if !offline {
+            call_follow_ups.push(CallFollowUp::Deactivate { id });
+        }
+    } else if powered == offline || offline {
+        //1004B4ED..1004B526 also repairs a mismatched locomotor power bit.
+        // Reactivate itself owns the EMP, power-source and Operator vetoes.
+        call_follow_ups.push(CallFollowUp::Reactivate { id });
     }
+}
 
+impl Simulation {
     /// Ares TechnoClass_Update1004B320's Deactivated Unit block, after the
     /// operator update: a Unit with a NavCom, held by no Magnetron (+2B0),
     /// whose locomotor still moves (ILocomotion+10) drops the destination
@@ -555,7 +591,7 @@ impl Simulation {
             id,
             rules,
         );
-        self.apply_stop_follow_ups(rules, effects);
+        self.apply_call_follow_ups(rules, effects);
         if let Err(cause) = answer {
             log::warn!("Deactivated unit {id} driver: {cause}");
         }
@@ -683,38 +719,41 @@ impl Simulation {
             .deactivated
             .offline = deactivated;
     }
+}
 
-    /// `UnitClass::Per_Cell_Process`'s arm for a cell arrival
-    /// (`0x00739F21..0x00739F59`): a `PoweredUnit=` type whose house has no
-    /// powered center Deactivates when no building stands in its cell
-    /// (`Look_up_building_in_cell @ 0x0047C520` on its cell's ground list).
-    pub(crate) fn powered_unit_arrival(
-        &mut self,
-        id: u64,
-        rules: &RuleSet,
-        effects: &mut FrameEffects<'_>,
-    ) {
-        let Some(entity) = self.substrate.entities.get(id) else {
-            return;
-        };
-        if !self
-            .object_type(entity.type_ref(), rules)
-            .is_some_and(|object| object.powered_unit)
-            || has_powered_center(&self.houses, entity.owner())
-            || self
-                .substrate
-                .occupancy
-                .first_building_on_layer(
-                    entity.position.rx(),
-                    entity.position.ry(),
-                    MovementLayer::Ground,
-                )
-                .is_some()
-        {
-            return;
-        }
-        self.techno_deactivate(id, rules, effects);
+/// `UnitClass::Per_Cell_Process`'s arm for a cell arrival
+/// (`0x00739F21..0x00739F59`): a `PoweredUnit=` type whose house has no
+/// powered center Deactivates when no building stands in its cell
+/// (`Look_up_building_in_cell @ 0x0047C520` on its cell's ground list).
+pub(crate) fn powered_unit_arrival(
+    occupancy: &OccupancyGrid,
+    entities: &EntityStore,
+    call_follow_ups: &mut CallFollowUps,
+    interner: &StringInterner,
+    houses: &Houses,
+    id: u64,
+    rules: &RuleSet,
+) {
+    let Some(entity) = entities.get(id) else {
+        return;
+    };
+    if !interner
+        .object_type(entity.type_ref(), rules)
+        .is_some_and(|object| object.powered_unit)
+        || has_powered_center(houses, entity.owner())
+        || occupancy
+            .first_building_on_layer(
+                entity.position.rx(),
+                entity.position.ry(),
+                MovementLayer::Ground,
+            )
+            .is_some()
+    {
+        return;
     }
+    // Left for the world caller ([`CallFollowUp::Deactivate`]), which
+    // makes it right after this returns.
+    call_follow_ups.push(CallFollowUp::Deactivate { id });
 }
 
 /// `UnitClass::AI @ 0x007360C9..0x007361A4`, its first block: an offline

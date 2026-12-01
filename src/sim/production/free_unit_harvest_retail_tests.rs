@@ -87,6 +87,7 @@ fn nonharvester_free_unit_commits_harvest_through_paid_refinery_completion() {
         tiberium_grows: true,
         multi_engineer: false,
         harvester_truce: false,
+        no_harvester_auto_attack: false,
         ally_change_allowed: true,
         bans: Default::default(),
         teams: None,
@@ -212,7 +213,7 @@ fn nonharvester_free_unit_commits_harvest_through_paid_refinery_completion() {
     assert!(building.building_art.actually_placed() && !building.building_up());
     let actor = scene.sim().entities().get(tank).unwrap();
     assert_eq!(actor.category(), EntityCategory::Unit);
-    assert!(actor.is_alive() && !actor.lifecycle.in_limbo() && actor.miner.is_none());
+    assert!(actor.is_alive() && !actor.lifecycle.in_limbo() && actor.miner().is_none());
     assert!(actor.lifecycle.cell_marked() && scene.sim().logic_order().contains(&tank));
     assert_eq!(actor.mission.current().known(), Some(MissionType::Harvest));
     assert_eq!(actor.mission.queued(), MissionId::NONE);

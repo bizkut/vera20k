@@ -49,6 +49,7 @@ Thumbs.db
 !/docs/rfcs/
 !/docs/api/
 !/docs/hd-art.md
+!/docs/widescreen.md
 !/docs/wasm.md
 !/docs/aarch64-linux.md
 !/docs/sim-thread.md
@@ -164,6 +165,7 @@ Thumbs.db
 !/docs/picture-model-tutorial.zh-CN.md
 !/docs/opus-audio.md
 !/docs/zoom-one-pass.md
+!/docs/no-harvester-auto-attack.md
 
 .mcp.json
 # Cloudflare CLI cache: holds the account ID and email wherever `cf` runs.

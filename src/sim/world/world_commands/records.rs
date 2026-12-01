@@ -91,7 +91,7 @@ impl Simulation {
                     false,
                     rules,
                 );
-                self.apply_stop_follow_ups(rules, effects);
+                self.apply_call_follow_ups(rules, effects);
             }
         }
         //50C905/50C90B: centered cue follows every member callback, even
@@ -100,7 +100,7 @@ impl Simulation {
             self.sound_events.emit(SimSoundEvent::VocCentered {
                 sound_id: rules.sound_name(sound_id),
             });
-            effects.flush_sound(self, rules);
+            effects.flush_sound(|| self.client_world(), rules);
         }
     }
 
@@ -228,7 +228,7 @@ pub fn encode_detonate_record(
     houses: &Houses,
     carrier: u64,
 ) -> Option<CommandRecord> {
-    let house = entities.get(carrier)?.bomb.as_ref()?.house();
+    let house = entities.get(carrier)?.bomb()?.house();
     let typed = crate::sim::command::DetonateRecord {
         house_id: subject_command_sender(session, houses, house, CommandCapability::Tactical)?,
         frame: session.binary_frame() as i32,
@@ -973,7 +973,7 @@ pub fn area_guard_key_command(
     let ordinary = local_techno_controllable(entities, interner, session, houses, id, rules)
         && local_techno_is_active(entities, interner, session, houses, id, rules);
     let mut miner = actor.category() == EntityCategory::Unit
-        && (actor.slave_manager.is_some() || actor.is_harvester());
+        && (actor.slave_manager().is_some() || actor.is_harvester());
     // NPATCH (NPExt bug-fix changelog item 10, issue #2955): the native
     // Guard730D60 miner fallback carries no ownership test, and the
     // MEGAMISSION executor (Queue 0x004C73B9) rechecks neither owner nor

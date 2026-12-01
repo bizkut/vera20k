@@ -12,8 +12,10 @@ use crate::sim::cell_rect::cell_passability_map;
 use crate::sim::components::{DriveCoord, NavTargetRef};
 use crate::sim::entity_store::EntityStore;
 use crate::sim::find_nearby_cell::nearby_passable_cell;
+use crate::sim::hunter_seeker::acquire_hunter_seeker_target;
 use crate::sim::intern::StringInterner;
 use crate::sim::mission::authority::mission_queue_exact;
+use crate::sim::movement::ground_pose::set_object_height;
 use crate::sim::movement::{air_movement, ground_pose, locomotor::MovementLayer};
 use crate::sim::occupancy::OccupancyGrid;
 use crate::sim::occupancy::RawCellOccupationGrid;
@@ -22,6 +24,7 @@ use crate::sim::pathfinding::zone_map::ZoneGrid;
 use crate::sim::scenario_session::ScenarioSession;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::voxel_anim::VoxelAnimStore;
+use crate::sim::world::CallFollowUps;
 use crate::sim::world::FrameChannel;
 use crate::sim::world::FrameEffects;
 use crate::sim::world::ObjectSubstrate;
@@ -29,6 +32,7 @@ use crate::sim::world::SimSoundEvent;
 use crate::sim::world::aircraft_fire_location::fire_location_center;
 use crate::sim::world::object_entry::aircraft_can_enter;
 use crate::sim::world::shroud_refresh::refresh_object_sight;
+use crate::sim::world::sim_combat_commit::receive_own_health_c4;
 use crate::sim::world::sim_map_services::map_size_diamond;
 use crate::util::fixed_math::SIM_ZERO;
 
@@ -86,7 +90,7 @@ impl Simulation {
     /// Ares 3.0 FlyLocomotionClass_UpdateLanding 1004D8A0 (hook 0x4CE85A)
     /// replaces a `HunterSeeker=` type's landing (to 0x4CE852): it never
     /// lands. Without a Target (+0x2B4) it asks Acquire_Hunter_Seeker_Target
-    /// (Fly vt+0x94, [`Self::acquire_hunter_seeker_target`]); when that
+    /// (Fly vt+0x94, [`crate::sim::hunter_seeker::acquire_hunter_seeker_target`]); when that
     /// finds one, the Fly stops landing (+0x51) and takes the type's flight
     /// level (vt+0xBC into +0x38), the hunter sends NotifyUnlink to its first
     /// contact (vt+0x274(3)), queues Attack (vt+0x1E8(1, 0)) and commences
@@ -107,7 +111,22 @@ impl Simulation {
         if has_target(self) {
             return;
         }
-        self.acquire_hunter_seeker_target(id, rules, frame_effects);
+        acquire_hunter_seeker_target(
+            &self.substrate.entities,
+            &mut self.substrate.call_follow_ups,
+            &self.substrate.voxel_anims,
+            &self.interner,
+            &self.terrain_objects,
+            &self.session,
+            &mut self.scenario_rng,
+            &self.house_alliances,
+            &self.houses,
+            self.resolved_terrain.as_ref(),
+            self.overlay_grid.as_ref(),
+            id,
+            rules,
+        );
+        self.apply_call_follow_ups(rules, frame_effects);
         if !has_target(self) {
             return;
         }
@@ -298,12 +317,14 @@ impl Simulation {
                     // No cell near: `ReceiveDamage` of its own Health with
                     // `C4Warhead=` (`0x004CEBC7`), then the Fly loses its
                     // destination.
-                    self.receive_own_health_c4(
+                    receive_own_health_c4(
+                        &self.substrate.entities,
+                        &mut self.substrate.call_follow_ups,
+                        &mut self.interner,
                         id,
                         rules,
-                        Some(rules.overlay_registry()),
-                        frame_effects,
                     );
+                    self.apply_call_follow_ups(rules, frame_effects);
                     if let Some(state) = self
                         .substrate
                         .entities
@@ -422,7 +443,31 @@ impl Simulation {
                     .store(true);
             }
         }
-        self.set_object_height(id, base, rules, frame_effects);
+        set_object_height(
+            self.playfield_bounds(),
+            self.object_placement_scope_depth(),
+            &mut self.substrate,
+            &self.interner,
+            &self.building_upgrade_art_names,
+            &self.session,
+            &self.fog,
+            &mut self.lifecycle_test_events,
+            &mut self.houses,
+            &mut self.zone_grid,
+            &mut self.path_grid,
+            &mut self.structure_navigation_cells,
+            &mut self.resolved_terrain,
+            self.bridge_state.as_ref(),
+            &mut self.overlay_grid,
+            &mut self.smudge_grid,
+            &mut self.dirty_cells,
+            &mut self.power_states,
+            &self.trigger_runtime,
+            id,
+            base,
+            rules,
+            frame_effects,
+        );
         self.substrate.aircraft_tracker_remove(id);
         let entity = self.substrate.entities.get_mut(id).unwrap();
         let fly = entity
@@ -468,53 +513,61 @@ impl Simulation {
                 .fly_runtime_mut()
                 .unwrap()
                 .finish_destination();
-            self.clear_landed_fly_destination(id, rules, frame_effects);
+            clear_landed_fly_destination(
+                &mut self.substrate.entities,
+                &mut self.substrate.call_follow_ups,
+                &self.interner,
+                self.resolved_terrain.as_ref(),
+                id,
+                rules,
+            );
+            self.apply_call_follow_ups(rules, frame_effects);
         }
     }
+}
 
-    /// Landing4CEF6E -> null MoveTo -> AssignDestination(NULL,1). Both native
-    /// IsMoving inputs are now zero; Foot's Stop receiver returns immediately.
-    fn clear_landed_fly_destination(
-        &mut self,
-        id: u64,
-        rules: &RuleSet,
-        frame_effects: &mut FrameEffects<'_>,
-    ) {
-        let entity = self.substrate.entities.get(id).unwrap();
-        if !air_movement::fly_coordinate_admitted(entity) {
-            self.clear_fly_foot_destination(id, rules, frame_effects);
-            return;
-        }
-        let current = ground_pose::position_world_coord(&entity.position);
-        let height = air_movement::current_fly_height(entity, self.resolved_terrain.as_ref());
-        let base = crate::sim::aircraft::landing_base::landing_base(
-            entity,
-            &self.substrate.entities,
-            Some((rules, &self.interner)),
-        );
-        let entity = self.substrate.entities.get_mut(id).unwrap();
-        let begin = entity
-            .locomotor
-            .as_mut()
-            .unwrap()
-            .fly_runtime_mut()
-            .unwrap()
-            .null_destination(current, height, base);
-        debug_assert!(!begin, "landed null MoveTo cannot request another landing");
-        self.clear_fly_foot_destination(id, rules, frame_effects);
+/// Landing4CEF6E -> null MoveTo -> AssignDestination(NULL,1). Both native
+/// IsMoving inputs are now zero; Foot's Stop receiver returns immediately.
+/// The setter is left for the caller, which makes it right after this
+/// returns.
+fn clear_landed_fly_destination(
+    entities: &mut EntityStore,
+    call_follow_ups: &mut CallFollowUps,
+    interner: &StringInterner,
+    terrain: Option<&ResolvedTerrainGrid>,
+    id: u64,
+    rules: &RuleSet,
+) {
+    let entity = entities.get(id).unwrap();
+    if !air_movement::fly_coordinate_admitted(entity) {
+        clear_fly_foot_destination(call_follow_ups, id);
+        return;
     }
+    let current = ground_pose::position_world_coord(&entity.position);
+    let height = air_movement::current_fly_height(entity, terrain);
+    let base = crate::sim::aircraft::landing_base::landing_base(
+        entity,
+        &*entities,
+        Some((rules, interner)),
+    );
+    let entity = entities.get_mut(id).unwrap();
+    let begin = entity
+        .locomotor
+        .as_mut()
+        .unwrap()
+        .fly_runtime_mut()
+        .unwrap()
+        .null_destination(current, height, base);
+    debug_assert!(!begin, "landed null MoveTo cannot request another landing");
+    clear_fly_foot_destination(call_follow_ups, id);
+}
 
-    /// The class setter's `vt+0x480(NULL, 1)` after a landing (`0x004CEF88`)
-    /// or on reaching the ground layer (`0x004CD2A0`'s layer arm), through
-    /// [`Simulation::assign_null_destination`].
-    fn clear_fly_foot_destination(
-        &mut self,
-        id: u64,
-        rules: &RuleSet,
-        frame_effects: &mut FrameEffects<'_>,
-    ) {
-        self.assign_null_destination(id, rules, Some(rules.overlay_registry()), frame_effects);
-    }
+/// The class setter's `vt+0x480(NULL, 1)` after a landing (`0x004CEF88`)
+/// or on reaching the ground layer (`0x004CD2A0`'s layer arm), through
+/// [`crate::sim::movement::track_path::assign_null_destination`]: the caller's last act, left
+/// for its world caller ([`super::CallFollowUp::NullDestination`]).
+fn clear_fly_foot_destination(call_follow_ups: &mut CallFollowUps, id: u64) {
+    call_follow_ups.null_destination(id);
 }
 
 /// `FootClass::IsLandZoneClear @ 0x004DDC60` (vt+0x550) for `destination`:
@@ -593,7 +646,7 @@ pub(super) fn foot_land_zone_clear(
                 .object_type(e.type_ref(), rules)
                 .is_some_and(|o| o.spawned)
                 && entities.get(other).is_some_and(|o| {
-                    o.spawn_manager.is_some()
+                    o.spawn_manager().is_some()
                         || interner
                             .object_type(o.type_ref(), rules)
                             .is_some_and(|o| o.spawned)
@@ -661,7 +714,8 @@ impl Simulation {
         frame_effects: &mut FrameEffects<'_>,
     ) {
         if layer == Some(DisplayLayer::GROUND) {
-            self.clear_fly_foot_destination(id, rules, frame_effects);
+            clear_fly_foot_destination(&mut self.substrate.call_follow_ups, id);
+            self.apply_call_follow_ups(rules, frame_effects);
             crate::sim::radio::broadcast_object_message(
                 &mut self.substrate,
                 &self.interner,
@@ -1270,13 +1324,16 @@ mod tests {
                 other.position.set_sub_y_for_test(SimFixed::from_num(128));
                 other.position.set_exact_z_leptons_for_test(Some(0));
                 if input["spawn_manager"].as_bool().unwrap_or(false) {
-                    other.spawn_manager = crate::sim::spawn_manager::init_spawn_manager(
-                        rules.object("BLOCKER").unwrap(),
-                        &rules,
-                        &mut sim.interner,
-                        100,
+                    other.install_spawn_manager(
+                        crate::sim::spawn_manager::init_spawn_manager(
+                            rules.object("BLOCKER").unwrap(),
+                            &rules,
+                            &mut sim.interner,
+                            100,
+                        )
+                        .expect("BLOCKER spawn manager"),
                     );
-                    assert!(other.spawn_manager.is_some());
+                    assert!(other.spawn_manager().is_some());
                 }
                 sim.substrate.entities.insert(other);
                 if occupant.is_some() {

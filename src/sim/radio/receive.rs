@@ -44,6 +44,7 @@ use crate::sim::mission::authority::mission_host_promote;
 use crate::sim::mission::authority::mission_queue_exact;
 use crate::sim::mission::{MissionId, MissionType};
 use crate::sim::movement::ScatterFlags;
+use crate::sim::movement::assign_null_destination;
 use crate::sim::movement::navcom::navigation_target_coordinate;
 use crate::sim::occupancy::OccupancyGrid;
 use crate::sim::radio::{
@@ -606,7 +607,7 @@ pub(crate) fn can_load(
     // sender's Size= within SizeLimit= it answers ROGER; otherwise the later
     // arms decide (`0x0043C4F8`). `tunnel` is `None` without Ares.
     if let Some(tunnel) = tunnel {
-        if let Some(manager) = unit.capture_manager.as_ref()
+        if let Some(manager) = unit.capture_manager()
             && (manager.has_any() || unit.seldom.mind_control.is_mind_controlled())
         {
             return CanLoad::Answer(RadioResponse::Negatory);
@@ -628,8 +629,7 @@ pub(crate) fn can_load(
         };
         if class_refused
             || unit
-                .capture_manager
-                .as_ref()
+                .capture_manager()
                 .is_some_and(|manager| manager.has_any())
         {
             return CanLoad::Answer(RadioResponse::Negatory);
@@ -686,8 +686,7 @@ pub(crate) fn can_load(
         // only captives/mind-controlled are refused. On the RA2 profile drop
         // the Ammo==0 refusal. YR keeps the finite-count contract unchanged.
         let refused = unit
-            .capture_manager
-            .as_ref()
+            .capture_manager()
             .is_some_and(|manager| manager.has_any())
             || unit.seldom.mind_control.is_mind_controlled()
             || (!rules.ra2() && building.ammo().map_or(0, |ammo| ammo.current()) == 0);
@@ -703,8 +702,7 @@ pub(crate) fn can_load(
     // refused just as they are at the Hospital.
     if building_type.armory() && unit.category() == EntityCategory::Infantry {
         let refused = unit
-            .capture_manager
-            .as_ref()
+            .capture_manager()
             .is_some_and(|manager| manager.has_any())
             || unit.seldom.mind_control.is_mind_controlled()
             || crate::sim::docking::armory::promotions_remaining(building) <= 0;
@@ -1444,17 +1442,37 @@ fn unit_hold_still(
     entity.navigation.clear_nav_list();
     if entity.seldom.tether.partner().is_none() || entity.seldom.radio_contacts.slot(0).is_none() {
         if let Some(from) = sender {
-            transmit(
-                sim,
+            crate::sim::radio::transmit_object_message(
+                &mut sim.substrate,
+                &sim.interner,
+                &sim.house_alliances,
+                &sim.houses,
+                &sim.ares_tunnels,
+                &sim.terrain_objects,
+                sim.resolved_terrain.as_ref(),
+                sim.session.binary_frame(),
+                &mut sim.lifecycle_test_events,
                 unit,
                 from,
                 RadioMessage::Hello,
                 RadioPayload::default(),
                 rules,
-                effects,
             );
         }
-        crate::sim::radio::transmit_to_contact(sim, unit, RadioMessage::Tether, rules, effects);
+        crate::sim::radio::transmit_object_message_to_contact(
+            &mut sim.substrate,
+            &sim.interner,
+            &sim.house_alliances,
+            &sim.houses,
+            &sim.ares_tunnels,
+            &sim.terrain_objects,
+            sim.resolved_terrain.as_ref(),
+            sim.session.binary_frame(),
+            &mut sim.lifecycle_test_events,
+            unit,
+            RadioMessage::Tether,
+            rules,
+        );
     }
     RadioResponse::Roger
 }
@@ -1756,8 +1774,7 @@ pub(crate) fn unit_can_enter_radio(
         || passenger.seldom.mind_control.is_mind_controlled()
         || passenger.parasite.eater().is_some()
         || passenger
-            .capture_manager
-            .as_ref()
+            .capture_manager()
             .is_some_and(|manager| manager.has_any())
     {
         return RadioResponse::None;
@@ -1910,10 +1927,7 @@ fn unit_prepare_to_dock(
 /// current), queues Harvest and commences it when ready.
 fn unit_run_away(sim: &mut Simulation, unit: u64, rules: &RuleSet, effects: &mut FrameEffects<'_>) {
     let latched_harvester = sim.substrate.entities.get(unit).is_some_and(|entity| {
-        entity
-            .miner
-            .as_ref()
-            .is_some_and(|miner| miner.unload_active())
+        entity.miner().is_some_and(|miner| miner.unload_active())
             && sim
                 .object_type(entity.type_ref(), rules)
                 .is_some_and(|object| object.harvester || object.weeder)
@@ -2043,12 +2057,19 @@ fn aircraft_receive(
                 rules,
             );
             sim.assign_aircraft_destination(aircraft, Some(airfield), rules, effects);
-            crate::sim::radio::transmit_to_contact(
-                sim,
+            crate::sim::radio::transmit_object_message_to_contact(
+                &mut sim.substrate,
+                &sim.interner,
+                &sim.house_alliances,
+                &sim.houses,
+                &sim.ares_tunnels,
+                &sim.terrain_objects,
+                sim.resolved_terrain.as_ref(),
+                sim.session.binary_frame(),
+                &mut sim.lifecycle_test_events,
                 aircraft,
                 RadioMessage::Break,
                 rules,
-                effects,
             );
             foot_receive(sim, aircraft, sender, msg, payload, rules, effects)
         }
@@ -2405,14 +2426,21 @@ fn aircraft_move_here(
     });
     let mission = match dock {
         Some(dock) => {
-            if transmit(
-                sim,
+            if crate::sim::radio::transmit_object_message(
+                &mut sim.substrate,
+                &sim.interner,
+                &sim.house_alliances,
+                &sim.houses,
+                &sim.ares_tunnels,
+                &sim.terrain_objects,
+                sim.resolved_terrain.as_ref(),
+                sim.session.binary_frame(),
+                &mut sim.lifecycle_test_events,
                 aircraft,
                 dock,
                 RadioMessage::CanEnter,
                 RadioPayload::default(),
                 rules,
-                effects,
             ) != RadioResponse::Roger
             {
                 return RadioResponse::Negatory;
@@ -2648,7 +2676,34 @@ fn foot_run_away(sim: &mut Simulation, foot: u64, rules: &RuleSet, effects: &mut
             entity.navigation.nav_com() == Some(NavTargetRef::object(contact))
         });
     if aimed_at_contact {
-        sim.assign_null_destination(foot, rules, Some(rules.overlay_registry()), effects);
+        assign_null_destination(
+            sim.playfield_bounds(),
+            sim.playfield_size_height(),
+            sim.object_placement_scope_depth(),
+            &mut sim.substrate,
+            &mut sim.interner,
+            &sim.terrain_objects,
+            &sim.session,
+            &sim.debug_tools,
+            &mut sim.scenario_rng,
+            &sim.fog,
+            &sim.house_alliances,
+            &mut sim.lifecycle_test_events,
+            &mut sim.sound_events,
+            &sim.team_script_vm,
+            &sim.houses,
+            sim.zone_grid.as_ref(),
+            &sim.path_grid,
+            &sim.resolved_terrain,
+            &sim.shared_cell_dummy,
+            sim.overlay_grid.as_ref(),
+            &sim.ares_firestorm,
+            &sim.ares_tunnels,
+            &sim.trigger_runtime,
+            foot,
+            rules,
+        );
+        sim.apply_call_follow_ups(rules, effects);
     }
     let mission = |sim: &Simulation| {
         sim.substrate
@@ -3063,12 +3118,14 @@ fn techno_repair_tick(
     entity.estimated_health.add_repair(heal);
     let eater = entity.parasite.eater();
     if let Some(eater) = eater {
-        sim.parasite_force_release(
+        crate::sim::combat::parasite::parasite_force_release(
+            &mut sim.substrate.entities,
+            &mut sim.substrate.call_follow_ups,
+            sim.session.binary_frame(),
             eater,
             crate::sim::combat::parasite::FORCED_RELEASE_SUPPRESSION_FRAMES,
-            rules,
-            effects,
         );
+        sim.apply_call_follow_ups(rules, effects);
     }
     // Radio6F4DAB..6F4DE5 uses the same two-clause health/height gate as
     // SelfHeal6FA75A. Its existing owner retires the retained smoke system.

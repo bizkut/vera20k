@@ -27,6 +27,8 @@ use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::trigger_runtime::TriggerRuntime;
 use crate::sim::vision::FogState;
 use crate::sim::voxel_anim::VoxelAnimStore;
+use crate::sim::world::CallFollowUp;
+use crate::sim::world::CallFollowUps;
 use crate::sim::world::FrameChannel;
 use crate::sim::world::FrameEffects;
 use crate::sim::world::ObjectSubstrate;
@@ -84,7 +86,7 @@ pub struct NavigationState {
     nav_list_loops: bool,
     /// A class-setter call (vt+0x480) that Rust deferred and still owes: a
     /// mission restore's `Assign_Destination(saved, 1)` (`0x004D8F99`) made
-    /// where only NavCom could be written. `Simulation::complete_pending_order`
+    /// where only NavCom could be written. `crate::sim::movement::track_path::complete_pending_order`
     /// makes it at the object's next Process entry.
     #[serde(default)]
     pending_destination_setter: bool,
@@ -398,12 +400,12 @@ impl NavigationState {
         self.pending_destination_setter = false;
     }
 
-    /// Whether a call is owed for `Simulation::complete_pending_order`.
+    /// Whether a call is owed for `crate::sim::movement::track_path::complete_pending_order`.
     pub(crate) fn destination_setter_owed(&self) -> bool {
         self.pending_destination_setter
     }
 
-    /// Take the owed call for `Simulation::complete_pending_order` to make.
+    /// Take the owed call for `crate::sim::movement::track_path::complete_pending_order` to make.
     pub(crate) fn take_destination_setter(&mut self) -> bool {
         std::mem::take(&mut self.pending_destination_setter)
     }
@@ -1072,46 +1074,47 @@ impl crate::sim::world::Simulation {
         }
         Ok(())
     }
+}
 
-    /// Foot4D94B0 clears NavComAux before its three nonnull admission gates:
-    /// a Magnetron-lifted object (`+0x6AD`), a passenger of an open transport
-    /// (`+0x82`) and a bunkered vehicle (`+0x2E4`) take no destination. An
-    /// admitted one lets go of any object it holds aloft (`0x004D9509`,
-    /// [`Self::release_locomotor`]) before NavCom is written. Class
-    /// preprocessing precedes this call; publication, locomotor dispatch and
-    /// accepted timers follow it. Retained-particle cleanup still requires
-    /// its missing native owner and is not implied here.
-    pub(crate) fn begin_foot_destination(
-        &mut self,
-        id: u64,
-        nonnull: bool,
-        rules: &crate::rules::ruleset::RuleSet,
-        registry: Option<&crate::rules::overlay_types::OverlayTypeRegistry>,
-        frame_effects: &mut FrameEffects<'_>,
-    ) -> bool {
-        let Some(entity) = self.substrate.entities.get(id) else {
-            return false;
-        };
-        let refused = nonnull
-            && (entity.lift.swap_active()
-                || entity.passenger_role().in_open_transport()
-                || entity.bunker.link().installed_in().is_some());
-        let holds = entity.lift.target().is_some();
-        self.substrate
-            .entities
-            .get_mut(id)
-            .unwrap()
-            .navigation
-            .clear_nav_com_aux();
-        if refused {
-            return false;
-        }
-        if nonnull && holds {
-            self.release_locomotor(id, true, rules, registry, frame_effects);
-        }
-        true
+/// Foot4D94B0 clears NavComAux before its three nonnull admission gates:
+/// a Magnetron-lifted object (`+0x6AD`), a passenger of an open transport
+/// (`+0x82`) and a bunkered vehicle (`+0x2E4`) take no destination. An
+/// admitted one lets go of any object it holds aloft (`0x004D9509`,
+/// [`crate::sim::world::Simulation::release_locomotor`]) before NavCom is
+/// written: this leaves the release as its last act
+/// ([`CallFollowUp::ReleaseLift`]), which the world caller makes right after
+/// this returns. Class
+/// preprocessing precedes this call; publication, locomotor dispatch and
+/// accepted timers follow it. Retained-particle cleanup still requires
+/// its missing native owner and is not implied here.
+pub(crate) fn begin_foot_destination(
+    entities: &mut EntityStore,
+    call_follow_ups: &mut CallFollowUps,
+    id: u64,
+    nonnull: bool,
+) -> bool {
+    let Some(entity) = entities.get(id) else {
+        return false;
+    };
+    let refused = nonnull
+        && (entity.lift.swap_active()
+            || entity.passenger_role().in_open_transport()
+            || entity.bunker.link().installed_in().is_some());
+    let holds = entity.lift.target().is_some();
+    entities.get_mut(id).unwrap().navigation.clear_nav_com_aux();
+    if refused {
+        return false;
     }
+    // The release is the admission's last act: left for the world caller
+    // ([`CallFollowUp::ReleaseLift`]), which makes it right after this
+    // returns, before it writes NavCom.
+    if nonnull && holds {
+        call_follow_ups.push(CallFollowUp::ReleaseLift { id });
+    }
+    true
+}
 
+impl crate::sim::world::Simulation {
     /// Foot's `Set_Destination` with a NULL target (`0x004D94B0`), where every
     /// class setter's null arm ends: Unit's at `0x0074314F`, Infantry's at
     /// `0x0051B1D2` and Aircraft's at once (`0x0041AA8B` -> `0x0041ADAC`).
@@ -1126,7 +1129,7 @@ impl crate::sim::world::Simulation {
     ///   (`0x004D96BC`), so a re-target's NavCom does not survive. A stop
     ///   that left the world a follow-up leaves this clear and the timer
     ///   tail behind it
-    ///   ([`StopFollowUp::FootNullTail`](crate::sim::world::StopFollowUp::FootNullTail)).
+    ///   ([`CallFollowUp::FootNullTail`](crate::sim::world::CallFollowUp::FootNullTail)).
     /// - The timer tail (`0x004D96C2..0x004D9707`) follows either way.
     ///
     /// The caller's class prelude runs first.
@@ -1179,7 +1182,7 @@ impl crate::sim::world::Simulation {
 ///   (`0x004D96BC`), so a re-target's NavCom does not survive. A stop
 ///   that left the world a follow-up leaves this clear and the timer
 ///   tail behind it
-///   ([`StopFollowUp::FootNullTail`](crate::sim::world::StopFollowUp::FootNullTail)).
+///   ([`CallFollowUp::FootNullTail`](crate::sim::world::CallFollowUp::FootNullTail)).
 /// - The timer tail (`0x004D96C2..0x004D9707`) follows either way.
 ///
 /// The caller's class prelude runs first.
@@ -1223,7 +1226,7 @@ pub(crate) fn foot_null_destination(
         && (entity.mission.current() == attack || entity.mission.queued() == attack)
         && entity.attack_target.target().is_some();
     if !attacking_aircraft {
-        let left = substrate.stop_follow_ups.len();
+        let left = substrate.call_follow_ups.len();
         locomotor_stop_moving(
             playfield_bounds,
             playfield_size_height,
@@ -1251,10 +1254,10 @@ pub(crate) fn foot_null_destination(
             rules,
         )
         .unwrap_or_else(|cause| panic!("Foot null destination {id}: {cause}"));
-        if substrate.stop_follow_ups.len() > left {
+        if substrate.call_follow_ups.len() > left {
             substrate
-                .stop_follow_ups
-                .push(crate::sim::world::StopFollowUp::FootNullTail { id });
+                .call_follow_ups
+                .push(crate::sim::world::CallFollowUp::FootNullTail { id });
             return;
         }
         if let Some(entity) = substrate.entities.get_mut(id) {
@@ -1289,7 +1292,7 @@ impl crate::sim::world::Simulation {
     /// The Jumpjet's needs the map and the Fly's the rules; a world without
     /// them leaves the owner as it was. What the Fly, Jumpjet and Tunnel
     /// stops do to damage or the aircraft setter they leave for the world
-    /// ([`StopFollowUp`](crate::sim::world::StopFollowUp)): the caller holding
+    /// ([`CallFollowUp`](crate::sim::world::CallFollowUp)): the caller holding
     /// the world applies it as its call returns.
     #[cfg(test)]
     pub(crate) fn locomotor_stop_moving(
@@ -1346,7 +1349,7 @@ impl crate::sim::world::Simulation {
 /// The Jumpjet's needs the map and the Fly's the rules; a world without
 /// them leaves the owner as it was. What the Fly, Jumpjet and Tunnel
 /// stops do to damage or the aircraft setter they leave for the world
-/// ([`StopFollowUp`](crate::sim::world::StopFollowUp)): the caller holding
+/// ([`CallFollowUp`](crate::sim::world::CallFollowUp)): the caller holding
 /// the world applies it as its call returns.
 pub(crate) fn locomotor_stop_moving(
     playfield_bounds: Option<PlayfieldBounds>,
@@ -1588,7 +1591,7 @@ fn stop_active_locomotor(
                 &substrate.occupancy,
                 &substrate.raw_cell_occupation,
                 &substrate.entities,
-                &mut substrate.stop_follow_ups,
+                &mut substrate.call_follow_ups,
                 &substrate.voxel_anims,
                 &*interner,
                 terrain_objects,
@@ -1614,7 +1617,7 @@ fn stop_active_locomotor(
             &substrate.occupancy,
             &substrate.raw_cell_occupation,
             &mut substrate.entities,
-            &mut substrate.stop_follow_ups,
+            &mut substrate.call_follow_ups,
             terrain_objects,
             zone_grid,
             path_grid_slot.as_deref(),

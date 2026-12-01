@@ -16,6 +16,7 @@ use crate::sim::ext_modules::module_target_before;
 use crate::sim::house_diplomacy::HouseAlliances;
 use crate::sim::houses::Houses;
 use crate::sim::intern::StringInterner;
+use crate::sim::movement::assign_null_destination;
 use crate::sim::movement::infantry_destination_inputs_available;
 use crate::sim::movement::infantry_setter_receiver;
 use crate::sim::movement::unit_setter_receiver;
@@ -470,6 +471,17 @@ impl ConcreteMissionEffects for RepresentedConcreteMissionEffects<'_> {
             self.rules.ares_form(),
             self.rules.npatch_fixes(),
         ) {
+            // `0x006FCF38..0x006FCF4E`: a stored NULL target reaches
+            // SpawnManagerClass::SetTarget (`0x006B7B90`), dropping only its
+            // queued retarget. The world-owned manager applies that write.
+            if sim
+                .substrate
+                .entities
+                .get(prepared.receiver)
+                .is_some_and(|entity| entity.attack_target.target().is_none())
+            {
+                sim.substrate.clear_spawn_manager_target(prepared.receiver);
+            }
             assign_target_fire_teardown(
                 &sim.substrate.occupancy,
                 &mut sim.substrate.entities,
@@ -569,12 +581,34 @@ impl ConcreteMissionEffects for RepresentedConcreteMissionEffects<'_> {
             return true;
         }
         if requested.is_none() {
-            sim.assign_null_destination(
+            assign_null_destination(
+                sim.playfield_bounds(),
+                sim.playfield_size_height(),
+                sim.object_placement_scope_depth(),
+                &mut sim.substrate,
+                &mut sim.interner,
+                &sim.terrain_objects,
+                &sim.session,
+                &sim.debug_tools,
+                &mut sim.scenario_rng,
+                &sim.fog,
+                &sim.house_alliances,
+                &mut sim.lifecycle_test_events,
+                &mut sim.sound_events,
+                &sim.team_script_vm,
+                &sim.houses,
+                sim.zone_grid.as_ref(),
+                &sim.path_grid,
+                &sim.resolved_terrain,
+                &sim.shared_cell_dummy,
+                sim.overlay_grid.as_ref(),
+                &sim.ares_firestorm,
+                &sim.ares_tunnels,
+                &sim.trigger_runtime,
                 prepared.receiver,
                 self.rules,
-                Some(self.rules.overlay_registry()),
-                &mut self.frame_effects,
             );
+            sim.apply_call_follow_ups(self.rules, &mut self.frame_effects);
             return true;
         }
         let requested = requested.expect("nonnull destination arm");
@@ -841,7 +875,8 @@ pub(crate) fn represented_assign_target(
 /// they must not be approximated by clearing Doing here. Native Techno6FCDB0
 /// also tears down linked effects. Remaining bare-storage callers do not yet dispatch the complete
 /// class setter; neither this base write set nor apply_target claims those
-/// larger linked-effect/C4/Ivan branches.
+/// larger linked-effect/C4/Ivan branches. The NULL-target SpawnManager write
+/// runs through the world owner in `apply_target`.
 ///
 /// The fire-particle teardown (`0x006FCF61..0x006FCF86`) releases a live
 /// `+0x304` system when CanFireAtTarget (vt+0x3AC) rejects the stored target.
@@ -890,12 +925,6 @@ pub(crate) fn represented_assign_target_admitted(
 
     let note = entity.note_names();
     if requested.is_none() {
-        // `0x006FCF38..0x006FCF4E`: a NULL target goes on to the
-        // SpawnManager (`SetTarget 0x006B7B90`), which drops a queued
-        // retarget while it keeps a current target.
-        if let Some(manager) = entity.spawn_manager.as_mut() {
-            manager.queue_target(None, note);
-        }
         // `0x006FCF53..0x006FCF5B` resets CurrentBurstIndex; Ares 3.0
         // TechnoClass_SetTarget_Burst (1005D320, hook 0x6FCF53) keeps it.
         // NPATCH (NPExt bug-fix changelog item 54, issue #2945): a mid-burst

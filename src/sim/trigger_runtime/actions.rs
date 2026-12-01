@@ -38,8 +38,13 @@ use crate::sim::world::emit_trigger_sound;
 use crate::sim::world::grow_shroud;
 use crate::sim::world::home_camera_coordinate;
 use crate::sim::world::house_by_trigger_selector;
+use crate::sim::world::request_player_outcome;
 use crate::sim::world::reveal_talk_bubble_actor;
 use crate::sim::world::set_spotlight_behavior;
+use crate::sim::world::trigger_chemical_strike;
+use crate::sim::world::trigger_explosion_at_waypoint;
+use crate::sim::world::trigger_nuke_strike;
+use crate::sim::world::trigger_play_sound_at_random_waypoint;
 use crate::sim::world::trigger_play_voxel_anim_at_waypoint;
 use crate::sim::world::trigger_reveal_at_waypoint;
 use crate::sim::world::trigger_waypoint_coord;
@@ -1430,7 +1435,7 @@ impl Simulation {
                         sound_id,
                         super::super::world::TriggerSoundTarget::Centered,
                     );
-                    frame_effects.flush_sound(self, rules);
+                    frame_effects.flush_sound(|| self.client_world(), rules);
                 }
             }
             55 => {
@@ -1450,7 +1455,7 @@ impl Simulation {
                             cell.1 as u16,
                         ),
                     });
-                    frame_effects.flush_sound(self, rules);
+                    frame_effects.flush_sound(|| self.client_world(), rules);
                 }
             }
             100 | 117 => {
@@ -1583,7 +1588,7 @@ impl Simulation {
                 } else {
                     self.sound_events.emit(SimSoundEvent::TriggerEva { index });
                 }
-                frame_effects.flush_sound(self, rules);
+                frame_effects.flush_sound(|| self.client_world(), rules);
             }
             59 => {
                 let (Some(registry), Some(waypoint)) = (overlay_registry, value) else {
@@ -1740,7 +1745,21 @@ impl Simulation {
                 );
             }
             98 => {
-                return self.trigger_play_sound_at_random_waypoint(sound, rules, frame_effects);
+                return trigger_play_sound_at_random_waypoint(
+                    &self.substrate.entities,
+                    &self.interner,
+                    &self.session,
+                    &mut self.scenario_rng,
+                    &self.fog,
+                    &self.house_alliances,
+                    &mut self.sound_events,
+                    &self.houses,
+                    self.resolved_terrain.as_ref(),
+                    &self.super_weapons,
+                    sound,
+                    rules,
+                    frame_effects,
+                );
             }
             41 => {
                 let (Some(index), Some(waypoint)) = (value, action.waypoint_index) else {
@@ -1828,18 +1847,39 @@ impl Simulation {
                 let (Some(index), Some(waypoint)) = (value, action.waypoint_index) else {
                     return false;
                 };
-                let Some(changed) = self.trigger_explosion_at_waypoint(
+                if trigger_explosion_at_waypoint(
+                    self.object_placement_scope_depth(),
+                    &mut self.substrate,
+                    &mut self.interner,
+                    &mut self.terrain_objects,
+                    &self.ore_growth_config,
+                    &mut self.ore_growth_state,
+                    &self.session,
+                    &mut self.scenario_rng,
+                    &mut self.native_unique_ids,
+                    &mut self.lifecycle_test_events,
+                    &mut self.sound_events,
+                    &mut self.combat_light_requests,
+                    &mut self.projectiles,
+                    &mut self.waves,
+                    &mut self.houses,
+                    &self.effect_anims,
+                    &mut self.resolved_terrain,
+                    &self.shared_cell_dummy,
+                    &mut self.overlay_grid,
+                    &mut self.smudge_grid,
+                    &mut self.dirty_cells,
+                    &self.lightning_storm,
+                    &mut self.alpha_shapes,
                     rules,
                     index,
                     waypoint as i32,
-                    overlay_registry,
-                    frame_effects,
-                ) else {
+                )
+                .is_none()
+                {
                     return false;
-                };
-                if changed {
-                    effects.push(TriggerEffect::BridgeStateChanged);
                 }
+                self.apply_call_follow_ups(rules, frame_effects);
             }
             94 => {
                 let Some(waypoint) = action.waypoint_index else {
@@ -1851,13 +1891,50 @@ impl Simulation {
                 let Some(waypoint) = action.waypoint_index else {
                     return false;
                 };
-                return self.trigger_nuke_strike(rules, waypoint as i32);
+                let fired = trigger_nuke_strike(
+                    self.object_placement_scope_depth(),
+                    &mut self.substrate,
+                    &mut self.interner,
+                    &mut self.terrain_objects,
+                    &self.ore_growth_config,
+                    &mut self.ore_growth_state,
+                    &self.session,
+                    &mut self.scenario_rng,
+                    &mut self.native_unique_ids,
+                    &mut self.lifecycle_test_events,
+                    &mut self.sound_events,
+                    &mut self.projectiles,
+                    &mut self.waves,
+                    &mut self.resolved_terrain,
+                    &self.shared_cell_dummy,
+                    &mut self.overlay_grid,
+                    &mut self.smudge_grid,
+                    &mut self.dirty_cells,
+                    &mut self.alpha_shapes,
+                    rules,
+                    waypoint as i32,
+                );
+                self.apply_call_follow_ups(rules, frame_effects);
+                return fired;
             }
             96 => {
                 let Some(waypoint) = action.waypoint_index else {
                     return false;
                 };
-                return self.trigger_chemical_strike(rules, waypoint as i32);
+                let fired = trigger_chemical_strike(
+                    self.playfield_bounds(),
+                    &mut self.substrate,
+                    &mut self.interner,
+                    &self.terrain_objects,
+                    &self.session,
+                    &mut self.native_unique_ids,
+                    self.resolved_terrain.as_ref(),
+                    &self.shared_cell_dummy,
+                    rules,
+                    waypoint as i32,
+                );
+                self.apply_call_follow_ups(rules, frame_effects);
+                return fired;
             }
             109 => {
                 let Some(waypoint) = action.waypoint_index else {
@@ -1867,7 +1944,6 @@ impl Simulation {
                     self,
                     rules,
                     waypoint as i32,
-                    overlay_registry,
                     frame_effects,
                 );
             }
@@ -2418,7 +2494,21 @@ impl Simulation {
                     ACTION_END_SCENARIO => PlayerOutcomeRequest::EndScenario,
                     _ => unreachable!("matched native outcome action"),
                 };
-                return self.request_player_outcome(request, rules, frame_effects);
+                return request_player_outcome(
+                    &self.substrate.entities,
+                    &self.interner,
+                    &mut self.session,
+                    &self.fog,
+                    &self.house_alliances,
+                    &mut self.trigger_effects,
+                    &mut self.sound_events,
+                    &mut self.houses,
+                    self.resolved_terrain.as_ref(),
+                    &self.super_weapons,
+                    request,
+                    rules,
+                    frame_effects,
+                );
             }
             // RESIDUAL (dormant, no retail map uses action 49 or 50): action 49, Zoom In (`0x006DEEB8`),
             // sets Tactical's zoom factor from Rules, locks input (0x00A8ED9C), hides the cursor,

@@ -7,6 +7,7 @@ use super::{Simulation, can_acquire_target};
 use crate::map::entities::EntityCategory;
 use crate::map::resolved_terrain::ResolvedTerrainGrid;
 use crate::rules::ruleset::RuleSet;
+use crate::sim::building_entry::foot_enter_bio_reactor;
 use crate::sim::cell_rect::PlayfieldBounds;
 use crate::sim::deploy::own_map_cell;
 use crate::sim::entity_store::EntityStore;
@@ -21,6 +22,7 @@ use crate::sim::mission::authority::mission_queue_exact;
 use crate::sim::mission::authority::mission_ready_to_commence;
 use crate::sim::mission::authority::{LiveReadyInputProvider, rate_epilogue};
 use crate::sim::mission::{MISSION_STUB_FRAMES, MissionId, MissionType};
+use crate::sim::movement::assign_null_destination;
 use crate::sim::movement::ground_pose::object_distance_to;
 use crate::sim::movement::infantry_action::infantry_do_action;
 use crate::sim::movement::owns_foot_approach;
@@ -32,6 +34,8 @@ use crate::sim::overlay_grid::OverlayGrid;
 use crate::sim::pathfinding::PathGrid;
 use crate::sim::pathfinding::zone_map::ZoneGrid;
 use crate::sim::scenario_session::ScenarioSession;
+use crate::sim::slave_manager::begin_slave_hunt;
+use crate::sim::slave_manager::reset_slave_manager;
 use crate::sim::team_script_vm::TeamScriptVm;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::voxel_anim::VoxelAnimStore;
@@ -267,7 +271,7 @@ pub(crate) fn dispatch_foot_mission(
                 id,
                 rules,
             );
-            sim.apply_stop_follow_ups(rules, &mut ctx.effects);
+            sim.apply_call_follow_ups(rules, &mut ctx.effects);
             MissionHandlerEvaluation::cadence(1)
         }
         // AI51F6A4: UndeployDelay<=-1 requests unforced Undeploy31. Read
@@ -318,7 +322,7 @@ pub(crate) fn dispatch_foot_mission(
                 false,
                 rules,
             );
-            sim.apply_stop_follow_ups(rules, &mut ctx.effects);
+            sim.apply_call_follow_ups(rules, &mut ctx.effects);
             let count = sim
                 .substrate
                 .entities
@@ -634,7 +638,7 @@ pub(crate) fn dispatch_foot_mission(
                     false,
                     rules,
                 );
-                sim.apply_stop_follow_ups(rules, &mut ctx.effects);
+                sim.apply_call_follow_ups(rules, &mut ctx.effects);
                 let count = rules
                     .animation_sequence_in_category(
                         crate::rules::object_type::ObjectCategory::Infantry,
@@ -746,7 +750,7 @@ pub(crate) fn dispatch_foot_mission(
                         false,
                         rules,
                     );
-                    sim.apply_stop_follow_ups(rules, &mut ctx.effects);
+                    sim.apply_call_follow_ups(rules, &mut ctx.effects);
                     let count = rules
                         .animation_sequence_in_category(
                             crate::rules::object_type::ObjectCategory::Infantry,
@@ -1044,7 +1048,7 @@ pub(crate) fn dispatch_foot_mission(
                 false,
                 rules,
             );
-            sim.apply_stop_follow_ups(rules, &mut ctx.effects);
+            sim.apply_call_follow_ups(rules, &mut ctx.effects);
             if let Err(cause) = answer {
                 log::debug!("infantry {id} Hunt undeploy: {cause}");
             }
@@ -1378,7 +1382,7 @@ fn infantry_automatic_guard_delay(
         id,
         rules,
     );
-    sim.apply_stop_follow_ups(rules, effects);
+    sim.apply_call_follow_ups(rules, effects);
     if stopped.is_err() {
         return -1;
     }
@@ -1920,7 +1924,8 @@ fn hunt_march_on_player(
     }) {
         return;
     }
-    sim.reset_slave_manager(id, rules, &mut ctx.effects);
+    reset_slave_manager(&mut sim.substrate, &sim.session, id);
+    sim.apply_call_follow_ups(rules, &mut ctx.effects);
     let (rx, ry) = sim.resolved_terrain.as_ref().map_or(cell, |terrain| {
         let identity = terrain.native_cell_identity((cell.0 as i16, cell.1 as i16));
         let (x, y) = terrain.native_cell_coord(identity);
@@ -2049,7 +2054,34 @@ fn hunt_infantry_arm(
     {
         return;
     } else {
-        sim.assign_null_destination(id, rules, ctx.overlay_registry, &mut ctx.effects);
+        assign_null_destination(
+            sim.playfield_bounds(),
+            sim.playfield_size_height(),
+            sim.object_placement_scope_depth(),
+            &mut sim.substrate,
+            &mut sim.interner,
+            &sim.terrain_objects,
+            &sim.session,
+            &sim.debug_tools,
+            &mut sim.scenario_rng,
+            &sim.fog,
+            &sim.house_alliances,
+            &mut sim.lifecycle_test_events,
+            &mut sim.sound_events,
+            &sim.team_script_vm,
+            &sim.houses,
+            sim.zone_grid.as_ref(),
+            &sim.path_grid,
+            &sim.resolved_terrain,
+            &sim.shared_cell_dummy,
+            sim.overlay_grid.as_ref(),
+            &sim.ares_firestorm,
+            &sim.ares_tunnels,
+            &sim.trigger_runtime,
+            id,
+            rules,
+        );
+        sim.apply_call_follow_ups(rules, &mut ctx.effects);
         sim.approach_target(id, rules, ctx.overlay_registry, &mut ctx.effects);
         return;
     };
@@ -2450,7 +2482,7 @@ const AREA_GUARD_CADENCE_JITTER_MAX: u32 = 5;
 /// post/leash/scan work (4D6D1A..4D6D68), preserving its target and navigation.
 /// Native controls: `harvest_attack_return --area-guard`.
 /// Every other Foot with a SlaveManager starts its hunt there
-/// (`0x004D6D69..0x004D6D73`, [`Simulation::begin_slave_hunt`]).
+/// (`0x004D6D69..0x004D6D73`, [`begin_slave_hunt`]).
 /// After establishing the post, the computer demolition arm queues Sabotage
 /// and returns 1 before leash/Approach/cadence work (4D6DBE..4D6E44), using
 /// the same admission predicate as Guard ([`guard_queues_sabotage`]).
@@ -2525,7 +2557,8 @@ pub(super) fn evaluate_foot_area_guard(
     }
     // `0x004D6D69..0x004D6D73`: a SlaveManager (`+0x2D8`) starts its hunt
     // (StartHunt `0x006B0CC0`, which acts only on an idle manager).
-    sim.begin_slave_hunt(id, rules, &mut ctx.effects);
+    begin_slave_hunt(&mut sim.substrate, id);
+    sim.apply_call_follow_ups(rules, &mut ctx.effects);
     let needs_post = sim.substrate.entities.get(id).is_some_and(|entity| {
         entity.archive_target().is_none() && entity.mission.queued() == MissionId::NONE
     });
@@ -2692,7 +2725,7 @@ pub(super) fn evaluate_foot_area_guard(
 /// The head `FootClass::Mission_Guard` (`0x004D5076..0x004D50CD`) and
 /// `Mission_AreaGuard` (`0x004D6ACC..0x004D6B22`) share: with `+0x68F` set
 /// the Foot runs its Bio Reactor seek (vt+0x340,
-/// [`Simulation::foot_enter_bio_reactor`]), else with `+0x690` set its
+/// [`crate::sim::building_entry::foot_enter_bio_reactor`]), else with `+0x690` set its
 /// garrison seek (vt+0x348, [`Simulation::foot_enter_battle_bunker`]);
 /// either answer is unread, and the handler returns the then-current
 /// mission's `ftol(Rate × 900)` (`0x005B3A00`) with no draw: Capture's,
@@ -2708,7 +2741,21 @@ fn foot_building_entry_head(
 ) -> Option<MissionHandlerEvaluation> {
     let latches = sim.substrate.entities.get(id)?.seldom.building_entry;
     if latches.should_enter_absorber() {
-        let _ = sim.foot_enter_bio_reactor(id, rules, &mut ctx.effects);
+        let _ = foot_enter_bio_reactor(
+            &mut sim.substrate,
+            &sim.interner,
+            &sim.terrain_objects,
+            &sim.session,
+            &sim.house_alliances,
+            &mut sim.lifecycle_test_events,
+            &sim.houses,
+            sim.resolved_terrain.as_ref(),
+            sim.overlay_grid.as_ref(),
+            &sim.ares_tunnels,
+            id,
+            rules,
+        );
+        sim.apply_call_follow_ups(rules, &mut ctx.effects);
     } else if latches.should_enter_occupiable() {
         let _ = sim.foot_enter_battle_bunker(id, rules, &mut ctx.effects);
     } else if latches.should_enter_nearest_occupiable() {
@@ -2994,7 +3041,7 @@ fn harvester_guard_override_requeues_harvest(
     let Some(entity) = entities.get(id) else {
         return false;
     };
-    let Some(miner) = entity.miner.as_ref() else {
+    let Some(miner) = entity.miner() else {
         return false;
     };
     let Some(unit_type) = interner.object_type(entity.type_ref(), rules) else {

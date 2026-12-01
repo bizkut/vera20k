@@ -25,8 +25,10 @@ use crate::sim::intern::StringInterner;
 use crate::sim::miner::CargoBale;
 use crate::sim::mission::MissionType;
 use crate::sim::movement::foot_mark::foot_mark_remove;
+use crate::sim::movement::ground_pose::foot_set_location_marked;
 use crate::sim::movement::infantry_entry::{EntryQueryMode, InfantryEntryArgs};
 use crate::sim::movement::teleport_movement::ChronoWarp;
+use crate::sim::movement::teleport_movement::teleport_move_to;
 use crate::sim::movement::tunnel_move_to;
 use crate::sim::movement::tunnel_movement::TUNNEL_DEPTH_Z;
 use crate::sim::rng::SimRng;
@@ -34,7 +36,9 @@ use crate::sim::scenario_session::ScenarioSession;
 use crate::sim::team_script_vm::TeamScriptVm;
 use crate::sim::team_script_vm::actions::canonical_team_cell;
 use crate::sim::team_script_vm::actions::team_air_transports;
+use crate::sim::team_script_vm::orders::team_member_assign_target;
 use crate::sim::team_script_vm::orders::team_member_queue_mission;
+use crate::sim::team_script_vm::orders::team_member_set_destination;
 use crate::sim::team_script_vm::team_ai::team_target_coord;
 use crate::sim::tiberium::resource_type_for_tiberium_slot;
 use crate::sim::trigger_runtime::TriggerRuntime;
@@ -376,12 +380,19 @@ impl Simulation {
                     self, rules, receiver, member, origin, registry, effects,
                 ) == crate::sim::ai_base_building::BuildingExit::Placed
                 {
-                    let _ = crate::sim::radio::transmit_to_contact(
-                        self,
+                    let _ = crate::sim::radio::transmit_object_message_to_contact(
+                        &mut self.substrate,
+                        &self.interner,
+                        &self.house_alliances,
+                        &self.houses,
+                        &self.ares_tunnels,
+                        &self.terrain_objects,
+                        self.resolved_terrain.as_ref(),
+                        self.session.binary_frame(),
+                        &mut self.lifecycle_test_events,
                         receiver,
                         crate::sim::radio::RadioMessage::Break,
                         rules,
-                        effects,
                     );
                     // Wasm module `Birth` (RFC 0001 appendix 4.3), the
                     // building it left as producer.
@@ -655,9 +666,38 @@ impl Simulation {
                 .expect("a placed Foot has its constructed locomotor");
             locomotor.begin_piggyback(crate::rules::locomotor_type::LocomotorKind::Teleport, frame);
             //65EC30 calls the same Move_To718100 owner before raising271.
-            if let Err(error) =
-                self.teleport_move_to(member, coord, rules, harvester, registry, effects)
-            {
+            let moved = teleport_move_to(
+                self.playfield_bounds(),
+                self.playfield_size_height(),
+                self.object_placement_scope_depth(),
+                &mut self.substrate,
+                &mut self.interner,
+                &self.terrain_objects,
+                &self.session,
+                &self.debug_tools,
+                &mut self.scenario_rng,
+                &self.fog,
+                &self.house_alliances,
+                &mut self.lifecycle_test_events,
+                &mut self.sound_events,
+                &self.team_script_vm,
+                &self.houses,
+                self.zone_grid.as_ref(),
+                &self.path_grid,
+                &self.resolved_terrain,
+                &self.shared_cell_dummy,
+                self.overlay_grid.as_ref(),
+                &self.ares_firestorm,
+                &self.ares_tunnels,
+                &self.trigger_runtime,
+                member,
+                coord,
+                rules,
+                harvester,
+                registry,
+            );
+            self.apply_call_follow_ups(rules, effects);
+            if let Err(error) = moved {
                 log::warn!("Chrono reinforcement Move_To: {error}");
             }
             let entity = self
@@ -852,9 +892,39 @@ impl Simulation {
             MissionType::ParadropApproach,
             rules,
         );
-        self.team_member_set_destination(plane, None, rules, effects);
+        team_member_set_destination(
+            &self.substrate.entities,
+            &mut self.substrate.call_follow_ups,
+            &self.substrate.voxel_anims,
+            &self.interner,
+            &self.terrain_objects,
+            &self.session,
+            &self.house_alliances,
+            &self.houses,
+            self.resolved_terrain.as_ref(),
+            self.overlay_grid.as_ref(),
+            plane,
+            None,
+            rules,
+        );
+        self.apply_call_follow_ups(rules, effects);
         let canonical_target = canonical_team_cell(self.resolved_terrain.as_ref(), target);
-        self.team_member_assign_target(plane, canonical_target, rules, effects);
+        team_member_assign_target(
+            &self.substrate.entities,
+            &mut self.substrate.call_follow_ups,
+            &self.substrate.voxel_anims,
+            &self.interner,
+            &self.terrain_objects,
+            &self.session,
+            &self.house_alliances,
+            &self.houses,
+            self.resolved_terrain.as_ref(),
+            self.overlay_grid.as_ref(),
+            plane,
+            canonical_target,
+            rules,
+        );
+        self.apply_call_follow_ups(rules, effects);
         //65DC9B..65DCC6 builds CoordStruct from the literal signed start
         //cell center with Z0 (not Cell's ground GetCoords), inside A8E7AC.
         let coord = DriveCoord {
@@ -1041,21 +1111,22 @@ impl Simulation {
                 let Some(member) = member else {
                     continue;
                 };
-                let entity = self
-                    .substrate
-                    .entities
-                    .get_mut(member)
-                    .expect("constructed member");
                 // CreateMembers65DE7B calls StorageClass::AddAmount6C9690
                 // after the concrete ctor zeroes storage, before veterancy.
                 // Positive u16 capacities are exact in the native f32 slot.
                 if full_storage > 0 {
-                    entity.add_storage_bales(
+                    self.substrate.add_storage_bales(
+                        member,
                         full_cargo.expect("Full storage preflight resolved slot0"),
                         u16::try_from(full_storage)
                             .expect("Full storage preflight bounded capacity"),
                     );
                 }
+                let entity = self
+                    .substrate
+                    .entities
+                    .get_mut(member)
+                    .expect("constructed member");
                 match metadata.veteran_level {
                     0 => entity.veterancy.set_rookie(),
                     2 => entity.veterancy.set_veteran(),
@@ -1422,7 +1493,22 @@ impl Simulation {
         }) else {
             return true;
         };
-        self.foot_set_location_marked(
+        foot_set_location_marked(
+            self.playfield_bounds(),
+            self.object_placement_scope_depth(),
+            &mut self.substrate,
+            &self.interner,
+            &self.session,
+            &self.fog,
+            &mut self.lifecycle_test_events,
+            &mut self.houses,
+            &mut self.zone_grid,
+            &mut self.path_grid,
+            &self.structure_navigation_cells,
+            &mut self.resolved_terrain,
+            &mut self.overlay_grid,
+            &mut self.power_states,
+            &self.trigger_runtime,
             member,
             DriveCoord {
                 z: TUNNEL_DEPTH_Z,
@@ -1431,7 +1517,22 @@ impl Simulation {
             rules,
             registry,
         );
-        self.team_member_set_destination(member, Some(target), rules, effects);
+        team_member_set_destination(
+            &self.substrate.entities,
+            &mut self.substrate.call_follow_ups,
+            &self.substrate.voxel_anims,
+            &self.interner,
+            &self.terrain_objects,
+            &self.session,
+            &self.house_alliances,
+            &self.houses,
+            self.resolved_terrain.as_ref(),
+            self.overlay_grid.as_ref(),
+            member,
+            Some(target),
+            rules,
+        );
+        self.apply_call_follow_ups(rules, effects);
         if let Some(entity) = self.substrate.entities.get_mut(member) {
             entity
                 .foot_speed

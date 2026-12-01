@@ -24,15 +24,19 @@ use crate::sim::power_system::PowerStates;
 use crate::sim::projectile::ProjectileStore;
 use crate::sim::rng::SimRng;
 use crate::sim::scenario_session::ScenarioSession;
+use crate::sim::slave_manager::SlaveManager;
 use crate::sim::smudge_grid::SmudgeGrid;
+use crate::sim::superweapon::SuperWeapons;
 use crate::sim::terrain_object::TerrainObjectStore;
 #[cfg(test)]
 use crate::sim::trigger_runtime::TriggerRuntime;
+use crate::sim::vision::FogState;
 use crate::sim::voxel_anim::VoxelAnimStore;
 #[cfg(test)]
 use crate::sim::wave::ActiveWaveLinks;
 use crate::sim::wave::WaveStore;
 use crate::sim::world::AlphaShapes;
+use crate::sim::world::CallFollowUps;
 use crate::sim::world::FrameChannel;
 use crate::sim::world::ObjectSubstrate;
 use crate::sim::world::SimSoundEvent;
@@ -41,6 +45,7 @@ pub(crate) use receiver::ares_cell_spread_items;
 pub(crate) use receiver::ares_cell_spread_technos;
 pub(crate) use receiver::copy_ares_emp_to_undeployed;
 pub(crate) use receiver::recover_ares_emp_foot_mission;
+pub(crate) use receiver::update_ares_emp_operability;
 use std::hash::{Hash, Hasher};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -657,13 +662,15 @@ mod receiver {
                 // LAB_100625EF: a crashing Aircraft goes through TechnoExt::Destroy
                 // (10044300) with the firer as killer, after both events.
                 if died {
-                    self.ares_techno_destroy(
+                    crate::sim::powered_by::ares_techno_destroy(
+                        &self.substrate.entities,
+                        &mut self.substrate.call_follow_ups,
+                        &mut self.interner,
                         target,
                         source,
                         rules,
-                        Some(rules.overlay_registry()),
-                        effects,
                     );
+                    self.apply_call_follow_ups(rules, effects);
                     return EmpDelivery::Applied;
                 }
             } else if old == remaining {
@@ -679,13 +686,15 @@ mod receiver {
                     rules,
                 )
             {
-                self.ares_techno_destroy(
+                crate::sim::powered_by::ares_techno_destroy(
+                    &self.substrate.entities,
+                    &mut self.substrate.call_follow_ups,
+                    &mut self.interner,
                     target,
                     source,
                     rules,
-                    Some(rules.overlay_registry()),
-                    effects,
                 );
+                self.apply_call_follow_ups(rules, effects);
                 return EmpDelivery::Applied;
             }
             if first_activation || settings.sparkles().is_some() {
@@ -837,99 +846,150 @@ mod receiver {
                 .substrate
                 .entities
                 .get(target)
-                .is_some_and(|entity| entity.capture_manager.is_some())
+                .is_some_and(|entity| entity.capture_manager().is_some())
             {
                 self.free_all_captures(target, rules, Some(rules.overlay_registry()), effects);
             }
             self.ares_update_spawn_manager(target, source, rules, effects);
-            if let Some(manager) = self
-                .substrate
-                .entities
-                .get_mut(target)
-                .and_then(|entity| entity.slave_manager.as_mut())
-            {
-                manager.suspend_work();
-            }
-            self.announce_ares_emp_attack(target, rules, effects);
+            self.substrate
+                .update_slave_manager(target, SlaveManager::suspend_work);
+            announce_ares_emp_attack(
+                &self.substrate.entities,
+                &mut self.substrate.call_follow_ups,
+                &self.interner,
+                &self.terrain_objects,
+                &self.session,
+                &self.fog,
+                &self.house_alliances,
+                &mut self.sound_events,
+                &self.houses,
+                self.resolved_terrain.as_ref(),
+                &self.super_weapons,
+                target,
+                rules,
+                effects,
+            );
+            // NotifyUnderAttack's House Tag walk, before 100624C5 reads Alive.
+            self.apply_call_follow_ups(rules, effects);
             false
         }
-        /// Installed EMPulse::announceAttack10062150, the last call of
-        /// enableEMPEffect10062B40. Its Owner == PlayerPtr test (10062162)
-        /// is the human-house test here: the House Tags NotifyUnderAttack
-        /// raises are state every peer shares, and the app plays the radar
-        /// event and EVA for the local owner alone. In a game with several
-        /// humans native raises those Tags on the victim's client only.
-        /// A gatherer building (Type+5EC) and a Unit Harvester (+E0E) or
-        /// gatherer get CreateRadarEvent(4) at GetMapCoords41BEA0 and
-        /// EVA_OreMinerUnderAttack (100621F9..1006222C); another building
-        /// neither Insignificant (+232) nor BaseNormal=no (+154F) gets
-        /// NotifyUnderAttack4F93E0 for PlayerPtr (100621B3..100621CB),
-        /// which returns at once for a 1x1 undeployer (4F93EB..4F93FB).
-        fn announce_ares_emp_attack(
-            &mut self,
-            target: u64,
-            rules: &RuleSet,
-            effects: &mut FrameEffects<'_>,
-        ) {
-            use crate::sim::combat::{UnderAttackEvent, UnderAttackLine};
-            let Some(entity) = self.substrate.entities.get(target) else {
-                return;
-            };
-            if !self
-                .houses
-                .get(&entity.owner())
-                .is_some_and(|house| house.is_human())
-            {
-                return;
-            }
-            let Some(object) = self.interner.object_type(entity.type_ref(), rules) else {
-                return;
-            };
-            let line = match entity.category() {
-                EntityCategory::Structure if object.resource_gatherer => UnderAttackLine::OreMiner,
-                EntityCategory::Structure
-                    if !object.insignificant
-                        && object.base_normal
-                        && !object.is_1x1_with_undeploy() =>
-                {
-                    UnderAttackLine::House { allies: false }
-                }
-                EntityCategory::Unit if object.harvester || object.resource_gatherer => {
-                    UnderAttackLine::OreMiner
-                }
-                _ => return,
-            };
-            // The ore-miner cell is Location's; NotifyUnderAttack's own radar
-            // cell is GetCoords' (the foundation centre, 4F950E).
-            let (rx, ry) = if line == UnderAttackLine::OreMiner {
-                (entity.position.rx(), entity.position.ry())
-            } else {
-                let Some((rx, ry, _, _)) = crate::sim::combat::resolve_target_coords(
-                    &crate::sim::combat::TargetKind::Entity(target),
-                    &self.substrate.entities,
-                    &self.terrain_objects,
-                    self.resolved_terrain.as_ref(),
-                ) else {
-                    return;
-                };
-                (rx, ry)
-            };
-            let event = UnderAttackEvent {
-                rx,
-                ry,
-                owner: entity.owner(),
-                victim_type: entity.type_ref(),
-                // Ares Malicious hook 10053980 reads the global ReceiveDamage
-                // sets (100536A0); outside it the own line plays.
-                own_alert: true,
-                line,
-            };
-            if line == UnderAttackLine::OreMiner {
-                self.submit_under_attack_warning(event, rules, effects);
-            } else {
-                self.notify_house_under_attack(event, rules, effects);
-            }
+    }
+
+    /// Installed EMPulse::announceAttack10062150, the last call of
+    /// enableEMPEffect10062B40. Its Owner == PlayerPtr test (10062162)
+    /// is the human-house test here: the House Tags NotifyUnderAttack
+    /// raises are state every peer shares, and the app plays the radar
+    /// event and EVA for the local owner alone. In a game with several
+    /// humans native raises those Tags on the victim's client only.
+    /// A gatherer building (Type+5EC) and a Unit Harvester (+E0E) or
+    /// gatherer get CreateRadarEvent(4) at GetMapCoords41BEA0 and
+    /// EVA_OreMinerUnderAttack (100621F9..1006222C); another building
+    /// neither Insignificant (+232) nor BaseNormal=no (+154F) gets
+    /// NotifyUnderAttack4F93E0 for PlayerPtr (100621B3..100621CB),
+    /// which returns at once for a 1x1 undeployer (4F93EB..4F93FB).
+    fn announce_ares_emp_attack(
+        entities: &EntityStore,
+        call_follow_ups: &mut CallFollowUps,
+        interner: &StringInterner,
+        terrain_objects: &TerrainObjectStore,
+        session: &ScenarioSession,
+        fog: &FogState,
+        alliances: &crate::sim::house_diplomacy::HouseAlliances,
+        sounds: &mut FrameChannel<SimSoundEvent>,
+        houses: &Houses,
+        terrain: Option<&ResolvedTerrainGrid>,
+        super_weapons: &SuperWeapons,
+        target: u64,
+        rules: &RuleSet,
+        effects: &mut FrameEffects<'_>,
+    ) {
+        use crate::sim::combat::{UnderAttackEvent, UnderAttackLine};
+        let Some(entity) = entities.get(target) else {
+            return;
+        };
+        if !houses
+            .get(&entity.owner())
+            .is_some_and(|house| house.is_human())
+        {
+            return;
         }
+        let Some(object) = interner.object_type(entity.type_ref(), rules) else {
+            return;
+        };
+        let line = match entity.category() {
+            EntityCategory::Structure if object.resource_gatherer => UnderAttackLine::OreMiner,
+            EntityCategory::Structure
+                if !object.insignificant
+                    && object.base_normal
+                    && !object.is_1x1_with_undeploy() =>
+            {
+                UnderAttackLine::House { allies: false }
+            }
+            EntityCategory::Unit if object.harvester || object.resource_gatherer => {
+                UnderAttackLine::OreMiner
+            }
+            _ => return,
+        };
+        // The ore-miner cell is Location's; NotifyUnderAttack's own radar
+        // cell is GetCoords' (the foundation centre, 4F950E).
+        let (rx, ry) = if line == UnderAttackLine::OreMiner {
+            (entity.position.rx(), entity.position.ry())
+        } else {
+            let Some((rx, ry, _, _)) = crate::sim::combat::resolve_target_coords(
+                &crate::sim::combat::TargetKind::Entity(target),
+                entities,
+                terrain_objects,
+                terrain,
+            ) else {
+                return;
+            };
+            (rx, ry)
+        };
+        let event = UnderAttackEvent {
+            rx,
+            ry,
+            owner: entity.owner(),
+            victim_type: entity.type_ref(),
+            // Ares Malicious hook 10053980 reads the global ReceiveDamage
+            // sets (100536A0); outside it the own line plays.
+            own_alert: true,
+            line,
+        };
+        if line == UnderAttackLine::OreMiner {
+            crate::sim::world::submit_under_attack_warning(
+                entities,
+                interner,
+                session,
+                fog,
+                alliances,
+                &mut *sounds,
+                houses,
+                terrain,
+                super_weapons,
+                event,
+                rules,
+                effects,
+            );
+        } else {
+            crate::sim::world::notify_house_under_attack(
+                entities,
+                call_follow_ups,
+                interner,
+                session,
+                fog,
+                alliances,
+                sounds,
+                houses,
+                terrain,
+                super_weapons,
+                event,
+                rules,
+                effects,
+            );
+        }
+    }
+
+    impl Simulation {
         fn disable_ares_emp(
             &mut self,
             target: u64,
@@ -1003,14 +1063,8 @@ mod receiver {
             // resumes the spawn timers, then the inlined ResumeWork.
             self.ares_update_spawn_manager(target, None, rules, effects);
             let frame = self.session.binary_frame() as i32;
-            if let Some(manager) = self
-                .substrate
-                .entities
-                .get_mut(target)
-                .and_then(|entity| entity.slave_manager.as_mut())
-            {
-                manager.resume_work(frame);
-            }
+            self.substrate
+                .update_slave_manager(target, |manager| manager.resume_work(frame));
             retire_ares_emp_sparkle(
                 &mut self.substrate.entities,
                 &mut self.substrate.anims,
@@ -1044,40 +1098,42 @@ mod receiver {
             .is_some_and(|object| object.radar || object.spy_sat)
     }
 
-    impl Simulation {
-        /// Installed common TechnoUpdate1004B528..575, before original tint:
-        /// an offline Building of any type recovers on its next reached head
-        /// after power returns. This is not EnableStuff and does not restore
-        /// saved Focus.
-        pub(crate) fn update_ares_emp_operability(
-            &mut self,
-            target: u64,
-            rules: &RuleSet,
-            effects: &mut FrameEffects<'_>,
-        ) {
-            let Some(entity) = self.substrate.entities.get(target) else {
-                return;
-            };
-            if entity.category() != EntityCategory::Structure
-                || !entity.deactivated.is_offline()
-                || entity.emp_remaining() > 0
-                || crate::sim::world::building_operational_state(
-                    &self.substrate.entities,
-                    &self.interner,
-                    &self.power_states,
-                    self.session.binary_frame(),
-                    target,
-                    rules,
-                ) != Some(true)
-            {
-                return;
-            }
-            let owner = entity.owner();
-            self.techno_reactivate(target, rules, effects);
-            if let Some(house) = self.houses.get_mut(&owner) {
-                house.request_tech_recheck();
-            }
+    /// Installed common TechnoUpdate1004B528..575, before original tint:
+    /// an offline Building of any type recovers on its next reached head
+    /// after power returns. This is not EnableStuff and does not restore
+    /// saved Focus. The Reactivate and then the owner's tech recheck are
+    /// left for the world caller, in that order
+    /// ([`CallFollowUp::Reactivate`](crate::sim::world::CallFollowUp::Reactivate),
+    /// [`CallFollowUp::TechRecheck`](crate::sim::world::CallFollowUp::TechRecheck)).
+    pub(crate) fn update_ares_emp_operability(
+        entities: &EntityStore,
+        call_follow_ups: &mut CallFollowUps,
+        interner: &StringInterner,
+        power_states: &crate::sim::power_system::PowerStates,
+        binary_frame: u32,
+        target: u64,
+        rules: &RuleSet,
+    ) {
+        let Some(entity) = entities.get(target) else {
+            return;
+        };
+        if entity.category() != EntityCategory::Structure
+            || !entity.deactivated.is_offline()
+            || entity.emp_remaining() > 0
+            || crate::sim::world::building_operational_state(
+                entities,
+                interner,
+                power_states,
+                binary_frame,
+                target,
+                rules,
+            ) != Some(true)
+        {
+            return;
         }
+        let house = entity.owner();
+        call_follow_ups.push(crate::sim::world::CallFollowUp::Reactivate { id: target });
+        call_follow_ups.push(crate::sim::world::CallFollowUp::TechRecheck { house });
     }
 
     /// The Foot tail of disable100627F0 (100628B2..10062972), after the
@@ -2400,11 +2456,18 @@ mod receiver {
                 for (index, step) in row["steps"].as_array().unwrap().iter().enumerate() {
                     match step["action"].as_str().unwrap() {
                         "prepared" => {}
-                        "head" => sim.update_ares_emp_operability(
-                            target,
-                            &rules,
-                            &mut FrameEffects::empty(),
-                        ),
+                        "head" => {
+                            update_ares_emp_operability(
+                                &sim.substrate.entities,
+                                &mut sim.substrate.call_follow_ups,
+                                &sim.interner,
+                                &sim.power_states,
+                                sim.session.binary_frame(),
+                                target,
+                                &rules,
+                            );
+                            sim.apply_call_follow_ups_for_test(&rules);
+                        }
                         "hit" => assert_eq!(
                             sim.deliver_ares_emp(
                                 target,
@@ -3900,7 +3963,7 @@ mod receiver {
                 .entities
                 .get_mut(spawner)
                 .unwrap()
-                .spawn_manager = Some(Box::new(manager));
+                .install_spawn_manager(Box::new(manager));
             let wh = rules.warhead("EMPWH").unwrap();
             assert_eq!(
                 sim.deliver_ares_emp(
@@ -3920,8 +3983,7 @@ mod receiver {
                     .entities
                     .get(spawner)
                     .unwrap()
-                    .spawn_manager
-                    .as_ref()
+                    .spawn_manager()
                     .unwrap();
                 let update = manager.update_timer();
                 (update.start_frame(), update.duration())

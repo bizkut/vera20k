@@ -131,11 +131,16 @@ use crate::sim::building_art::clear_building_anim_slot;
 use crate::sim::building_art::set_building_anim_slot;
 use crate::sim::building_upgrades::BuildingUpgradeArtNames;
 use crate::sim::cell_kernel::nearest_cell_object;
+use crate::sim::combat::gattling::gattling_increase;
+use crate::sim::combat::gattling::gattling_update;
 use crate::sim::dirty_cells::DirtyCells;
 use crate::sim::entity_store::EntityStore;
 use crate::sim::house_diplomacy::HouseAlliances;
 use crate::sim::houses::Houses;
+use crate::sim::mission::authority::leave_target_represented;
 use crate::sim::mission::authority::mission_queue_exact;
+use crate::sim::movement::force_track;
+use crate::sim::movement::scatter_cell_objects;
 use crate::sim::native_identity::NativeUniqueIdCursor;
 use crate::sim::occupancy::OccupancyGrid;
 use crate::sim::ore_growth::OreGrowthConfig;
@@ -144,12 +149,14 @@ use crate::sim::overlay_grid::OverlayGrid;
 use crate::sim::power_system::PowerStates;
 use crate::sim::projectile::ProjectileStore;
 use crate::sim::smudge_grid::SmudgeGrid;
+use crate::sim::superweapon::SuperWeapons;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::vision::FogState;
 use crate::sim::voxel_anim::VoxelAnimStore;
 use crate::sim::wave::ActiveWaveLinks;
 use crate::sim::wave::WaveStore;
 use crate::sim::world::AlphaShapes;
+use crate::sim::world::CallFollowUps;
 use crate::sim::world::ExpiryListeners;
 use crate::sim::world::FrameChannel;
 use crate::sim::world::gap_generator::building_operational_state;
@@ -650,7 +657,15 @@ fn mission_factory_unload(
                     rules,
                 );
             }
+            // VERA: the Unload keeps this art choice until its door has closed
+            // (BuildingArt::factory_unload_roof); gamemd's DrawIt re-reads
+            // contact 0 every frame (0x0043D33F).
+            let roof = contact
+                .and_then(|product| sim.substrate.entities.get(product))
+                .and_then(|product| sim.object_type(product.type_ref(), rules))
+                .is_some_and(|product| product.jumpjet || product.balloon_hover);
             let entity = sim.substrate.entities.get_mut(id).unwrap();
+            entity.building_art.set_factory_unload_roof(roof);
             entity.open_door(ticks, now);
             entity.mission.set_handler_state(if naval { 4 } else { 1 });
             //44DDBF/44DE16: use the existing animation lifetime owner. The
@@ -766,14 +781,21 @@ fn mission_factory_unload(
                     .and_then(|unit| unit.locomotor.as_ref())
                     .is_some_and(|loco| loco.active_kind() == LocomotorKind::Drive);
                 if drive {
-                    sim.force_track(
+                    force_track(
+                        sim.playfield_bounds(),
+                        sim.playfield_size_height(),
+                        &mut sim.substrate,
+                        &sim.path_grid,
+                        &sim.resolved_terrain,
+                        &sim.shared_cell_dummy,
+                        sim.overlay_grid.as_ref(),
                         product,
                         0x42,
                         track,
                         rules,
                         ctx.overlay_registry,
-                        &mut ctx.effects,
                     );
+                    sim.apply_call_follow_ups(rules, &mut ctx.effects);
                 } else {
                     //44DF1C: any other locomotor takes the Cell beyond the bay.
                     let cell = crate::sim::movement::war_factory_exit_cell(location);
@@ -809,6 +831,9 @@ fn mission_factory_unload(
             entity.mission.set_handler_state(4);
         }
         4 if phase == DoorPhase::ClosedStable || naval => {
+            if let Some(entity) = sim.substrate.entities.get_mut(id) {
+                entity.building_art.clear_factory_unload_roof();
+            }
             building_enter_idle_mode(
                 &sim.substrate.occupancy,
                 &mut sim.substrate.entities,
@@ -869,17 +894,19 @@ fn clear_factory_exit_bib(
     // The neighbours' source: the head Cell's centre at Z 0
     // (`0x004495AD..0x004495D6`), not the track coordinate.
     let centre = crate::sim::components::DriveCoord::cell(cell.0, cell.1, 0);
-    if let Err(error) = sim.scatter_cell_objects(
+    scatter_cell_objects(
+        &sim.substrate.occupancy,
+        &sim.substrate.entities,
+        &mut sim.substrate.call_follow_ups,
+        &sim.interner,
+        &sim.houses,
         cell,
         MovementLayer::Ground,
         None,
         flags,
         rules,
-        ctx.overlay_registry,
-        &mut ctx.effects,
-    ) {
-        log::warn!("factory {producer} bib Scatter failed: {error}");
-    }
+    );
+    sim.apply_call_follow_ups(rules, &mut ctx.effects);
     for (dx, dy) in crate::util::direction::DIRECTION_DELTAS {
         let Some(neighbour) = busy(
             sim,
@@ -890,17 +917,19 @@ fn clear_factory_exit_bib(
         ) else {
             continue;
         };
-        if let Err(error) = sim.scatter_cell_objects(
+        scatter_cell_objects(
+            &sim.substrate.occupancy,
+            &sim.substrate.entities,
+            &mut sim.substrate.call_follow_ups,
+            &sim.interner,
+            &sim.houses,
             neighbour,
             MovementLayer::Ground,
             Some(centre),
             flags,
             rules,
-            ctx.overlay_registry,
-            &mut ctx.effects,
-        ) {
-            log::warn!("factory {producer} bib neighbour Scatter failed: {error}");
-        }
+        );
+        sim.apply_call_follow_ups(rules, &mut ctx.effects);
     }
     true
 }
@@ -949,7 +978,22 @@ fn rate_delay(scenario_rng: &mut SimRng, frames: i32, multiplier: i32) -> i32 {
 fn mission_guard(sim: &mut Simulation, id: u64, rules: &RuleSet, ctx: &mut ObjectAiCtx<'_>) -> i32 {
     // The head (`0x004496C1..0x004496DF`), armed or not, before anything else
     // the handler reads or draws.
-    gattling_step(sim, id, rules, StageCall::Update, &mut ctx.effects);
+    gattling_step(
+        &mut sim.substrate,
+        &sim.interner,
+        &sim.session,
+        &mut sim.main_rng,
+        &sim.fog,
+        &sim.house_alliances,
+        &mut sim.sound_events,
+        &sim.houses,
+        sim.resolved_terrain.as_ref(),
+        &sim.super_weapons,
+        id,
+        rules,
+        StageCall::Update,
+        &mut ctx.effects,
+    );
     let Some(entity) = sim.substrate.entities.get(id) else {
         return 0;
     };
@@ -1037,14 +1081,21 @@ fn mission_guard(sim: &mut Simulation, id: u64, rules: &RuleSet, ctx: &mut Objec
             {
                 continue;
             }
-            if crate::sim::radio::transmit(
-                sim,
+            if crate::sim::radio::transmit_object_message(
+                &mut sim.substrate,
+                &sim.interner,
+                &sim.house_alliances,
+                &sim.houses,
+                &sim.ares_tunnels,
+                &sim.terrain_objects,
+                sim.resolved_terrain.as_ref(),
+                sim.session.binary_frame(),
+                &mut sim.lifecycle_test_events,
                 id,
                 contact,
                 crate::sim::radio::RadioMessage::NeedToMove,
                 crate::sim::radio::RadioPayload::default(),
                 rules,
-                &mut ctx.effects,
             ) == crate::sim::radio::RadioResponse::Roger
             {
                 let _ = sim.mission_queue_exact(
@@ -1083,16 +1134,35 @@ fn mission_guard(sim: &mut Simulation, id: u64, rules: &RuleSet, ctx: &mut Objec
             .get(id)
             .is_some_and(|entity| !entity.seldom.radio_contacts.is_empty())
     {
-        use crate::sim::radio::{RadioMessage, RadioResponse, transmit_to_contact};
-        if transmit_to_contact(
-            sim,
+        use crate::sim::radio::{RadioMessage, RadioResponse};
+        if crate::sim::radio::transmit_object_message_to_contact(
+            &mut sim.substrate,
+            &sim.interner,
+            &sim.house_alliances,
+            &sim.houses,
+            &sim.ares_tunnels,
+            &sim.terrain_objects,
+            sim.resolved_terrain.as_ref(),
+            sim.session.binary_frame(),
+            &mut sim.lifecycle_test_events,
             id,
             RadioMessage::QueryReloaded,
             rules,
-            &mut ctx.effects,
         ) != RadioResponse::Roger
-            && transmit_to_contact(sim, id, RadioMessage::NeedToMove, rules, &mut ctx.effects)
-                == RadioResponse::Roger
+            && crate::sim::radio::transmit_object_message_to_contact(
+                &mut sim.substrate,
+                &sim.interner,
+                &sim.house_alliances,
+                &sim.houses,
+                &sim.ares_tunnels,
+                &sim.terrain_objects,
+                sim.resolved_terrain.as_ref(),
+                sim.session.binary_frame(),
+                &mut sim.lifecycle_test_events,
+                id,
+                RadioMessage::NeedToMove,
+                rules,
+            ) == RadioResponse::Roger
         {
             let _ = sim.mission_queue_exact(
                 id,
@@ -1264,7 +1334,22 @@ fn attack_arm(
         FireError::Ok => {
             fire_arm(sim, id, rules, target, weapon, ctx, bridge_state_changed);
             // The tail every OK arm reaches (`0x0044B6D6..0x0044B724`).
-            if !gattling_step(sim, id, rules, StageCall::Increase, &mut ctx.effects) {
+            if !gattling_step(
+                &mut sim.substrate,
+                &sim.interner,
+                &sim.session,
+                &mut sim.main_rng,
+                &sim.fog,
+                &sim.house_alliances,
+                &mut sim.sound_events,
+                &sim.houses,
+                sim.resolved_terrain.as_ref(),
+                &sim.super_weapons,
+                id,
+                rules,
+                StageCall::Increase,
+                &mut ctx.effects,
+            ) {
                 advance_turret_anim(&mut sim.substrate, id);
             }
             1
@@ -1290,7 +1375,22 @@ fn attack_arm(
                 return 1;
             }
             // `0x0044B113..0x0044B131`, before Commence zeroes the count.
-            gattling_step(sim, id, rules, StageCall::Update, &mut ctx.effects);
+            gattling_step(
+                &mut sim.substrate,
+                &sim.interner,
+                &sim.session,
+                &mut sim.main_rng,
+                &sim.fog,
+                &sim.house_alliances,
+                &mut sim.sound_events,
+                &sim.houses,
+                sim.resolved_terrain.as_ref(),
+                &sim.super_weapons,
+                id,
+                rules,
+                StageCall::Update,
+                &mut ctx.effects,
+            );
             queue_and_commence(
                 &mut sim.substrate,
                 &sim.interner,
@@ -1318,8 +1418,22 @@ fn attack_arm(
                 rules,
                 target,
             );
-            if !gattling_step(sim, id, rules, StageCall::Increase, &mut ctx.effects)
-                && code == FireError::Rearm
+            if !gattling_step(
+                &mut sim.substrate,
+                &sim.interner,
+                &sim.session,
+                &mut sim.main_rng,
+                &sim.fog,
+                &sim.house_alliances,
+                &mut sim.sound_events,
+                &sim.houses,
+                sim.resolved_terrain.as_ref(),
+                &sim.super_weapons,
+                id,
+                rules,
+                StageCall::Increase,
+                &mut ctx.effects,
+            ) && code == FireError::Rearm
             {
                 advance_turret_anim(&mut sim.substrate, id);
             }
@@ -1337,7 +1451,22 @@ fn attack_arm(
                 rules,
                 id,
             );
-            gattling_step(sim, id, rules, StageCall::Update, &mut ctx.effects);
+            gattling_step(
+                &mut sim.substrate,
+                &sim.interner,
+                &sim.session,
+                &mut sim.main_rng,
+                &sim.fog,
+                &sim.house_alliances,
+                &mut sim.sound_events,
+                &sim.houses,
+                sim.resolved_terrain.as_ref(),
+                &sim.super_weapons,
+                id,
+                rules,
+                StageCall::Update,
+                &mut ctx.effects,
+            );
             aim_turret(
                 &mut sim.substrate.entities,
                 &sim.interner,
@@ -1354,7 +1483,22 @@ fn attack_arm(
         // `0x0044B24F`: a Gattling type decays (`0x0044B26C`); any other
         // keeps the count.
         FireError::Busy => {
-            gattling_step(sim, id, rules, StageCall::Update, &mut ctx.effects);
+            gattling_step(
+                &mut sim.substrate,
+                &sim.interner,
+                &sim.session,
+                &mut sim.main_rng,
+                &sim.fog,
+                &sim.house_alliances,
+                &mut sim.sound_events,
+                &sim.houses,
+                sim.resolved_terrain.as_ref(),
+                &sim.super_weapons,
+                id,
+                rules,
+                StageCall::Update,
+                &mut ctx.effects,
+            );
             1
         }
         // Codes 4, 7 and above 10 (`0x0044B14E`).
@@ -1454,17 +1598,25 @@ fn is_gattling(
 /// `BuildingClass::Mission_Guard @ 0x004496B0`'s head (`0x004496C1..0x004496DF`) and
 /// `Mission_Attack @ 0x0044ACF0`'s Gattling calls (`0x0044B1C6`, `0x0044B26C`, ...).
 fn gattling_step(
-    sim: &mut Simulation,
+    substrate: &mut ObjectSubstrate,
+    interner: &StringInterner,
+    session: &ScenarioSession,
+    main_rng: &mut SimRng,
+    fog: &FogState,
+    alliances: &HouseAlliances,
+    sounds: &mut FrameChannel<crate::sim::world::SimSoundEvent>,
+    houses: &Houses,
+    terrain: Option<&ResolvedTerrainGrid>,
+    super_weapons: &SuperWeapons,
     id: u64,
     rules: &RuleSet,
     call: StageCall,
     effects: &mut crate::sim::world::FrameEffects<'_>,
 ) -> bool {
-    if !is_gattling(&sim.substrate.entities, &sim.interner, id, rules) {
+    if !is_gattling(&substrate.entities, interner, id, rules) {
         return false;
     }
-    let Some(ticks) = sim
-        .substrate
+    let Some(ticks) = substrate
         .entities
         .get(id)
         .map(|entity| entity.mission.ai_counter() as i32)
@@ -1472,10 +1624,39 @@ fn gattling_step(
         return false;
     };
     match call {
-        StageCall::Increase => sim.gattling_increase(id, rules, ticks, effects),
-        StageCall::Update => sim.gattling_update(id, rules, ticks, effects),
+        StageCall::Increase => gattling_increase(
+            &mut substrate.entities,
+            interner,
+            session,
+            main_rng,
+            fog,
+            alliances,
+            sounds,
+            houses,
+            terrain,
+            super_weapons,
+            id,
+            rules,
+            ticks,
+            effects,
+        ),
+        StageCall::Update => gattling_update(
+            &mut substrate.entities,
+            interner,
+            session,
+            fog,
+            alliances,
+            sounds,
+            houses,
+            terrain,
+            super_weapons,
+            id,
+            rules,
+            ticks,
+            effects,
+        ),
     }
-    clear_ai_counter(&mut sim.substrate, id);
+    clear_ai_counter(&mut *substrate, id);
     true
 }
 
@@ -2260,12 +2441,24 @@ fn aim_turret(
 /// (`AircraftClass 0x0041B980`, the V3 and Dreadnought rockets asking their
 /// locomotor: [`crate::sim::movement::air_movement::is_low_flying`]).
 pub(super) fn range_drop(
-    sim: &mut Simulation,
+    occupancy: &OccupancyGrid,
+    entities: &EntityStore,
+    call_follow_ups: &mut CallFollowUps,
+    voxel_anims: &VoxelAnimStore,
+    interner: &StringInterner,
+    terrain_objects: &TerrainObjectStore,
+    session: &ScenarioSession,
+    fog: &FogState,
+    alliances: &HouseAlliances,
+    active_wave_links: &ActiveWaveLinks,
+    houses: &Houses,
+    terrain: Option<&ResolvedTerrainGrid>,
+    overlays: Option<&OverlayGrid>,
+    power_states: &PowerStates,
     id: u64,
     rules: &RuleSet,
-    ctx: &mut ObjectAiCtx<'_>,
 ) {
-    let Some(entity) = sim.substrate.entities.get(id) else {
+    let Some(entity) = entities.get(id) else {
         return;
     };
     // Health 0 returned before it (`0x00440072`).
@@ -2276,31 +2469,31 @@ pub(super) fn range_drop(
         return;
     };
     let weapon = select_weapon(
-        &sim.substrate.entities,
-        &sim.interner,
-        &sim.terrain_objects,
-        &sim.house_alliances,
-        sim.resolved_terrain.as_ref(),
-        sim.overlay_grid.as_ref(),
-        sim.session.binary_frame(),
+        entities,
+        interner,
+        terrain_objects,
+        alliances,
+        terrain,
+        overlays,
+        session.binary_frame(),
         rules,
         id,
         Some(target),
     );
     if can_fire_at(
-        &sim.substrate.occupancy,
-        &sim.substrate.entities,
-        &sim.substrate.voxel_anims,
-        &sim.interner,
-        &sim.terrain_objects,
-        &sim.session,
-        &sim.fog,
-        &sim.house_alliances,
-        &sim.active_wave_links,
-        &sim.houses,
-        sim.resolved_terrain.as_ref(),
-        sim.overlay_grid.as_ref(),
-        &sim.power_states,
+        occupancy,
+        entities,
+        voxel_anims,
+        interner,
+        terrain_objects,
+        session,
+        fog,
+        alliances,
+        active_wave_links,
+        houses,
+        terrain,
+        overlays,
+        power_states,
         rules,
         id,
         target,
@@ -2309,18 +2502,33 @@ pub(super) fn range_drop(
         return;
     }
     if let TargetKind::Entity(target_id) = target
-        && sim.substrate.entities.get(target_id).is_some_and(|target| {
+        && entities.get(target_id).is_some_and(|target| {
             target.category() == EntityCategory::Aircraft
                 && !crate::sim::movement::air_movement::is_low_flying(
                     target,
-                    sim.resolved_terrain.as_ref(),
-                    Some((rules, &sim.interner)),
+                    terrain,
+                    Some((rules, interner)),
                 )
         })
     {
         return;
     }
-    let _ = sim.assign_target_represented(id, None, rules, &mut ctx.effects);
+    let _ = leave_target_represented(
+        entities,
+        call_follow_ups,
+        voxel_anims,
+        interner,
+        terrain_objects,
+        session,
+        alliances,
+        houses,
+        terrain,
+        overlays,
+        id,
+        None,
+        rules,
+        false,
+    );
 }
 
 /// `BuildingClass::SetTarget` (vt+0x3C8, `0x00443B90`)'s admission of a

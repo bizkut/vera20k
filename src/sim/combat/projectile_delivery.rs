@@ -196,7 +196,7 @@ pub(super) fn classify_projectile_type(
 /// launch, `BulletClass::Fire @ 0x00468670` (vt+0x1F0), places it, whoever
 /// fires it: FireAt, a silo's nuclear missile (`0x0044CAED`), the warhead
 /// `NukeMaker=` drops (`0x0046B408`).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct FiredBullet {
     /// The AbstractClass identity the constructor took.
     pub(super) native_unique_id: i32,
@@ -221,6 +221,12 @@ pub(crate) struct FiredBullet {
     /// `[ESP+0x84]`), which AreaFire's own-cell retarget does not replace.
     /// Other launchers take their target's.
     pub(super) target_on_bridge: bool,
+    /// Ares's superweapon type on the bullet (BulletExt NukeSW), which the
+    /// silo's missile and NukeMaker's warhead carry: NukeMaker's hook
+    /// `0x46B423` (`10036930`) writes it after CreateBullet and before the
+    /// bullet's Fire. Admission stores it with the bullet; nothing Fire runs
+    /// reads it.
+    pub(super) ares_nuke_sw: Option<crate::sim::intern::InternedId>,
 }
 
 /// An Object target's OnBridge (`+0x8C`); `false` for anything else.
@@ -303,7 +309,19 @@ impl FiredBullet {
             speed: crate::sim::projectile::projectile_velocity_magnitude(velocity)
                 .clamp(0.0, f64::from(u16::MAX)) as u16,
             target_on_bridge: target_on_bridge(entities, target),
+            ares_nuke_sw: None,
         })
+    }
+
+    /// The bullet carrying Ares's superweapon type (BulletExt NukeSW).
+    pub(crate) fn with_ares_nuke_sw(
+        self,
+        ares_nuke_sw: Option<crate::sim::intern::InternedId>,
+    ) -> Self {
+        Self {
+            ares_nuke_sw,
+            ..self
+        }
     }
 }
 
@@ -420,6 +438,9 @@ fn admit_bullet(
     );
     let spawn = delivery.spawn(&world.substrate.entities, rules, projectile_type, bullet);
     world.admit_projectile(bullet_id, spawn);
+    if let Some(sw_type) = bullet.ares_nuke_sw {
+        world.projectiles.set_ares_nuke_sw(bullet_id, Some(sw_type));
+    }
     world.unlimbo_alpha_shape(bullet_id, crate::sim::world::ObjectKind::Projectile, rules);
     Simulation::construct_bullet_scheme(
         &world.interner,

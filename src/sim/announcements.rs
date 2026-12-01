@@ -29,7 +29,7 @@ use crate::sim::house_diplomacy::HouseAlliances;
 use crate::sim::house_state::HouseOutcomeKind;
 use crate::sim::intern::{InternedId, StringInterner};
 use crate::sim::spy_infiltration::InfiltrationEffect;
-use crate::sim::world::{AllianceEva, Simulation};
+use crate::sim::world::{AllianceEva, ClientWorld};
 
 /// The native player test an announcement's producer applies to the house it
 /// names.
@@ -50,13 +50,15 @@ pub enum ViewerTest {
 /// addressed to one.
 #[derive(Clone, Copy)]
 pub struct Viewer<'a> {
-    sim: &'a Simulation,
+    /// The owners a client reads (`Simulation::client_world`), and no
+    /// others.
+    world: ClientWorld<'a>,
     house: Option<InternedId>,
 }
 
 impl<'a> Viewer<'a> {
-    pub const fn new(sim: &'a Simulation, house: Option<InternedId>) -> Self {
-        Self { sim, house }
+    pub const fn new(world: ClientWorld<'a>, house: Option<InternedId>) -> Self {
+        Self { world, house }
     }
 
     pub const fn house(self) -> Option<InternedId> {
@@ -71,8 +73,8 @@ impl<'a> Viewer<'a> {
             // `ControlProjection::native_player_on`: the PlayerPtr in a
             // nonzero `GameMode`, the House flags in a campaign.
             ViewerTest::HumanPlayer => crate::sim::world::ControlProjection::for_native_view(
-                self.sim.session(),
-                self.sim.houses(),
+                self.world.session(),
+                self.world.houses(),
             )
             .native_player_on(owner, self.house),
         }
@@ -83,16 +85,16 @@ impl<'a> Viewer<'a> {
     /// (`0x004468DA`, `0x006CCCF0`).
     pub fn is_defeated(self) -> bool {
         self.house
-            .and_then(|house| self.sim.houses().get(&house))
+            .and_then(|house| self.world.houses().get(&house))
             .is_some_and(|house| house.is_defeated())
     }
 
     /// `HouseClass::IsAlliedWith @ 0x004F9A50` as this player asks it.
     pub fn is_allied(self, other: InternedId) -> bool {
         self.house.is_some_and(|house| {
-            self.sim
+            self.world
                 .house_alliances()
-                .is_allied(self.sim.interner(), house, other)
+                .is_allied(self.world.interner(), house, other)
         })
     }
 
@@ -108,7 +110,7 @@ impl<'a> Viewer<'a> {
         let Some(viewer) = self.house else {
             return false;
         };
-        let sim = self.sim;
+        let sim = self.world;
         let owner_name = sim.interner().resolve(owner);
         let type_name = sim.interner().resolve(sw_type);
         // `0x004468FA..0x00446935`: `AuxBuilding=` absent, or the building's
@@ -116,11 +118,11 @@ impl<'a> Viewer<'a> {
         // Optional Ares lists, when the Rules were read the Ares way
         // (`RuleSet::ares_form`), use the same grant availability owner.
         let aux_satisfied = if rules.ares_form() {
-            super_weapon_available(sim, rules, owner, type_name)
+            sim.super_weapon_available(rules, owner, type_name)
         } else {
             rules
                 .super_weapon(type_name)
-                .is_none_or(|sw| super_weapon_available(sim, rules, owner, &sw.id))
+                .is_none_or(|sw| sim.super_weapon_available(rules, owner, &sw.id))
         };
         super_weapon_detected_allowed(
             sim.house_alliances().as_map(),
@@ -131,24 +133,6 @@ impl<'a> Viewer<'a> {
             aux_satisfied,
         )
     }
-}
-
-fn super_weapon_available(
-    sim: &Simulation,
-    rules: &RuleSet,
-    owner: InternedId,
-    name: &str,
-) -> bool {
-    crate::sim::superweapon::super_weapon_available(
-        &sim.substrate.entities,
-        &sim.interner,
-        &sim.session,
-        &sim.houses,
-        &sim.super_weapons,
-        rules,
-        owner,
-        name,
-    )
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -634,6 +618,7 @@ mod tests {
     use crate::rules::rule_policy::RulePolicy;
     use crate::sim::house_state::HouseState;
     use crate::sim::scenario_session::{ScenarioDescriptor, ScenarioGameMode};
+    use crate::sim::world::Simulation;
 
     /// The moved filter answers for the local player's own house and not for
     /// another house's, under both native tests, and a seat of the machine API
@@ -652,16 +637,16 @@ mod tests {
         }
         sim.session.install_current_house(Some(local));
 
-        let player = Viewer::new(&sim, Some(local));
+        let player = Viewer::new(sim.client_world(), Some(local));
         assert!(player.receives(local, ViewerTest::PlayerPointer));
         assert!(!player.receives(other, ViewerTest::PlayerPointer));
         assert!(player.receives(local, ViewerTest::HumanPlayer));
         assert!(!player.receives(other, ViewerTest::HumanPlayer));
-        assert!(!Viewer::new(&sim, None).receives(local, ViewerTest::PlayerPointer));
+        assert!(!Viewer::new(sim.client_world(), None).receives(local, ViewerTest::PlayerPointer));
 
         // A second seat is not the process's current house; its announcements
         // are its own house's.
-        let seat = Viewer::new(&sim, Some(other));
+        let seat = Viewer::new(sim.client_world(), Some(other));
         assert!(!seat.receives(local, ViewerTest::PlayerPointer));
         assert!(seat.receives(other, ViewerTest::PlayerPointer));
     }
@@ -681,7 +666,7 @@ mod tests {
         sim.houses.register(house);
         sim.session.install_current_house(Some(local));
 
-        let player = Viewer::new(&sim, Some(local));
+        let player = Viewer::new(sim.client_world(), Some(local));
         assert_eq!(sim.session().game_mode(), ScenarioGameMode::Campaign);
         assert!(player.receives(local, ViewerTest::HumanPlayer));
         assert!(player.receives(scripted, ViewerTest::HumanPlayer));

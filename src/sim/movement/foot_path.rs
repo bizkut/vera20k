@@ -33,8 +33,10 @@ use crate::sim::houses::Houses;
 use crate::sim::intern::StringInterner;
 use crate::sim::mission::MissionId;
 use crate::sim::mission::authority::LiveReadyInputProvider;
+use crate::sim::mission::authority::leave_destination_represented;
 use crate::sim::mission::authority::mission_queue_exact;
 use crate::sim::movement::foot_coordinate::foot_navigation_coordinate;
+use crate::sim::movement::foot_mark::foot_mark_put;
 use crate::sim::movement::foot_mark::foot_mark_remove;
 use crate::sim::movement::locomotor::MovementLayer;
 use crate::sim::movement::navcom::locomotor_stop_moving;
@@ -42,6 +44,7 @@ use crate::sim::movement::path_batch::answered_recursion;
 use crate::sim::movement::path_batch::empty_entry_facts;
 use crate::sim::movement::path_batch::entry_facts;
 use crate::sim::movement::path_batch::take_batched_search;
+use crate::sim::movement::track_path::assign_null_destination;
 use crate::sim::movement::walk_path::infantry_stop_driver;
 use crate::sim::occupancy::CellObjectMember;
 use crate::sim::occupancy::OccupancyGrid;
@@ -59,6 +62,7 @@ use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::trigger_runtime::TriggerRuntime;
 use crate::sim::vision::FogState;
 use crate::sim::voxel_anim::VoxelAnimStore;
+use crate::sim::world::CallFollowUps;
 use crate::sim::world::FrameChannel;
 use crate::sim::world::FrameEffects;
 use crate::sim::world::ObjectSubstrate;
@@ -713,9 +717,9 @@ impl Simulation {
                     id,
                     rules,
                 );
-                self.apply_stop_follow_ups(rules, frame_effects);
+                self.apply_call_follow_ups(rules, frame_effects);
                 answer?;
-                self.finish_find_path_failure(id, goal, rules, registry, frame_effects)?;
+                self.finish_find_path_failure(id, goal, rules, frame_effects)?;
                 Ok(FindPathResult::Failed)
             }
         }
@@ -1006,7 +1010,26 @@ impl Simulation {
                 .install_directions(directions, request.retain_head);
         }
         //4D3EAC restores Mark1 before the timer and follower continuation.
-        self.foot_mark_put(id, rules, registry);
+        foot_mark_put(
+            self.playfield_bounds(),
+            self.object_placement_scope_depth(),
+            &mut self.substrate,
+            &self.interner,
+            &self.session,
+            &self.fog,
+            &mut self.lifecycle_test_events,
+            &mut self.houses,
+            &mut self.zone_grid,
+            &mut self.path_grid,
+            &self.structure_navigation_cells,
+            &mut self.resolved_terrain,
+            &mut self.overlay_grid,
+            &mut self.power_states,
+            &self.trigger_runtime,
+            id,
+            rules,
+            registry,
+        );
         if let Err(super::movement_path::MovePathFailure::Search(
             crate::sim::pathfinding::zone_search::PathSearchFailure::CellEntryUnavailable(cause),
         )) = &searched
@@ -1183,7 +1206,23 @@ impl Simulation {
                         .ok_or("retired Find_Path follower queue receiver")?,
                     MissionId::from_known(MissionType::Move),
                 );
-                self.redirect_find_path_destination(id, destination, rules, frame_effects)?;
+                let redirected = redirect_find_path_destination(
+                    &self.substrate.entities,
+                    &mut self.substrate.call_follow_ups,
+                    &self.substrate.voxel_anims,
+                    &self.interner,
+                    &self.terrain_objects,
+                    &self.session,
+                    &self.house_alliances,
+                    &self.houses,
+                    self.resolved_terrain.as_ref(),
+                    self.overlay_grid.as_ref(),
+                    id,
+                    destination,
+                    rules,
+                );
+                self.apply_call_follow_ups(rules, frame_effects);
+                redirected?;
                 let peer_request = FootPathRequest::track(
                     &self.substrate.entities,
                     id,
@@ -1468,7 +1507,6 @@ impl Simulation {
         id: u64,
         goal: DriveCoord,
         rules: &RuleSet,
-        registry: Option<&OverlayTypeRegistry>,
         frame_effects: &mut FrameEffects<'_>,
     ) -> Result<(), String> {
         let actor = self
@@ -1526,7 +1564,34 @@ impl Simulation {
         //0x4D413A: the class SetDestination(NULL, true): Infantry 0x51AA40 ->
         //Foot 0x4D94B0 -> Walk 0x75ADA0, or Unit 0x741970 -> Foot 0x4D94B0 ->
         //Drive 0x4AFE00 / Ship 0x69F510.
-        self.assign_null_destination(id, rules, registry, frame_effects);
+        assign_null_destination(
+            self.playfield_bounds(),
+            self.playfield_size_height(),
+            self.object_placement_scope_depth(),
+            &mut self.substrate,
+            &mut self.interner,
+            &self.terrain_objects,
+            &self.session,
+            &self.debug_tools,
+            &mut self.scenario_rng,
+            &self.fog,
+            &self.house_alliances,
+            &mut self.lifecycle_test_events,
+            &mut self.sound_events,
+            &self.team_script_vm,
+            &self.houses,
+            self.zone_grid.as_ref(),
+            &self.path_grid,
+            &self.resolved_terrain,
+            &self.shared_cell_dummy,
+            self.overlay_grid.as_ref(),
+            &self.ares_firestorm,
+            &self.ares_tunnels,
+            &self.trigger_runtime,
+            id,
+            rules,
+        );
+        self.apply_call_follow_ups(rules, frame_effects);
         //4D4149 dispatches the concrete target setter, including an owned
         //Airstrike's cancellation before its TarCom changes.
         self.assign_target_represented(id, None, rules, frame_effects)
@@ -1696,7 +1761,23 @@ impl Simulation {
         else {
             return Ok(destination);
         };
-        self.redirect_find_path_destination(id, near, rules, frame_effects)?;
+        let redirected = redirect_find_path_destination(
+            &self.substrate.entities,
+            &mut self.substrate.call_follow_ups,
+            &self.substrate.voxel_anims,
+            &self.interner,
+            &self.terrain_objects,
+            &self.session,
+            &self.house_alliances,
+            &self.houses,
+            self.resolved_terrain.as_ref(),
+            self.overlay_grid.as_ref(),
+            id,
+            near,
+            rules,
+        );
+        self.apply_call_follow_ups(rules, frame_effects);
+        redirected?;
         Ok(DriveCoord::from(cell_center(near.into(), 0)))
     }
 }
@@ -2218,30 +2299,50 @@ fn estimate_zone_cost_in(
     Ok(cost.max(direct))
 }
 
-impl Simulation {
-    /// `SetDestination(GetCell(cell), 1)` from inside `Find_Path` (0x4D3CC7,
-    /// 0x4D3DF9): the class setter vt+0x480 an order reaches
-    /// ([`Simulation::assign_destination_represented`]; Infantry 0x51AA40 ->
-    /// Walk 0x75ACB0, Unit 0x741970 -> Drive 0x4AFD40 / Ship 0x69F450), which
-    /// installs NavCom and the locomotor destination without a search of its
-    /// own.
-    fn redirect_find_path_destination(
-        &mut self,
-        id: u64,
-        cell: (i16, i16),
-        rules: &RuleSet,
-        frame_effects: &mut FrameEffects<'_>,
-    ) -> Result<(), String> {
-        //0x4D3CBF, 0x4D3DF1 and 0x4D3FBB pass Map[cell] (0x5657A0) to
-        //vt+0x480: a cell with no allocation stamps the shared Dummy, whose
-        //coordinate the setter's Move_To then reads.
-        if let Some(terrain) = self.resolved_terrain.as_ref() {
-            terrain.native_cell_identity(cell);
-        }
-        let requested = crate::sim::components::NavTargetRef::cell(cell.0 as u16, cell.1 as u16);
-        self.assign_destination_represented(id, Some(requested), rules, frame_effects)
-            .map_err(|cause| format!("Find_Path redirect: {cause}"))
+/// `SetDestination(GetCell(cell), 1)` from inside `Find_Path` (0x4D3CC7,
+/// 0x4D3DF9): the class setter vt+0x480 an order reaches
+/// ([`Simulation::assign_destination_represented`]; Infantry 0x51AA40 ->
+/// Walk 0x75ACB0, Unit 0x741970 -> Drive 0x4AFD40 / Ship 0x69F450), which
+/// installs NavCom and the locomotor destination without a search of its
+/// own.
+fn redirect_find_path_destination(
+    entities: &EntityStore,
+    call_follow_ups: &mut CallFollowUps,
+    voxel_anims: &VoxelAnimStore,
+    interner: &StringInterner,
+    terrain_objects: &TerrainObjectStore,
+    session: &ScenarioSession,
+    alliances: &HouseAlliances,
+    houses: &Houses,
+    resolved_terrain: Option<&crate::map::resolved_terrain::ResolvedTerrainGrid>,
+    overlays: Option<&OverlayGrid>,
+    id: u64,
+    cell: (i16, i16),
+    rules: &RuleSet,
+) -> Result<(), String> {
+    //0x4D3CBF, 0x4D3DF1 and 0x4D3FBB pass Map[cell] (0x5657A0) to
+    //vt+0x480: a cell with no allocation stamps the shared Dummy, whose
+    //coordinate the setter's Move_To then reads.
+    if let Some(terrain) = resolved_terrain {
+        terrain.native_cell_identity(cell);
     }
+    let requested = crate::sim::components::NavTargetRef::cell(cell.0 as u16, cell.1 as u16);
+    leave_destination_represented(
+        entities,
+        call_follow_ups,
+        voxel_anims,
+        interner,
+        terrain_objects,
+        session,
+        alliances,
+        houses,
+        resolved_terrain,
+        overlays,
+        id,
+        Some(requested),
+        rules,
+    )
+    .map_err(|cause| format!("Find_Path redirect: {cause}"))
 }
 
 /// Foot+320/4DA1D0, shared by class admission and the path-zone precheck.
@@ -2722,12 +2823,11 @@ mod tests {
                 twin_id,
             )
             .expect("a post near the base");
-            let (mut sim, rules, registry, id) = world();
+            let (mut sim, rules, _, id) = world();
             sim.finish_find_path_failure(
                 id,
                 DriveCoord::cell(28, 28, 0),
                 &rules,
-                Some(&registry),
                 &mut FrameEffects::default(),
             )
             .unwrap();

@@ -110,7 +110,10 @@ use crate::sim::components::{DriveCoord, NavTargetRef};
 use crate::sim::entity_store::EntityStore;
 use crate::sim::ext_modules::ExtModules;
 use crate::sim::game_entity::GameEntity;
+use crate::sim::movement::assign_null_destination;
+use crate::sim::movement::complete_pending_order;
 use crate::sim::movement::foot_current_coordinate;
+use crate::sim::movement::foot_mark::foot_mark_put;
 use crate::sim::movement::foot_mark::foot_mark_remove;
 use crate::sim::movement::infantry_entry::{EntryQueryMode, InfantryEntryArgs};
 use crate::sim::movement::track_process::TrackFamily;
@@ -266,7 +269,21 @@ impl Simulation {
             None => (0, None),
         };
         // Every Process entry completes a deferred destination setter first.
-        self.complete_pending_order(id, rules, effects);
+        complete_pending_order(
+            &mut self.substrate.entities,
+            &mut self.substrate.call_follow_ups,
+            &self.substrate.voxel_anims,
+            &self.interner,
+            &self.terrain_objects,
+            &self.session,
+            &self.house_alliances,
+            &self.houses,
+            self.resolved_terrain.as_ref(),
+            self.overlay_grid.as_ref(),
+            id,
+            rules,
+        );
+        self.apply_call_follow_ups(rules, effects);
         if pushing {
             let Some(delta) = self.ext_modules.motions.next_push_step(id) else {
                 return Ok(None);
@@ -295,7 +312,34 @@ impl Simulation {
             return Ok(None);
         };
         if step.flags & MoveStep::STOP != 0 {
-            self.assign_null_destination(id, rules, registry, effects);
+            assign_null_destination(
+                self.playfield_bounds(),
+                self.playfield_size_height(),
+                self.object_placement_scope_depth(),
+                &mut self.substrate,
+                &mut self.interner,
+                &self.terrain_objects,
+                &self.session,
+                &self.debug_tools,
+                &mut self.scenario_rng,
+                &self.fog,
+                &self.house_alliances,
+                &mut self.lifecycle_test_events,
+                &mut self.sound_events,
+                &self.team_script_vm,
+                &self.houses,
+                self.zone_grid.as_ref(),
+                &self.path_grid,
+                &self.resolved_terrain,
+                &self.shared_cell_dummy,
+                self.overlay_grid.as_ref(),
+                &self.ares_firestorm,
+                &self.ares_tunnels,
+                &self.trigger_runtime,
+                id,
+                rules,
+            );
+            self.apply_call_follow_ups(rules, effects);
         }
         if step.flags & MoveStep::FACING != 0
             && let Ok(facing) = u8::try_from(step.facing)
@@ -424,7 +468,26 @@ impl Simulation {
         );
         Self::set_object_height_unmarked(&mut self.substrate, &self.resolved_terrain, id, height);
         if marked {
-            self.foot_mark_put(id, rules, registry);
+            foot_mark_put(
+                self.playfield_bounds(),
+                self.object_placement_scope_depth(),
+                &mut self.substrate,
+                &self.interner,
+                &self.session,
+                &self.fog,
+                &mut self.lifecycle_test_events,
+                &mut self.houses,
+                &mut self.zone_grid,
+                &mut self.path_grid,
+                &self.structure_navigation_cells,
+                &mut self.resolved_terrain,
+                &mut self.overlay_grid,
+                &mut self.power_states,
+                &self.trigger_runtime,
+                id,
+                rules,
+                registry,
+            );
         }
         let mut frame = ModuleFrame::default();
         if crossing {

@@ -47,6 +47,7 @@ fn stock_scene(root: &std::path::Path) -> HeadlessScenario {
         tiberium_grows: true,
         multi_engineer: false,
         harvester_truce: false,
+        no_harvester_auto_attack: false,
         ally_change_allowed: true,
         bans: Default::default(),
         teams: None,
@@ -155,7 +156,7 @@ fn stock_plant_gain_and_sale_preserve_tank_debt_and_settle_current_price() {
             }
             let carrying_before = miner
                 .and_then(|id| sim.entities().get(id))
-                .and_then(|entity| entity.miner.as_ref())
+                .and_then(|entity| entity.miner())
                 .is_some_and(|miner| !miner.cargo().is_empty());
             let wallet = sim.houses[&owner].economy();
             let money_before = (wallet.credits(), wallet.spent_credits(), wallet.score());
@@ -271,7 +272,7 @@ fn stock_plant_gain_and_sale_preserve_tank_debt_and_settle_current_price() {
             if step < 11800 && carrying_before {
                 earned_income |= miner
                     .and_then(|id| sim.entities().get(id))
-                    .and_then(|entity| entity.miner.as_ref())
+                    .and_then(|entity| entity.miner())
                     .is_some_and(|miner| miner.cargo().is_empty())
                     && i64::from(wallet.credits()) + i64::from(wallet.spent_credits())
                         > gross_before;

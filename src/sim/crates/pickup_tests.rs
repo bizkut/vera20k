@@ -15,6 +15,7 @@ use crate::sim::combat::inviso_scatter::{RandomDirectionSnap, random_direction_c
 use crate::sim::crates::CrateSlot;
 use crate::sim::game_entity::GameEntity;
 use crate::sim::house_state::HouseState;
+use crate::sim::movement::force_track;
 use crate::sim::native_identity::native_identity_cursor;
 use crate::sim::native_identity::next_native_runtime_id;
 use crate::sim::overlay_grid::OverlayGrid;
@@ -609,7 +610,7 @@ fn cloak_crate_grants_foot_stealth_inside_the_strict_radius_and_then_falls_back(
         "Cloak spends no RNG"
     );
     assert!(
-        sim.entities().get(actor).unwrap().cloak.is_none(),
+        sim.entities().get(actor).unwrap().cloak().is_none(),
         "the grant starts no transition"
     );
     assert!(sounds(&rules, &sim).is_empty());
@@ -617,29 +618,17 @@ fn cloak_crate_grants_foot_stealth_inside_the_strict_radius_and_then_falls_back(
     let grid = path_grid_snapshot(&sim.path_grid);
     sim.advance_tick(&[], Some(&rules), grid.as_deref(), Some(&registry), 22);
     assert_eq!(
-        sim.entities()
-            .get(actor)
-            .unwrap()
-            .cloak
-            .as_ref()
-            .unwrap()
-            .state(),
+        sim.entities().get(actor).unwrap().cloak().unwrap().state(),
         1,
         "infantry also runs Foot cloak AI"
     );
     assert_eq!(
-        sim.entities()
-            .get(nearby)
-            .unwrap()
-            .cloak
-            .as_ref()
-            .unwrap()
-            .state(),
+        sim.entities().get(nearby).unwrap().cloak().unwrap().state(),
         1,
         "the gift ignores allegiance"
     );
     assert!(
-        sim.entities().get(boundary).unwrap().cloak.is_none(),
+        sim.entities().get(boundary).unwrap().cloak().is_none(),
         "exact radius is excluded"
     );
     place_registered_crate(&mut sim, &registry, CELL, POWERUP_CLOAK as u8);
@@ -1238,7 +1227,11 @@ fn heal_base_reaches_mobile_logic_members_and_the_zero_damage_receiver() {
     }
     let mut cloak = crate::sim::cloak_disguise::CloakRuntime::new(0);
     cloak.set_state_for_test(2);
-    sim.substrate.entities.get_mut(tank).unwrap().cloak = Some(Box::new(cloak));
+    sim.substrate
+        .entities
+        .get_mut(tank)
+        .unwrap()
+        .install_cloak(Some(Box::new(cloak)));
     let logic = vec![aircraft, 0, enemy, infantry, tank];
     set_logic_order_for_test(
         &mut sim.substrate,
@@ -1275,8 +1268,7 @@ fn heal_base_reaches_mobile_logic_members_and_the_zero_damage_receiver() {
             .entities
             .get(tank)
             .unwrap()
-            .cloak
-            .as_ref()
+            .cloak()
             .unwrap()
             .state(),
         // Installed Ares702819 ->1004AB50 resumes at 702823 for a zero result,
@@ -1370,22 +1362,34 @@ fn a_moving_tank_collects_heal_base_for_its_house() {
     assert_eq!([health(tank), health(own), health(theirs)], [300, 100, 25]);
 }
 
-/// Drive `Force_Track`'s false answer (`0x004B0D22`): a Unit crate on the
-/// supplied cell places the free vehicle, and the host drops the head it was
-/// installing instead of claiming the cell.
+/// Drive `Force_Track` onto a Unit crate (`0x004B0D1B`): the head stays and
+/// the pickup waits for the world (sim-scale deviation: native's false answer
+/// at `0x004B0D22` dropped the head). Applied, it places the free vehicle
+/// beside the cell the tank already claimed.
 #[test]
-fn force_track_onto_a_unit_crate_drops_the_head() {
+fn force_track_onto_a_unit_crate_keeps_the_head() {
     let (mut sim, rules, registry, owner, actor) = arena();
     place_registered_crate(&mut sim, &registry, (21, 22), POWERUP_UNIT as u8);
 
-    assert!(!sim.force_track(
+    assert!(force_track(
+        sim.playfield_bounds(),
+        sim.playfield_size_height(),
+        &mut sim.substrate,
+        &sim.path_grid,
+        &sim.resolved_terrain,
+        &sim.shared_cell_dummy,
+        sim.overlay_grid.as_ref(),
         actor,
         -1,
         DriveCoord::cell(21, 22, 0),
         &rules,
-        Some(&registry),
-        &mut crate::sim::world::FrameEffects::default()
+        Some(&registry)
     ));
+    assert!(
+        overlay_at(&sim, (21, 22)).is_some(),
+        "the crate waits for the world"
+    );
+    sim.apply_call_follow_ups(&rules, &mut crate::sim::world::FrameEffects::default());
 
     let tank = sim.substrate.entities.get(actor).unwrap();
     let drive = tank
@@ -1394,15 +1398,21 @@ fn force_track_onto_a_unit_crate_drops_the_head() {
         .and_then(|loco| loco.selected_drive_runtime())
         .and_then(|runtime| runtime.retained())
         .expect("Drive runtime");
-    assert_eq!(drive.head_to(), None, "the head is dropped again");
-    assert!(!drive.track_valid());
-    let free = sim
+    assert_eq!(
+        drive.head_to(),
+        Some(DriveCoord::cell(21, 22, 0)),
+        "the head stays"
+    );
+    assert!(drive.track_valid());
+    let free: Vec<_> = sim
         .substrate
         .entities
         .values()
         .filter(|entity| entity.owner() == owner && entity.stable_id() != actor)
-        .count();
-    assert_eq!(free, 1, "the free vehicle stands on the crate cell");
+        .map(|entity| (entity.position.rx(), entity.position.ry()))
+        .collect();
+    assert_eq!(free.len(), 1, "the free vehicle");
+    assert_ne!(free[0], (21, 22), "beside the cell the tank claimed");
     assert_eq!(overlay_at(&sim, (21, 22)), None);
 }
 

@@ -38,6 +38,11 @@ use crate::sim::ares_tiberium::overlay_chain_reacts;
 use crate::sim::entity_store::EntityStore;
 use crate::sim::light_sources::publish_cell_lighting_levels;
 use crate::sim::native_identity::next_native_runtime_id;
+use crate::sim::particles::spawn::maintain_damage_smoke_after_receive;
+use crate::sim::superweapon::SuperWeapons;
+use crate::sim::vision::FogState;
+use crate::sim::world::CallFollowUps;
+use crate::sim::world::client_world;
 use crate::sim::world::damage_consequences::commit_work_pending;
 use crate::sim::world::sim_house_ownership::owner_is_human;
 use crate::sim::world::sim_navigation_rebuild::rebuild_dynamic_navigation;
@@ -119,7 +124,24 @@ impl Simulation {
     ) {
         match stage {
             crate::sim::combat::FatalLifecycleStage::MaintainDamageSmoke { state } => {
-                self.maintain_damage_smoke_after_receive(stable_id, state, rules);
+                maintain_damage_smoke_after_receive(
+                    &mut self.substrate,
+                    &self.interner,
+                    &mut self.terrain_objects,
+                    &mut self.scenario_rng,
+                    &mut self.native_unique_ids,
+                    &mut self.lifecycle_test_events,
+                    &mut self.projectiles,
+                    &mut self.waves,
+                    &self.effect_anims,
+                    &self.resolved_terrain,
+                    &self.shared_cell_dummy,
+                    self.smudge_grid.as_ref(),
+                    &mut self.alpha_shapes,
+                    stable_id,
+                    state,
+                    rules,
+                );
             }
             crate::sim::combat::FatalLifecycleStage::BeforeBuildingDestruction => {
                 // Building442625..44264C, after Techno701900 has completed
@@ -268,8 +290,22 @@ impl Simulation {
         }
         // A visit that holds no target emits nothing, so its transaction would
         // commit nothing: it ends here (VERA-only, results unchanged).
-        if crate::sim::combat::world_fire::visit_without_target(self, &visit, rules, frame_effects)
-        {
+        if crate::sim::combat::world_fire::visit_without_target(
+            &mut self.substrate.entities,
+            &self.interner,
+            &self.terrain_objects,
+            &self.session,
+            &mut self.main_rng,
+            &self.fog,
+            &self.house_alliances,
+            &mut self.sound_events,
+            &self.houses,
+            self.resolved_terrain.as_ref(),
+            &self.super_weapons,
+            &visit,
+            rules,
+            frame_effects,
+        ) {
             return self.commit_no_fire(rules, frame_effects);
         }
         let mut run =
@@ -1064,36 +1100,59 @@ impl Simulation {
     /// passes the Health field itself; this uses the shared bridge_ground stock
     /// C4Warhead=Super fatal-path quotient, not general aliased packet
     /// support: override-only early damage-pointer writes remain outside it.
-    pub fn receive_own_health_c4(
-        &mut self,
-        id: u64,
-        rules: &RuleSet,
-        overlay_registry: Option<&crate::rules::overlay_types::OverlayTypeRegistry>,
-        frame_effects: &mut FrameEffects<'_>,
-    ) {
-        let Some(health) = self.substrate.entities.get(id).map(|e| e.health.current()) else {
-            return;
-        };
-        let warhead = self.interner.intern(&rules.bridge_warheads.c4_name);
-        self.commit_direct_damage_receiver(
+    /// Tests only: it leaves the damage for
+    /// [`Simulation::apply_call_follow_ups_for_test`].
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn receive_own_health_c4(&mut self, id: u64, rules: &RuleSet) {
+        receive_own_health_c4(
+            &self.substrate.entities,
+            &mut self.substrate.call_follow_ups,
+            &mut self.interner,
+            id,
             rules,
-            overlay_registry,
-            crate::sim::combat::EntityDamageEvent::direct_receiver(
-                id,
-                health,
-                0,
-                crate::sim::combat::RAD_NO_ATTACKER,
-                None,
-                warhead,
-                crate::sim::combat::ReceiverCallFlags {
-                    ignore_defenses: true,
-                    arg6: true,
-                },
-            ),
-            frame_effects,
-        );
+        )
     }
+}
 
+/// `ReceiveDamage(&Health, 0, C4Warhead=, NULL, 1, 1, NULL)` (vt+0x16C):
+/// the self-destruct that ends a locomotor's owner when it has nowhere
+/// to go, in Fly's Stop_Moving (`0x004CD0CD`) and landing retry
+/// (`0x004CEBC7`), Jumpjet's Stop_Moving (`0x0054B6B6`), and Tunnel's
+/// Stop_Moving (`0x00728C00`) and ProcessDigging (`0x00729580`). Native
+/// passes the Health field itself; this uses the shared bridge_ground stock
+/// C4Warhead=Super fatal-path quotient, not general aliased packet
+/// support: override-only early damage-pointer writes remain outside it.
+pub fn receive_own_health_c4(
+    entities: &EntityStore,
+    call_follow_ups: &mut CallFollowUps,
+    interner: &mut StringInterner,
+    id: u64,
+    rules: &RuleSet,
+) {
+    let Some(health) = entities.get(id).map(|e| e.health.current()) else {
+        return;
+    };
+    let warhead = interner.intern(&rules.bridge_warheads.c4_name);
+    // The damage is this call's only act: left for the world caller
+    // ([`super::CallFollowUp::Damage`]), which commits it right after
+    // this returns.
+    call_follow_ups.damage(super::DamageNote::Object(
+        crate::sim::combat::EntityDamageEvent::direct_receiver(
+            id,
+            health,
+            0,
+            crate::sim::combat::RAD_NO_ATTACKER,
+            None,
+            warhead,
+            crate::sim::combat::ReceiverCallFlags {
+                ignore_defenses: true,
+                arg6: true,
+            },
+        ),
+    ));
+}
+
+impl Simulation {
     /// Terrain counterpart of a direct object receiver. Native bridge fallout
     /// forces Object damage, while Terrain's Wood/Immune gate still applies.
     pub(crate) fn commit_direct_terrain_damage_receiver(
@@ -1197,51 +1256,103 @@ impl Simulation {
         )
         .commit(self, rules, frame_effects)
     }
+}
 
-    /// HouseClass::NotifyUnderAttack4F93E0 submits its radar/EVA/Voc before
-    /// the dynamic House Tag walk4F95D4. Callbacks may change alliances or
-    /// client admission state, so both selection and delivery precede them.
-    pub(crate) fn notify_house_under_attack(
-        &mut self,
-        event: crate::sim::combat::UnderAttackEvent,
-        rules: &RuleSet,
-        effects: &mut FrameEffects<'_>,
-    ) {
-        self.submit_under_attack_warning(event, rules, effects);
-        self.raise_house_attacked_tags(event.owner, rules, Some(rules.overlay_registry()), effects);
-    }
+/// HouseClass::NotifyUnderAttack4F93E0 submits its radar/EVA/Voc before
+/// the dynamic House Tag walk4F95D4. Callbacks may change alliances or
+/// client admission state, so both selection and delivery precede them.
+/// The walk ends the call: left for the world caller
+/// ([`crate::sim::trigger_runtime::TagNote::HouseAttacked`]), which raises
+/// it right after this returns.
+pub(crate) fn notify_house_under_attack(
+    entities: &EntityStore,
+    call_follow_ups: &mut CallFollowUps,
+    interner: &StringInterner,
+    session: &ScenarioSession,
+    fog: &FogState,
+    alliances: &HouseAlliances,
+    sounds: &mut crate::sim::world::FrameChannel<crate::sim::world::SimSoundEvent>,
+    houses: &Houses,
+    terrain: Option<&ResolvedTerrainGrid>,
+    super_weapons: &SuperWeapons,
+    event: crate::sim::combat::UnderAttackEvent,
+    rules: &RuleSet,
+    effects: &mut FrameEffects<'_>,
+) {
+    submit_under_attack_warning(
+        entities,
+        interner,
+        session,
+        fog,
+        alliances,
+        &mut *sounds,
+        houses,
+        terrain,
+        super_weapons,
+        event,
+        rules,
+        effects,
+    );
+    call_follow_ups.tag(crate::sim::trigger_runtime::TagNote::HouseAttacked(
+        event.owner,
+    ));
+}
 
-    /// Unit73851D/738530 and Temporal71B04C/71B05F submit radar/EVA before
-    /// returning to their caller. House4F93E0 reaches the same boundary before
-    /// its Tags. A later AoE receiver must not overtake this warning.
-    pub(crate) fn submit_under_attack_warning(
-        &mut self,
-        event: crate::sim::combat::UnderAttackEvent,
-        rules: &RuleSet,
-        effects: &mut FrameEffects<'_>,
-    ) {
-        Self::dispatch_under_attack_events(
-            &self.interner,
-            &self.session,
-            &self.house_alliances,
-            &mut self.sound_events,
-            &self.houses,
-            &[event],
+/// Unit73851D/738530 and Temporal71B04C/71B05F submit radar/EVA before
+/// returning to their caller. House4F93E0 reaches the same boundary before
+/// its Tags. A later AoE receiver must not overtake this warning.
+pub(crate) fn submit_under_attack_warning(
+    entities: &EntityStore,
+    interner: &StringInterner,
+    session: &ScenarioSession,
+    fog: &FogState,
+    alliances: &HouseAlliances,
+    sounds: &mut crate::sim::world::FrameChannel<crate::sim::world::SimSoundEvent>,
+    houses: &Houses,
+    terrain: Option<&ResolvedTerrainGrid>,
+    super_weapons: &SuperWeapons,
+    event: crate::sim::combat::UnderAttackEvent,
+    rules: &RuleSet,
+    effects: &mut FrameEffects<'_>,
+) {
+    crate::sim::world::Simulation::dispatch_under_attack_events(
+        interner,
+        session,
+        alliances,
+        &mut *sounds,
+        houses,
+        &[event],
+        rules,
+    );
+    // Unit7384D8 and Temporal71B009 compare Owner with PlayerPtr before
+    // entering their radar/EVA block. Keep all-owner producer facts for
+    // replay, but only the reached local Unit call consumes this prefix.
+    // HouseNotify can also warn a local ally of a nonlocal building.
+    let building_warning = matches!(
+        event.line,
+        crate::sim::combat::UnderAttackLine::House { .. }
+    );
+    if building_warning || session.current_house() == Some(event.owner) {
+        effects.flush_sound(
+            || {
+                client_world(
+                    session,
+                    interner,
+                    houses,
+                    alliances,
+                    fog,
+                    terrain,
+                    entities,
+                    &*sounds,
+                    super_weapons,
+                )
+            },
             rules,
         );
-        // Unit7384D8 and Temporal71B009 compare Owner with PlayerPtr before
-        // entering their radar/EVA block. Keep all-owner producer facts for
-        // replay, but only the reached local Unit call consumes this prefix.
-        // HouseNotify can also warn a local ally of a nonlocal building.
-        let building_warning = matches!(
-            event.line,
-            crate::sim::combat::UnderAttackLine::House { .. }
-        );
-        if building_warning || self.session.current_house() == Some(event.owner) {
-            effects.flush_sound(self, rules);
-        }
     }
+}
 
+impl Simulation {
     /// `HouseClass::NotifyUnderAttack @ 0x004F93E0` for a building warning,
     /// plus the ore-miner pings ([`crate::sim::combat::UnderAttackLine`]).
     ///

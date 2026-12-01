@@ -14,6 +14,7 @@ use crate::sim::command::{Command, CommandEnvelope};
 use crate::sim::docking::bunker_install::BunkerState;
 use crate::sim::docking::bunker_link::BunkerLink;
 use crate::sim::house_state::HouseState;
+use crate::sim::movement::ground_pose::foot_set_location_marked;
 use crate::sim::passenger::PassengerRole;
 use crate::sim::pathfinding::PathGrid;
 use crate::sim::team_script_vm::team_can_add;
@@ -181,7 +182,22 @@ fn can_load(sim: &mut Simulation, rules: &RuleSet, from: u64, building: u64) -> 
 }
 
 fn seek(sim: &mut Simulation, rules: &RuleSet, id: u64) -> bool {
-    sim.foot_enter_bio_reactor(id, rules, &mut FrameEffects::default())
+    let found = foot_enter_bio_reactor(
+        &mut sim.substrate,
+        &sim.interner,
+        &sim.terrain_objects,
+        &sim.session,
+        &sim.house_alliances,
+        &mut sim.lifecycle_test_events,
+        &sim.houses,
+        sim.resolved_terrain.as_ref(),
+        sim.overlay_grid.as_ref(),
+        &sim.ares_tunnels,
+        id,
+        rules,
+    );
+    sim.apply_call_follow_ups_for_test(rules);
+    found
 }
 
 fn entity(sim: &Simulation, id: u64) -> &GameEntity {
@@ -515,13 +531,13 @@ fn an_absorber_refuses_a_controller() {
         .entities
         .get_mut(controller)
         .unwrap()
-        .capture_manager = Some(Box::new(
-        crate::sim::capture_manager::CaptureManagerState::with_victims_for_test(
-            1,
-            false,
-            &[captive],
-        ),
-    ));
+        .install_capture_manager(Box::new(
+            crate::sim::capture_manager::CaptureManagerState::with_victims_for_test(
+                1,
+                false,
+                &[captive],
+            ),
+        ));
 
     assert_eq!(
         can_load(&mut sim, &rules, controller, reactor),
@@ -1705,7 +1721,27 @@ fn a_full_bio_reactor_takes_an_arriving_contact() {
         Some(reactor)
     );
     absorb(&mut sim, &rules, reactor, 5);
-    sim.foot_set_location_marked(foot, cell_centre(16, 10), &rules, None);
+    foot_set_location_marked(
+        sim.playfield_bounds(),
+        sim.object_placement_scope_depth(),
+        &mut sim.substrate,
+        &sim.interner,
+        &sim.session,
+        &sim.fog,
+        &mut sim.lifecycle_test_events,
+        &mut sim.houses,
+        &mut sim.zone_grid,
+        &mut sim.path_grid,
+        &sim.structure_navigation_cells,
+        &mut sim.resolved_terrain,
+        &mut sim.overlay_grid,
+        &mut sim.power_states,
+        &sim.trigger_runtime,
+        foot,
+        cell_centre(16, 10),
+        &rules,
+        None,
+    );
 
     sim.per_cell_process(
         foot,
@@ -1758,7 +1794,27 @@ fn a_unit_absorber_takes_a_unit_arriving_on_its_foundation() {
         entity(&sim, tank).mission.effective(),
         MissionId::from_known(MissionType::Enter)
     );
-    sim.foot_set_location_marked(tank, cell_centre(16, 10), &rules, None);
+    foot_set_location_marked(
+        sim.playfield_bounds(),
+        sim.object_placement_scope_depth(),
+        &mut sim.substrate,
+        &sim.interner,
+        &sim.session,
+        &sim.fog,
+        &mut sim.lifecycle_test_events,
+        &mut sim.houses,
+        &mut sim.zone_grid,
+        &mut sim.path_grid,
+        &sim.structure_navigation_cells,
+        &mut sim.resolved_terrain,
+        &mut sim.overlay_grid,
+        &mut sim.power_states,
+        &sim.trigger_runtime,
+        tank,
+        cell_centre(16, 10),
+        &rules,
+        None,
+    );
 
     sim.per_cell_process(
         tank,

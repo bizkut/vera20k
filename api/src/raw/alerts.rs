@@ -43,7 +43,10 @@ pub(crate) fn frame_alerts(
     let mut frame = FrameAlerts {
         sim,
         rules,
-        viewer: Viewer::new(sim, sim.houses().order().get(seat as usize).copied()),
+        viewer: Viewer::new(
+            sim.client_world(),
+            sim.houses().order().get(seat as usize).copied(),
+        ),
         game_loop,
         ares: rules.ares_form(),
         alerts: Vec::new(),

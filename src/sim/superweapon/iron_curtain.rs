@@ -60,16 +60,17 @@
 mod tests;
 
 use crate::map::entities::EntityCategory;
-use crate::rules::overlay_types::OverlayTypeRegistry;
 use crate::rules::ruleset::RuleSet;
 #[cfg(any(test, feature = "test-support"))]
 use crate::sim::combat::EntityDamageEvent;
 use crate::sim::intern::InternedId;
+use crate::sim::intern::StringInterner;
 use crate::sim::movement::locomotor::MovementLayer;
 use crate::sim::radar::{RadarEventRequest, RadarEventType};
 use crate::sim::superweapon::cell_grid::{live_successor, native_cells_3x3, selected_cell_list};
 use crate::sim::superweapon::invulnerability::{InvulnKind, techno_iron_curtain};
 use crate::sim::world::FrameEffects;
+use crate::sim::world::ObjectSubstrate;
 use crate::sim::world::{SimSoundEvent, Simulation};
 
 /// What [`launch`] called, in the oracle's terms (observation only).
@@ -111,7 +112,6 @@ pub(crate) fn launch(
     target_rx: u16,
     target_ry: u16,
     sw_type: InternedId,
-    overlay_registry: Option<&OverlayTypeRegistry>,
     frame_effects: &mut FrameEffects<'_>,
 ) -> bool {
     if !super::is_charged(&sim.super_weapons, owner, sw_type) {
@@ -184,13 +184,13 @@ pub(crate) fn launch(
                 curtain_object(
                     sim,
                     rules,
-                    overlay_registry,
                     id,
                     category,
                     Some(owner),
                     rules.general.iron_curtain_duration,
                     frame_effects,
                 );
+                sim.apply_call_follow_ups(rules, frame_effects);
                 curtained += 1;
             }
             next = live_successor(
@@ -224,7 +224,6 @@ pub(crate) fn at_waypoint(
     sim: &mut Simulation,
     rules: &RuleSet,
     waypoint: i32,
-    overlay_registry: Option<&OverlayTypeRegistry>,
     frame_effects: &mut FrameEffects<'_>,
 ) -> bool {
     let Some(cell) = sim.session.waypoint_cell(waypoint) else {
@@ -295,13 +294,13 @@ pub(crate) fn at_waypoint(
                 curtain_object(
                     sim,
                     rules,
-                    overlay_registry,
                     id,
                     category,
                     None,
                     rules.general.iron_curtain_duration,
                     frame_effects,
                 );
+                sim.apply_call_follow_ups(rules, frame_effects);
             }
             next = live_successor(
                 &sim.substrate.occupancy,
@@ -323,7 +322,6 @@ pub(crate) fn at_waypoint(
 pub(crate) fn curtain_object(
     sim: &mut Simulation,
     rules: &RuleSet,
-    overlay_registry: Option<&OverlayTypeRegistry>,
     id: u64,
     category: EntityCategory,
     house: Option<InternedId>,
@@ -362,32 +360,30 @@ pub(crate) fn curtain_object(
                     }
                     (crate::rules::invulnerability_rules::IronCurtainEffect::Kill, warhead) => {
                         receive_strength_as_c4(
-                            sim,
+                            &mut sim.substrate,
+                            &mut sim.interner,
                             rules,
-                            overlay_registry,
                             id,
                             warhead.as_deref(),
                             house,
                             true,
-                            frame_effects,
                         )
                     }
                 }
             }
             #[cfg(not(feature = "phobos"))]
             receive_strength_as_c4(
-                sim,
+                &mut sim.substrate,
+                &mut sim.interner,
                 rules,
-                overlay_registry,
                 id,
                 None,
                 house,
                 true,
-                frame_effects,
             )
         }
         EntityCategory::Unit | EntityCategory::Aircraft => {
-            foot_iron_curtain(sim, rules, overlay_registry, id, duration, frame_effects)
+            foot_iron_curtain(sim, rules, id, duration, frame_effects)
         }
         _ => {
             let frame = sim.session.binary_frame();
@@ -418,7 +414,6 @@ pub(crate) fn curtain_object(
 fn foot_iron_curtain(
     sim: &mut Simulation,
     rules: &RuleSet,
-    overlay_registry: Option<&OverlayTypeRegistry>,
     id: u64,
     duration: i32,
     frame_effects: &mut FrameEffects<'_>,
@@ -447,14 +442,13 @@ fn foot_iron_curtain(
                 (crate::rules::invulnerability_rules::IronCurtainEffect::Ignore, _) => return,
                 (crate::rules::invulnerability_rules::IronCurtainEffect::Kill, warhead) => {
                     receive_strength_as_c4(
-                        sim,
+                        &mut sim.substrate,
+                        &mut sim.interner,
                         rules,
-                        overlay_registry,
                         id,
                         warhead.as_deref(),
                         None,
                         false,
-                        frame_effects,
                     );
                     return;
                 }
@@ -466,14 +460,13 @@ fn foot_iron_curtain(
         #[cfg(not(feature = "phobos"))]
         {
             receive_strength_as_c4(
-                sim,
+                &mut sim.substrate,
+                &mut sim.interner,
                 rules,
-                overlay_registry,
                 id,
                 None,
                 None,
                 false,
-                frame_effects,
             );
             return;
         }
@@ -486,12 +479,14 @@ fn foot_iron_curtain(
     {
         #[cfg(any(test, feature = "test-support"))]
         observe(Observed::ExitUnit(eater));
-        sim.parasite_force_release(
+        crate::sim::combat::parasite::parasite_force_release(
+            &mut sim.substrate.entities,
+            &mut sim.substrate.call_follow_ups,
+            sim.session.binary_frame(),
             eater,
             crate::sim::combat::parasite::FORCED_RELEASE_SUPPRESSION_FRAMES,
-            rules,
-            frame_effects,
         );
+        sim.apply_call_follow_ups(rules, frame_effects);
     }
     let frame = sim.session.binary_frame();
     if let Some(entity) = sim.substrate.entities.get_mut(id) {
@@ -549,20 +544,22 @@ fn organic_curtain_outcome(
 /// (`0x00522600..0x00522632`) ignores defenses and names the launching house;
 /// FootClass's Organic arm (`0x004DEAF8..0x004DEB2B`) does neither. The
 /// shared receiver owns the death, its attribution and its announcement.
+///
+/// Left for the world caller ([`crate::sim::world::DamageNote`]): it is the
+/// last act of [`curtain_object`], whose callers commit it on its return.
 fn receive_strength_as_c4(
-    sim: &mut Simulation,
+    substrate: &mut ObjectSubstrate,
+    interner: &mut StringInterner,
     rules: &RuleSet,
-    overlay_registry: Option<&OverlayTypeRegistry>,
     id: u64,
     warhead: Option<&str>,
     house: Option<InternedId>,
     ignore_defenses: bool,
-    frame_effects: &mut FrameEffects<'_>,
 ) {
     let warhead = warhead.unwrap_or(&rules.bridge_warheads.c4_name);
     let Some(event) = super::strength_receiver_event(
-        &mut sim.interner,
-        &sim.substrate,
+        &mut *interner,
+        &*substrate,
         rules,
         id,
         warhead,
@@ -573,5 +570,7 @@ fn receive_strength_as_c4(
     };
     #[cfg(any(test, feature = "test-support"))]
     observe(Observed::ReceiveDamage(event));
-    sim.commit_direct_damage_receiver(rules, overlay_registry, event, frame_effects);
+    substrate
+        .call_follow_ups
+        .damage(crate::sim::world::DamageNote::Object(event));
 }

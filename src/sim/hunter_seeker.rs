@@ -3,11 +3,18 @@
 use crate::map::resolved_terrain::SharedCellDummy;
 use crate::sim::cell_rect::PlayfieldBounds;
 use crate::sim::entity_store::EntityStore;
+use crate::sim::house_diplomacy::HouseAlliances;
+use crate::sim::houses::Houses;
 use crate::sim::intern::InternedId;
 use crate::sim::intern::StringInterner;
+use crate::sim::mission::authority::leave_target_represented;
+use crate::sim::overlay_grid::OverlayGrid;
+use crate::sim::rng::SimRng;
+use crate::sim::scenario_session::ScenarioSession;
 use crate::sim::superweapon::ares_house_relation;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::voxel_anim::VoxelAnimStore;
+use crate::sim::world::CallFollowUps;
 use crate::sim::world::effective_shared_cell_dummy;
 use crate::sim::world::map_coordinates_legal;
 
@@ -21,159 +28,174 @@ pub(crate) struct AttachedSuper {
     pub sw_type: InternedId,
 }
 
-impl crate::sim::world::Simulation {
-    /// Fly Acquire_Hunter_Seeker_Target (Ares 0x1004D770), delegated to
-    /// TechnoExt::AcquireHunterSeekerTarget 0x10042E40..0x10043171. Installed
-    /// 3.0 also excludes zero HP, out-of-playfield, invulnerable/warped targets;
-    /// older public Ares source lacks those gates.
-    pub(crate) fn acquire_hunter_seeker_target(
-        &mut self,
-        id: u64,
-        rules: &crate::rules::ruleset::RuleSet,
-        effects: &mut crate::sim::world::FrameEffects<'_>,
-    ) -> bool {
-        use crate::map::entities::EntityCategory;
-        use crate::rules::locomotor_type::LocomotorKind;
-        use crate::rules::superweapon_targeting::{HouseMask, TargetMask};
-        use crate::sim::combat::TargetKind;
-        let Some(hunter) = self.substrate.entities.get(id) else {
-            return false;
-        };
-        // Other locomotors' virtual method is a no-op, even when the SW uses
-        // them as a helper. Do not turn stationary helper units into seekers.
-        if hunter.attack_target.target().is_some()
-            || hunter
-                .locomotor
-                .as_ref()
-                .is_none_or(|l| l.active_kind() != LocomotorKind::Fly)
-        {
-            return false;
-        }
-        let origin = hunter.ares_super_weapon();
-        let source = origin.map_or(hunter.owner(), |origin| origin.owner);
-        let Some(house) = self.houses.get(&source) else {
-            return false;
-        };
-        let settings = origin
-            .and_then(|origin| rules.super_weapon(self.interner.resolve(origin.sw_type)))
-            .and_then(|sw| sw.hunter_seeker.as_ref());
-        let policy = origin
-            .and_then(|origin| rules.super_weapon_metadata(self.interner.resolve(origin.sw_type)))
-            .map(|metadata| metadata.targeting());
-        // Ares AcquireHunterSeekerTarget 10042E40..10043171: the AI may
-        // substitute its designated enemy for AffectsHouse. Human launches
-        // may prune the pool to nonpassive Houses unless RandomOnly plays.
-        let rules_policy = self.session.rule_policy();
-        let human = house.is_controlled_by_human(rules_policy);
-        let directed = rules_policy.uses_directed_hunter_seeker_targeting();
-        let designated_enemy = if !human && directed {
-            house.enemy_house()
+/// Fly Acquire_Hunter_Seeker_Target (Ares 0x1004D770), delegated to
+/// TechnoExt::AcquireHunterSeekerTarget 0x10042E40..0x10043171. Installed
+/// 3.0 also excludes zero HP, out-of-playfield, invulnerable/warped targets;
+/// older public Ares source lacks those gates.
+pub(crate) fn acquire_hunter_seeker_target(
+    entities: &EntityStore,
+    call_follow_ups: &mut CallFollowUps,
+    voxel_anims: &VoxelAnimStore,
+    interner: &StringInterner,
+    terrain_objects: &TerrainObjectStore,
+    session: &ScenarioSession,
+    rng: &mut SimRng,
+    alliances: &HouseAlliances,
+    houses: &Houses,
+    resolved_terrain: Option<&crate::map::resolved_terrain::ResolvedTerrainGrid>,
+    overlays: Option<&OverlayGrid>,
+    id: u64,
+    rules: &crate::rules::ruleset::RuleSet,
+) -> bool {
+    use crate::map::entities::EntityCategory;
+    use crate::rules::locomotor_type::LocomotorKind;
+    use crate::rules::superweapon_targeting::{HouseMask, TargetMask};
+    use crate::sim::combat::TargetKind;
+    let Some(hunter) = entities.get(id) else {
+        return false;
+    };
+    // Other locomotors' virtual method is a no-op, even when the SW uses
+    // them as a helper. Do not turn stationary helper units into seekers.
+    if hunter.attack_target.target().is_some()
+        || hunter
+            .locomotor
+            .as_ref()
+            .is_none_or(|l| l.active_kind() != LocomotorKind::Fly)
+    {
+        return false;
+    }
+    let origin = hunter.ares_super_weapon();
+    let source = origin.map_or(hunter.owner(), |origin| origin.owner);
+    let Some(house) = houses.get(&source) else {
+        return false;
+    };
+    let settings = origin
+        .and_then(|origin| rules.super_weapon(interner.resolve(origin.sw_type)))
+        .and_then(|sw| sw.hunter_seeker.as_ref());
+    let policy = origin
+        .and_then(|origin| rules.super_weapon_metadata(interner.resolve(origin.sw_type)))
+        .map(|metadata| metadata.targeting());
+    // Ares AcquireHunterSeekerTarget 10042E40..10043171: the AI may
+    // substitute its designated enemy for AffectsHouse. Human launches
+    // may prune the pool to nonpassive Houses unless RandomOnly plays.
+    let rules_policy = session.rule_policy();
+    let human = house.is_controlled_by_human(rules_policy);
+    let directed = rules_policy.uses_directed_hunter_seeker_targeting();
+    let designated_enemy = if !human && directed {
+        house.enemy_house()
+    } else {
+        None
+    };
+    let prefer_players = human && directed && settings.is_none_or(|s| !s.random_only);
+    let mut preferred = false;
+    let mut candidates = Vec::new();
+    // EntityStore preserves TechnoClass::Array's construction order.
+    for candidate in entities.values() {
+        if if let Some(enemy) = designated_enemy {
+            candidate.owner() != enemy
         } else {
-            None
+            !policy
+                .map_or(HouseMask::ENEMIES, |p| p.affects_house())
+                .intersects(ares_house_relation(
+                    interner,
+                    alliances,
+                    source,
+                    candidate.owner(),
+                ))
+        } {
+            continue;
+        }
+        if candidate.health.current() <= 0
+            || candidate.lifecycle.in_limbo()
+            || !candidate.is_object_alive()
+            || !candidate.in_playfield()
+            || candidate.is_warped_out() // Ares 3.0 10043030..1004303A, vt+1D4
+            || crate::sim::superweapon::invulnerability::is_invulnerable(
+                candidate.invulnerability.as_ref(),
+                session.binary_frame(),
+            )
+        {
+            continue;
+        }
+        let Some(ty) = interner.object_type(candidate.type_ref(), rules) else {
+            continue;
         };
-        let prefer_players = human && directed && settings.is_none_or(|s| !s.random_only);
-        let mut preferred = false;
-        let mut candidates = Vec::new();
-        // EntityStore preserves TechnoClass::Array's construction order.
-        for candidate in self.substrate.entities.values() {
-            if if let Some(enemy) = designated_enemy {
-                candidate.owner() != enemy
-            } else {
-                !policy
-                    .map_or(HouseMask::ENEMIES, |p| p.affects_house())
-                    .intersects(ares_house_relation(
-                        &self.interner,
-                        &self.house_alliances,
-                        source,
-                        candidate.owner(),
-                    ))
-            } {
-                continue;
-            }
-            if candidate.health.current() <= 0
-                || candidate.lifecycle.in_limbo()
-                || !candidate.is_object_alive()
-                || !candidate.in_playfield()
-                || candidate.is_warped_out() // Ares 3.0 10043030..1004303A, vt+1D4
-                || crate::sim::superweapon::invulnerability::is_invulnerable(
-                    candidate.invulnerability.as_ref(),
-                    self.session.binary_frame(),
-                )
-            {
-                continue;
-            }
-            let Some(ty) = self.interner.object_type(candidate.type_ref(), rules) else {
-                continue;
-            };
-            if ty.invisible
-                || !ty.legal_target
-                || ty.hunter_seeker_ignored()
-                || (self.session.harvester_immune()
-                    && candidate.category() == EntityCategory::Unit
-                    && ty.harvester)
-            {
-                continue;
-            }
-            if let Some(policy) = policy {
-                let mask = policy.affects_target();
-                if mask.intersects(TargetMask::ALL_CELLS) {
-                    let water = self
-                        .resolved_terrain
-                        .as_ref()
-                        .and_then(|terrain| {
-                            terrain.cell(candidate.position.rx(), candidate.position.ry())
-                        })
-                        .is_some_and(|cell| {
-                            cell.land_type
-                                == crate::rules::terrain_rules::LandType::Water.as_index()
-                        });
-                    if !mask.intersects(if water {
-                        TargetMask::WATER
-                    } else {
-                        TargetMask::LAND
-                    }) {
-                        continue;
-                    }
-                }
-                let category = match candidate.category() {
-                    EntityCategory::Infantry => TargetMask::INFANTRY,
-                    EntityCategory::Structure => TargetMask::BUILDING,
-                    EntityCategory::Unit | EntityCategory::Aircraft => TargetMask::UNIT,
-                };
-                if mask.intersects(TargetMask::ALL_CONTENTS) && !mask.intersects(category) {
+        if ty.invisible
+            || !ty.legal_target
+            || ty.hunter_seeker_ignored()
+            || (session.harvester_immune()
+                && candidate.category() == EntityCategory::Unit
+                && ty.harvester)
+            // VERA: No Harvester Auto-Attack spares its harvesters here
+            // too (`docs/no-harvester-auto-attack.md`).
+            || session
+                .no_harvester_auto_attack_spares(candidate.category(), ty)
+        {
+            continue;
+        }
+        if let Some(policy) = policy {
+            let mask = policy.affects_target();
+            if mask.intersects(TargetMask::ALL_CELLS) {
+                let water = resolved_terrain
+                    .and_then(|terrain| {
+                        terrain.cell(candidate.position.rx(), candidate.position.ry())
+                    })
+                    .is_some_and(|cell| {
+                        cell.land_type == crate::rules::terrain_rules::LandType::Water.as_index()
+                    });
+                if !mask.intersects(if water {
+                    TargetMask::WATER
+                } else {
+                    TargetMask::LAND
+                }) {
                     continue;
                 }
             }
-            let player = prefer_players
-                && self
-                    .houses
-                    .get(&candidate.owner())
-                    .is_some_and(|h| !h.multiplay_passive());
-            if player && !preferred {
-                candidates.clear();
-                preferred = true;
-            }
-            if player || !preferred {
-                candidates.push(candidate.stable_id());
+            let category = match candidate.category() {
+                EntityCategory::Infantry => TargetMask::INFANTRY,
+                EntityCategory::Structure => TargetMask::BUILDING,
+                EntityCategory::Unit | EntityCategory::Aircraft => TargetMask::UNIT,
+            };
+            if mask.intersects(TargetMask::ALL_CONTENTS) && !mask.intersects(category) {
+                continue;
             }
         }
-        if candidates.is_empty() {
-            return false;
+        let player = prefer_players
+            && houses
+                .get(&candidate.owner())
+                .is_some_and(|h| !h.multiplay_passive());
+        if player && !preferred {
+            candidates.clear();
+            preferred = true;
         }
-        // One inclusive Scenario RandomRanged (65C7E0); a one-element pool
-        // returns at min == max (je 65C889) without drawing.
-        let picked = self
-            .scenario_rng
-            .next_range_i32_inclusive(0, candidates.len() as i32 - 1);
-        self.assign_target_represented(
-            id,
-            Some(TargetKind::Entity(candidates[picked as usize])),
-            rules,
-            effects,
-        )
-        .expect("live Fly target setter");
-        true
+        if player || !preferred {
+            candidates.push(candidate.stable_id());
+        }
     }
+    if candidates.is_empty() {
+        return false;
+    }
+    // One inclusive Scenario RandomRanged (65C7E0); a one-element pool
+    // returns at min == max (je 65C889) without drawing.
+    let picked = rng.next_range_i32_inclusive(0, candidates.len() as i32 - 1);
+    leave_target_represented(
+        entities,
+        call_follow_ups,
+        voxel_anims,
+        interner,
+        terrain_objects,
+        session,
+        alliances,
+        houses,
+        resolved_terrain,
+        overlays,
+        id,
+        Some(TargetKind::Entity(candidates[picked as usize])),
+        rules,
+        false,
+    )
+    .expect("live Fly target setter");
+    true
 }
 
 /// What the Ares Horizontal_Step hook (1004DC30, hook 0x4CF3D0) leaves the
@@ -459,93 +481,79 @@ pub(crate) fn ares_hunter_seeker_height(
     }
 }
 
-impl crate::sim::world::Simulation {
-    /// 1004DC30's detonation arm: the Techno Target and then the hunter take
-    /// its weapon 0's Damage with its Warhead through ReceiveDamage (vt+0x16C,
-    /// distance 0, IgnoreDefenses, the hunter as the Target's attacker and
-    /// none for its own), then the C4 flash (`0x0048A620`) and
-    /// Apply_area_damage of the weapon's Damage and Warhead at the hunter.
-    pub(crate) fn ares_hunter_seeker_detonate(
-        &mut self,
-        id: u64,
-        rules: &crate::rules::ruleset::RuleSet,
-        registry: Option<&crate::rules::overlay_types::OverlayTypeRegistry>,
-        effects: &mut crate::sim::world::FrameEffects<'_>,
-    ) {
-        let Some((damage, warhead)) =
-            hunter_seeker_weapon(&self.substrate.entities, &self.interner, id, rules)
-        else {
-            return;
-        };
-        let Some(entity) = self.substrate.entities.get(id) else {
-            return;
-        };
-        let at = crate::sim::movement::ground_pose::object_get_coords(
-            entity,
-            self.resolved_terrain.as_ref(),
-        );
-        if let Some(target) = hunter_seeker_techno_target(&self.substrate.entities, id) {
-            self.hunter_seeker_strike(target, id, damage, warhead, rules, registry, effects);
-        }
-        self.hunter_seeker_strike(
-            id,
-            crate::sim::combat::RAD_NO_ATTACKER,
-            damage,
-            warhead,
-            rules,
-            registry,
-            effects,
-        );
-        // The hunter's GetCoords; it is read before the two receivers, as no
-        // Fly owner moves inside them.
-        let coord = crate::sim::projectile::ProjectileCoord::new(at.x, at.y, at.z);
-        self.combat_light_requests
-            .emit(crate::sim::combat::CombatLightRequest::Impact {
-                target_id: None,
-                damage,
-                warhead_ref: self.interner.intern(&rules.bridge_warheads.c4_name),
-                coord,
-                force_create: false,
-                flags: 0,
-            });
-        if let Some(warhead_type) = self.interner.warhead_type(warhead, rules) {
-            // 1004DDB2..1004DDBD: DamageArea(coord, damage, hunter, warhead, 1, NULL).
-            let _ = crate::sim::combat::world_receiver::apply_area_damage(
-                self,
-                rules,
-                registry,
-                coord,
-                damage,
-                warhead_type,
-                true,
-                (id, None, warhead),
-                effects,
-            );
-        }
+/// 1004DC30's detonation arm: the Techno Target and then the hunter take
+/// its weapon 0's Damage with its Warhead through ReceiveDamage (vt+0x16C,
+/// distance 0, IgnoreDefenses, the hunter as the Target's attacker and
+/// none for its own), then the C4 flash (`0x0048A620`) and
+/// Apply_area_damage of the weapon's Damage and Warhead at the hunter.
+/// All of it is left for the world caller, in this order
+/// ([`crate::sim::world::CallFollowUp`]).
+pub(crate) fn ares_hunter_seeker_detonate(
+    entities: &EntityStore,
+    call_follow_ups: &mut CallFollowUps,
+    interner: &mut StringInterner,
+    terrain: Option<&crate::map::resolved_terrain::ResolvedTerrainGrid>,
+    id: u64,
+    rules: &crate::rules::ruleset::RuleSet,
+) {
+    let Some((damage, warhead)) = hunter_seeker_weapon(entities, &*interner, id, rules) else {
+        return;
+    };
+    let Some(entity) = entities.get(id) else {
+        return;
+    };
+    let at = crate::sim::movement::ground_pose::object_get_coords(entity, terrain);
+    if let Some(target) = hunter_seeker_techno_target(entities, id) {
+        hunter_seeker_strike(call_follow_ups, target, id, damage, warhead);
     }
+    hunter_seeker_strike(
+        call_follow_ups,
+        id,
+        crate::sim::combat::RAD_NO_ATTACKER,
+        damage,
+        warhead,
+    );
+    // The hunter's GetCoords; it is read before the two receivers, as no
+    // Fly owner moves inside them.
+    let coord = crate::sim::projectile::ProjectileCoord::new(at.x, at.y, at.z);
+    let flash = crate::sim::combat::CombatLightRequest::Impact {
+        target_id: None,
+        damage,
+        warhead_ref: interner.intern(&rules.bridge_warheads.c4_name),
+        coord,
+        force_create: false,
+        flags: 0,
+    };
+    call_follow_ups.push(crate::sim::world::CallFollowUp::Light(flash));
+    // 1004DDB2..1004DDBD: DamageArea(coord, damage, hunter, warhead, 1, NULL).
+    call_follow_ups.damage(crate::sim::world::DamageNote::Area {
+        impact: coord,
+        damage,
+        affects_tiberium: true,
+        origin: (id, None, warhead),
+    });
+}
 
-    /// Ares 3.0 FootClass_UpdatePosition_HunterSeeker (1004E050, hook
-    /// 0x4D8D95, PerCellProcess's off-playfield exit before its UnInit): a
-    /// hunter leaving the map hits its Techno Target with weapon 0 so it
-    /// does not get away.
-    pub(crate) fn ares_hunter_seeker_parting_strike(
-        &mut self,
-        id: u64,
-        rules: &crate::rules::ruleset::RuleSet,
-        registry: Option<&crate::rules::overlay_types::OverlayTypeRegistry>,
-        effects: &mut crate::sim::world::FrameEffects<'_>,
-    ) {
-        if !is_hunter_seeker(&self.substrate.entities, &self.interner, id, rules) {
-            return;
-        }
-        let Some(target) = hunter_seeker_techno_target(&self.substrate.entities, id) else {
-            return;
-        };
-        if let Some((damage, warhead)) =
-            hunter_seeker_weapon(&self.substrate.entities, &self.interner, id, rules)
-        {
-            self.hunter_seeker_strike(target, id, damage, warhead, rules, registry, effects);
-        }
+/// Ares 3.0 FootClass_UpdatePosition_HunterSeeker (1004E050, hook
+/// 0x4D8D95, PerCellProcess's off-playfield exit before its UnInit): a
+/// hunter leaving the map hits its Techno Target with weapon 0 so it
+/// does not get away.
+/// The strike is left for the world caller ([`crate::sim::world::DamageNote`]).
+pub(crate) fn ares_hunter_seeker_parting_strike(
+    entities: &EntityStore,
+    call_follow_ups: &mut CallFollowUps,
+    interner: &StringInterner,
+    id: u64,
+    rules: &crate::rules::ruleset::RuleSet,
+) {
+    if !is_hunter_seeker(entities, interner, id, rules) {
+        return;
+    }
+    let Some(target) = hunter_seeker_techno_target(entities, id) else {
+        return;
+    };
+    if let Some((damage, warhead)) = hunter_seeker_weapon(entities, interner, id, rules) {
+        hunter_seeker_strike(call_follow_ups, target, id, damage, warhead);
     }
 }
 
@@ -565,36 +573,29 @@ fn hunter_seeker_weapon(
     Some((weapon.damage, warhead))
 }
 
-impl crate::sim::world::Simulation {
-    /// `ReceiveDamage(&damage, 0, warhead, attacker, true, true, NULL)`.
-    fn hunter_seeker_strike(
-        &mut self,
-        victim: u64,
-        attacker: u64,
-        damage: i32,
-        warhead: InternedId,
-        rules: &crate::rules::ruleset::RuleSet,
-        registry: Option<&crate::rules::overlay_types::OverlayTypeRegistry>,
-        effects: &mut crate::sim::world::FrameEffects<'_>,
-    ) {
-        self.commit_direct_damage_receiver(
-            rules,
-            registry,
-            crate::sim::combat::EntityDamageEvent::direct_receiver(
-                victim,
-                damage,
-                0,
-                attacker,
-                None,
-                warhead,
-                crate::sim::combat::ReceiverCallFlags {
-                    ignore_defenses: true,
-                    arg6: true,
-                },
-            ),
-            effects,
-        );
-    }
+/// `ReceiveDamage(&damage, 0, warhead, attacker, true, true, NULL)`, left
+/// for the world caller.
+fn hunter_seeker_strike(
+    call_follow_ups: &mut CallFollowUps,
+    victim: u64,
+    attacker: u64,
+    damage: i32,
+    warhead: InternedId,
+) {
+    call_follow_ups.damage(crate::sim::world::DamageNote::Object(
+        crate::sim::combat::EntityDamageEvent::direct_receiver(
+            victim,
+            damage,
+            0,
+            attacker,
+            None,
+            warhead,
+            crate::sim::combat::ReceiverCallFlags {
+                ignore_defenses: true,
+                arg6: true,
+            },
+        ),
+    ));
 }
 
 #[cfg(all(test, tests_sim_h_o))]

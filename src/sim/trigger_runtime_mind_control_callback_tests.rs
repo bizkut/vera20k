@@ -6,6 +6,7 @@
 
 use super::*;
 use crate::sim::components::DriveCoord;
+use crate::sim::movement::ground_pose::foot_set_location_marked;
 use crate::sim::projectile::{
     ProjectileDetonation, ProjectileDetonationReason, ProjectileTrajectory, ProjectileVelocity,
     ProjectileVisualState,
@@ -107,8 +108,7 @@ fn mind_control_event6_destroy_target_refreshes_bullet_but_retains_tag_actor() {
             .entities
             .get(source)
             .unwrap()
-            .capture_manager
-            .as_ref()
+            .capture_manager()
             .unwrap()
             .victims()
             .next()
@@ -191,8 +191,7 @@ fn mind_control_terrain_tags_use_object_alive_without_capturing_terrain() {
                 .entities
                 .get(source)
                 .unwrap()
-                .capture_manager
-                .as_ref()
+                .capture_manager()
                 .unwrap()
                 .victims()
                 .next()
@@ -250,8 +249,7 @@ fn mind_control_cell_and_null_targets_do_not_raise_nearby_object_tags() {
                 .entities
                 .get(source)
                 .unwrap()
-                .capture_manager
-                .as_ref()
+                .capture_manager()
                 .unwrap()
                 .victims()
                 .next()
@@ -276,7 +274,27 @@ fn mind_control_sound_keeps_pre_capture_house_and_original_raw_location() {
         y: 15 * 256 + 173,
         z: 47,
     };
-    sim.foot_set_location_marked(victim, raw, &rules, Some(&overlay));
+    foot_set_location_marked(
+        sim.playfield_bounds(),
+        sim.object_placement_scope_depth(),
+        &mut sim.substrate,
+        &sim.interner,
+        &sim.session,
+        &sim.fog,
+        &mut sim.lifecycle_test_events,
+        &mut sim.houses,
+        &mut sim.zone_grid,
+        &mut sim.path_grid,
+        &sim.structure_navigation_cells,
+        &mut sim.resolved_terrain,
+        &mut sim.overlay_grid,
+        &mut sim.power_states,
+        &sim.trigger_runtime,
+        victim,
+        raw,
+        &rules,
+        Some(&overlay),
+    );
     install_event_ingress_map(&mut sim, &rules, MIND_CONTROL_TAG_MAP);
     attach_object_trigger_tag(
         &sim.session,

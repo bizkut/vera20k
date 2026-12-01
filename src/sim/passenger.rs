@@ -99,8 +99,14 @@ use crate::sim::occupancy::OccupancyGrid;
 use crate::sim::power_system::PowerStates;
 use crate::sim::rng::SimRng;
 use crate::sim::scenario_session::ScenarioSession;
+use crate::sim::superweapon::SuperWeapons;
+use crate::sim::vision::FogState;
+use crate::sim::world::CallFollowUp;
+use crate::sim::world::CallFollowUps;
+use crate::sim::world::FrameChannel;
 use crate::sim::world::ObjectSubstrate;
 use crate::sim::world::TypeTechLevels;
+use crate::sim::world::client_world;
 use crate::sim::world::entity_object_type;
 use crate::sim::world::house_is_human_player;
 use crate::sim::world::{ConcealOutcome, FrameEffects, SimSoundEvent, Simulation, UninitContext};
@@ -118,7 +124,7 @@ use crate::sim::world::{ConcealOutcome, FrameEffects, SimSoundEvent, Simulation,
 /// head, so every native consumer — transport unload, paradrop, sell eject —
 /// releases the LAST boarded passenger first.
 ///
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PassengerCargo {
     /// Stable IDs in CargoClass head order (last boarded first).
     passengers: Vec<u64>,
@@ -144,7 +150,7 @@ pub struct PassengerCargo {
     carrier_relation: CarrierRelation,
 }
 
-#[derive(Debug, Default, Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum CarrierRelation {
     #[default]
     Outside,
@@ -368,7 +374,7 @@ impl PassengerCargo {
 /// BuildingClass's independent append-order Occupants vector (+684/+688/+694)
 /// and signed DWORD firing cursor (+69C). BuildingCtor43B8DC..43B907 creates
 /// this empty state independently of CanBeOccupied/MaxNumberOccupants/Cargo.
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BuildingOccupants {
     ids: Vec<u64>,
     fire_index: i32,
@@ -561,7 +567,7 @@ impl Simulation {
                 coordinate,
                 flags: 0,
             });
-            context.effects().flush_sound(self, rules);
+            context.effects().flush_sound(|| self.client_world(), rules);
         }
         if self
             .substrate
@@ -597,7 +603,7 @@ impl Simulation {
 
     /// Ares conductAbduction's tail (10054A80), after its Limbo: the
     /// abductee's Transporter (`+0x11C`) is the abductor, an allied rider of
-    /// an `OpenTopped=` abductor enters it ([`Self::enter_open_topped`],
+    /// an `OpenTopped=` abductor enters it ([`enter_open_topped`],
     /// through the DLL's thunk 10044880 at 10054FB1), then AddPassenger
     /// (vt+0x394). CreateInitialPayload's Foot arm (10043C10,
     /// `sim::ares_transports`) takes the same steps with
@@ -620,7 +626,8 @@ impl Simulation {
             });
         }
         if rider {
-            let _ = self.enter_open_topped(passenger, context.rules(), context.effects());
+            enter_open_topped(&mut self.substrate.call_follow_ups, passenger);
+            self.apply_call_follow_ups(context.rules(), context.effects());
         }
         self.add_passenger_voiced(carrier, &[(passenger, size)], voices, context)
     }
@@ -643,26 +650,31 @@ impl Simulation {
             });
         }
         if open_topped {
-            let registered = self.enter_open_topped(passenger, rules, effects);
-            debug_assert!(registered, "accepted open-topped passenger remains active");
+            enter_open_topped(&mut self.substrate.call_follow_ups, passenger);
+            self.apply_call_follow_ups(rules, effects);
+            debug_assert!(
+                self.substrate
+                    .entities
+                    .get(passenger)
+                    .is_some_and(|rider| rider.seldom.in_logic_vector.is_member()),
+                "accepted open-topped passenger remains active"
+            );
         }
     }
+}
 
-    /// TechnoClass::SetInOpenTransport (`0x00710470`, Ares' EnteredOpenTopped)
-    /// for a rider whose carrier link already marks it open-topped (`+0x82`,
-    /// `0x0071047D`): ResetOrdersToGuard (vt+0x3D0, `0x00710484`), then
-    /// LogicClass::AddObject(rider, false) (`0x00710492`), so its AI stays in
-    /// the logic order. Answers whether the rider is in that order.
-    fn enter_open_topped(
-        &mut self,
-        passenger: u64,
-        rules: &RuleSet,
-        effects: &mut FrameEffects<'_>,
-    ) -> bool {
-        self.reset_orders_to_guard(passenger, rules, effects);
-        self.register_open_topped_passenger(passenger)
-    }
+/// TechnoClass::SetInOpenTransport (`0x00710470`, Ares' EnteredOpenTopped)
+/// for a rider whose carrier link already marks it open-topped (`+0x82`,
+/// `0x0071047D`): ResetOrdersToGuard (vt+0x3D0, `0x00710484`), then
+/// LogicClass::AddObject(rider, false) (`0x00710492`), so its AI stays in
+/// the logic order. Both are left for the world caller, in that order
+/// ([`CallFollowUp::GuardOrders`], [`CallFollowUp::OpenToppedLogic`]).
+fn enter_open_topped(call_follow_ups: &mut CallFollowUps, passenger: u64) {
+    call_follow_ups.push(CallFollowUp::GuardOrders { id: passenger });
+    call_follow_ups.push(CallFollowUp::OpenToppedLogic { id: passenger });
+}
 
+impl Simulation {
     /// CargoClass::AddPassenger4733A0: Limbo the supplied head, then attach
     /// its existing member chain without count/size admission. The caller
     /// owns transport/rider policy; this native leaf does not write +11C or
@@ -727,7 +739,7 @@ impl Simulation {
 /// hull it rides in inside that hold. This module owns all of it: other
 /// modules read it through these methods and change it through its boarding,
 /// unload and teardown methods.
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PassengerRole {
     role: Role,
     #[serde(default)]
@@ -737,10 +749,18 @@ pub struct PassengerRole {
     transporter: Option<u64>,
 }
 
+impl crate::util::sparse::SparseDefault for PassengerRole {
+    fn sparse_default() -> &'static Self {
+        static DEFAULT: std::sync::LazyLock<PassengerRole> =
+            std::sync::LazyLock::new(PassengerRole::default);
+        &DEFAULT
+    }
+}
+
 /// The stored shape of a [`PassengerRole`]. A transport keeps its own cargo
 /// while riding in another hull; other entities keep the Inside
 /// representation.
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 enum Role {
     /// Entity has no passenger/transport role. Most entities are this.
     #[default]
@@ -1502,14 +1522,21 @@ pub(crate) fn board_passenger(
     }
     match arm {
         BoardingArm::InfantryBuilding if !infantry_absorb => {
-            crate::sim::radio::transmit(
-                sim,
+            crate::sim::radio::transmit_object_message(
+                &mut sim.substrate,
+                &sim.interner,
+                &sim.house_alliances,
+                &sim.houses,
+                &sim.ares_tunnels,
+                &sim.terrain_objects,
+                sim.resolved_terrain.as_ref(),
+                sim.session.binary_frame(),
+                &mut sim.lifecycle_test_events,
                 pax_id,
                 carrier_id,
                 crate::sim::radio::RadioMessage::Hello,
                 crate::sim::radio::RadioPayload::default(),
                 rules,
-                context.effects(),
             );
         }
         BoardingArm::InfantryBuilding if extra_power => {
@@ -1780,70 +1807,87 @@ fn receive_gunner(
 
 /// Gunner caller dispatch to UnitClass +4D8 (7464E0). RemoveGunner always
 /// selects mode0 after optional temporal return/LetGo, even with no gunner.
-impl Simulation {
-    /// FootClass::RemovePassenger4DE670: the named Cargo4734B0 removal,
-    /// optional LeaveTransportSound and empty-hold virtual RemoveGunner.
-    /// The caller retains ownership of the passenger's carrier link until
-    /// its placement or UnInit; this operation only changes the Cargo list.
-    pub(crate) fn remove_cargo_passenger(
-        &mut self,
-        transport_id: u64,
-        passenger: Option<u64>,
-        rules: &RuleSet,
-        effects: &mut FrameEffects<'_>,
-    ) {
-        if let Some(id) = passenger
-            && let Some(cargo) = self
-                .substrate
-                .entities
-                .get_mut(transport_id)
-                .and_then(|entity| entity.passenger_role_mut().cargo_mut())
-        {
-            cargo.disembark(id);
-        }
-        if passenger.is_some()
-            && let Some(transport) = self.substrate.entities.get(transport_id)
-            && let Some(sound_id) = entity_object_type(&self.interner, transport, rules)
-                .and_then(|kind| kind.leave_transport_sound.as_deref())
-        {
-            self.sound_events
-                .emit(crate::sim::world::SimSoundEvent::VocAtCoord {
-                    sound_id: rules.sound_name(sound_id),
-                    coordinate: crate::sim::movement::ground_pose::position_world_coord(
-                        &transport.position,
-                    ),
-                    flags: 0,
-                });
-            effects.flush_sound(self, rules);
-        }
-        if self
-            .substrate
+/// FootClass::RemovePassenger4DE670: the named Cargo4734B0 removal,
+/// optional LeaveTransportSound and empty-hold virtual RemoveGunner.
+/// The caller retains ownership of the passenger's carrier link until
+/// its placement or UnInit; this operation only changes the Cargo list.
+pub(crate) fn remove_cargo_passenger(
+    substrate: &mut ObjectSubstrate,
+    interner: &StringInterner,
+    session: &ScenarioSession,
+    rng: &mut SimRng,
+    fog: &FogState,
+    alliances: &HouseAlliances,
+    sounds: &mut FrameChannel<SimSoundEvent>,
+    houses: &mut Houses,
+    terrain: Option<&ResolvedTerrainGrid>,
+    power_states: &mut PowerStates,
+    super_weapons: &SuperWeapons,
+    transport_id: u64,
+    passenger: Option<u64>,
+    rules: &RuleSet,
+    effects: &mut FrameEffects<'_>,
+) {
+    if let Some(id) = passenger
+        && let Some(cargo) = substrate
             .entities
-            .get(transport_id)
-            .is_some_and(|entity| {
-                entity
-                    .passenger_role()
-                    .cargo()
-                    .is_some_and(|cargo| cargo.is_empty())
-                    && entity_object_type(&self.interner, entity, rules)
-                        .is_some_and(|kind| kind.gunner)
-            })
-        {
-            remove_gunner(
-                &mut self.substrate,
-                &self.interner,
-                &self.session,
-                &mut self.scenario_rng,
-                &mut self.houses,
-                &mut self.power_states,
-                rules,
-                transport_id,
-                passenger,
-            );
-        }
+            .get_mut(transport_id)
+            .and_then(|entity| entity.passenger_role_mut().cargo_mut())
+    {
+        cargo.disembark(id);
+    }
+    if passenger.is_some()
+        && let Some(transport) = substrate.entities.get(transport_id)
+        && let Some(sound_id) = entity_object_type(interner, transport, rules)
+            .and_then(|kind| kind.leave_transport_sound.as_deref())
+    {
+        sounds.emit(crate::sim::world::SimSoundEvent::VocAtCoord {
+            sound_id: rules.sound_name(sound_id),
+            coordinate: crate::sim::movement::ground_pose::position_world_coord(
+                &transport.position,
+            ),
+            flags: 0,
+        });
+        effects.flush_sound(
+            || {
+                client_world(
+                    session,
+                    interner,
+                    &*houses,
+                    alliances,
+                    fog,
+                    terrain,
+                    &substrate.entities,
+                    &*sounds,
+                    super_weapons,
+                )
+            },
+            rules,
+        );
+    }
+    if substrate.entities.get(transport_id).is_some_and(|entity| {
+        entity
+            .passenger_role()
+            .cargo()
+            .is_some_and(|cargo| cargo.is_empty())
+            && entity_object_type(interner, entity, rules).is_some_and(|kind| kind.gunner)
+    }) {
+        remove_gunner(
+            &mut *substrate,
+            interner,
+            session,
+            &mut *rng,
+            &mut *houses,
+            &mut *power_states,
+            rules,
+            transport_id,
+            passenger,
+        );
     }
 }
 
+/// Gunner caller dispatch to UnitClass +4D8 (7464E0). RemoveGunner always
+/// selects mode0 after optional temporal return/LetGo, even with no gunner.
 /// `UnitClass` vtable `+0x4D8` (`0x007464E0`): the virtual RemoveGunner
 /// dispatch. `FootClass::RemovePassenger @ 0x004DE670` calls it when the
 /// last cargo member leaves; `InfantryClass::ReceiveDamage`'s result-4 arm
@@ -2249,6 +2293,28 @@ mod tests {
     use crate::rules::ruleset::RuleSet;
 
     use crate::sim::world::RevealOutcome;
+
+    #[test]
+    fn sparse_passenger_role_avoids_default_storage_and_roundtrips() {
+        let mut role = crate::util::sparse::Sparse::<PassengerRole>::default();
+        assert!(!role.is_stored());
+        assert_eq!(
+            crate::util::save_codec::serialize(&role).unwrap(),
+            crate::util::save_codec::serialize(&PassengerRole::default()).unwrap()
+        );
+        *role = PassengerRole::inside_for_test(7, true);
+        assert!(role.is_stored());
+        let bytes = crate::util::save_codec::serialize(&role).unwrap();
+        let loaded: crate::util::sparse::Sparse<PassengerRole> =
+            crate::util::save_codec::deserialize(&bytes).unwrap();
+        assert_eq!(*loaded, *role);
+        assert_eq!(loaded.inside_transport(), Some((7, true)));
+        assert_eq!(
+            crate::util::save_codec::layout::describe::<crate::util::sparse::Sparse<PassengerRole>>()
+                .unwrap(),
+            crate::util::save_codec::layout::describe::<PassengerRole>().unwrap()
+        );
+    }
 
     /// Replays the original CargoTotalSize execution controls. Size is added
     /// to the signed accumulator in passenger-list order and FTOL's low dword

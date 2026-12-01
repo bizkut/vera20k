@@ -1030,7 +1030,22 @@ impl Simulation {
                         rules,
                     );
                 }
-                self.object_ai_sounds(id, rules, &mut ctx.effects);
+                object_ai_sounds(
+                    &self.substrate.entities,
+                    &self.interner,
+                    &self.terrain_objects,
+                    &self.session,
+                    &self.fog,
+                    &self.house_alliances,
+                    &mut self.sound_events,
+                    &self.object_custom_sounds,
+                    &self.houses,
+                    self.resolved_terrain.as_ref(),
+                    &self.super_weapons,
+                    id,
+                    rules,
+                    &mut ctx.effects,
+                );
                 if let Err(error) = crate::sim::terrain_spawn::tick_terrain_object_ai(
                     self,
                     id,
@@ -1811,7 +1826,25 @@ fn techno_ai_shell(
                 sim.ares_update_firewall(id, false, rules, ctx.overlay_registry, &mut ctx.effects);
             }
             // The range drop that ends the Update (`0x00440378`).
-            building_missions::range_drop(sim, id, rules, ctx);
+            building_missions::range_drop(
+                &sim.substrate.occupancy,
+                &sim.substrate.entities,
+                &mut sim.substrate.call_follow_ups,
+                &sim.substrate.voxel_anims,
+                &sim.interner,
+                &sim.terrain_objects,
+                &sim.session,
+                &sim.fog,
+                &sim.house_alliances,
+                &sim.active_wave_links,
+                &sim.houses,
+                sim.resolved_terrain.as_ref(),
+                sim.overlay_grid.as_ref(),
+                &sim.power_states,
+                id,
+                rules,
+            );
+            sim.apply_call_follow_ups(rules, &mut ctx.effects);
         }
         // AircraftClass::AI reaches the shared Foot/mission work before its
         // locomotor, but promotes via Ready→Commence only after Foot returns
@@ -1832,10 +1865,39 @@ fn techno_ai_shell(
             // Ares 3.0 AACombat (1005C190, hook 0x414D36) jumps past the
             // airborne drop to the cloaked-target test: an aircraft keeps an
             // airborne Target.
-            let dropped =
-                !rules.ares() && drop_airborne_target_step(sim, id, rules, &mut ctx.effects);
+            let dropped = !rules.ares()
+                && drop_airborne_target_step(
+                    &sim.substrate.entities,
+                    &mut sim.substrate.call_follow_ups,
+                    &sim.substrate.voxel_anims,
+                    &sim.interner,
+                    &sim.terrain_objects,
+                    &sim.session,
+                    &sim.house_alliances,
+                    &sim.houses,
+                    sim.resolved_terrain.as_ref(),
+                    sim.overlay_grid.as_ref(),
+                    id,
+                    rules,
+                );
+            sim.apply_call_follow_ups(rules, &mut ctx.effects);
             if !dropped {
-                drop_unsensed_cloaked_target_step(sim, id, rules, &mut ctx.effects);
+                drop_unsensed_cloaked_target_step(
+                    &sim.substrate.entities,
+                    &mut sim.substrate.call_follow_ups,
+                    &sim.substrate.voxel_anims,
+                    &sim.interner,
+                    &sim.terrain_objects,
+                    &sim.session,
+                    &sim.fog,
+                    &sim.house_alliances,
+                    &sim.houses,
+                    sim.resolved_terrain.as_ref(),
+                    sim.overlay_grid.as_ref(),
+                    id,
+                    rules,
+                );
+                sim.apply_call_follow_ups(rules, &mut ctx.effects);
             }
             if !techno_common_steps(sim, id, rules, ctx.overlay_registry, &mut ctx.effects, None) {
                 return;
@@ -1923,6 +1985,7 @@ use crate::sim::voxel_anim::VoxelAnimStore;
 use crate::sim::wave::ActiveWaveLinks;
 use crate::sim::world::alpha_shape::update_alpha_shape;
 use crate::sim::world::lifecycle::classify_object;
+use crate::sim::world::object_sound::object_ai_sounds;
 use crate::sim::world::sim_combat_commit::wave_cell_target_position;
 use crate::sim::world::sim_map_services::map_size_diamond;
 use crate::sim::world::sim_state_access::effective_shared_cell_dummy;
@@ -1931,6 +1994,8 @@ pub(crate) use building_missions::ares_prism_breaks_support;
 pub(crate) use building_missions::ares_prism_change_owner;
 pub(crate) use building_missions::ares_prism_shot_damage_add;
 pub(crate) use building_missions::building_admits_target;
+pub(crate) use building_retaliation::building_c4_alarm;
+pub(crate) use building_retaliation::building_hit_retaliation;
 pub(crate) use common_body::object_seen_by;
 #[cfg(test)]
 pub(crate) use mission_handlers::infantry_idle_guard_pick_for_test;

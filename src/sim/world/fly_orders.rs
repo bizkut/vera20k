@@ -24,6 +24,7 @@ use crate::sim::intern::StringInterner;
 use crate::sim::mission::authority::mission_ready_to_commence;
 use crate::sim::mission::{MissionId, MissionType};
 use crate::sim::movement::jumpjet_movement::jumpjet_move_to;
+use crate::sim::movement::navcom::begin_foot_destination;
 use crate::sim::movement::navcom::foot_null_destination;
 use crate::sim::movement::{DestinationTiming, air_movement, ground_pose};
 use crate::sim::occupancy::OccupancyGrid;
@@ -37,10 +38,10 @@ use crate::sim::scenario_session::ScenarioSession;
 use crate::sim::team_script_vm::TeamScriptVm;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::voxel_anim::VoxelAnimStore;
+use crate::sim::world::CallFollowUps;
 use crate::sim::world::FrameChannel;
 use crate::sim::world::ObjectSubstrate;
 use crate::sim::world::SimSoundEvent;
-use crate::sim::world::StopFollowUps;
 use crate::sim::world::aircraft_move::aircraft_find_attack_cell;
 use crate::sim::world::fly_landing::fly_building_at;
 use crate::sim::world::gated::LifecycleTestEvents;
@@ -103,7 +104,7 @@ impl Simulation {
                 id,
                 rules,
             );
-            self.apply_stop_follow_ups(rules, frame_effects);
+            self.apply_call_follow_ups(rules, frame_effects);
             return;
         };
         let high = requested.object_id().is_some_and(|target| {
@@ -142,7 +143,7 @@ impl Simulation {
                 id,
                 rules,
             );
-            self.apply_stop_follow_ups(rules, frame_effects);
+            self.apply_call_follow_ups(rules, frame_effects);
             return;
         }
         let entering = self.substrate.entities.get(id).is_some_and(|entity| {
@@ -205,16 +206,17 @@ impl Simulation {
                 id,
                 rules,
             );
-            self.apply_stop_follow_ups(rules, frame_effects);
+            self.apply_call_follow_ups(rules, frame_effects);
             return;
         };
-        if !self.begin_foot_destination(
+        let admitted = begin_foot_destination(
+            &mut self.substrate.entities,
+            &mut self.substrate.call_follow_ups,
             id,
             true,
-            rules,
-            Some(rules.overlay_registry()),
-            frame_effects,
-        ) {
+        );
+        self.apply_call_follow_ups(rules, frame_effects);
+        if !admitted {
             return;
         }
         let entity = self.substrate.entities.get_mut(id).unwrap();
@@ -905,7 +907,7 @@ impl Simulation {
 /// spin step turns it ([`Self::fly_spin_step`]). Nothing while it is
 /// still, or for another locomotor. Answers whether its stop left the
 /// world a follow-up: the fall counter and the base flag write then
-/// follow it ([`StopFollowUp::PowerOffTail`](super::StopFollowUp::PowerOffTail)).
+/// follow it ([`CallFollowUp::PowerOffTail`](super::CallFollowUp::PowerOffTail)).
 pub(crate) fn fly_power_off(
     playfield_bounds: Option<PlayfieldBounds>,
     playfield_size_height: Option<i32>,
@@ -913,7 +915,7 @@ pub(crate) fn fly_power_off(
     occupancy: &OccupancyGrid,
     raw_occupation: &RawCellOccupationGrid,
     entities: &mut EntityStore,
-    stop_follow_ups: &mut StopFollowUps,
+    call_follow_ups: &mut CallFollowUps,
     voxel_anims: &VoxelAnimStore,
     interner: &StringInterner,
     terrain_objects: &TerrainObjectStore,
@@ -947,7 +949,7 @@ pub(crate) fn fly_power_off(
     fly_state_mut(&mut *entities, id)
         .expect("moving Fly")
         .start_spin(if negate { rate.wrapping_neg() } else { rate });
-    let left = stop_follow_ups.len();
+    let left = call_follow_ups.len();
     fly_stop_moving(
         playfield_bounds,
         playfield_size_height,
@@ -955,7 +957,7 @@ pub(crate) fn fly_power_off(
         occupancy,
         raw_occupation,
         &*entities,
-        stop_follow_ups,
+        call_follow_ups,
         voxel_anims,
         interner,
         terrain_objects,
@@ -971,8 +973,8 @@ pub(crate) fn fly_power_off(
         id,
         rules,
     );
-    if stop_follow_ups.len() > left {
-        stop_follow_ups.push(super::StopFollowUp::PowerOffTail { id });
+    if call_follow_ups.len() > left {
+        call_follow_ups.push(super::CallFollowUp::PowerOffTail { id });
         return true;
     }
     if let Some(state) = fly_state_mut(&mut *entities, id) {
@@ -991,7 +993,7 @@ fn fly_state_mut(
 /// `FlyLocomotionClass::Stop_Moving @ 0x004CCFD0` (ILocomotion `+0x48`),
 /// [`crate::sim::movement::navcom::locomotor_stop_moving`]'s Fly arm: [`Self::fly_stop_order`],
 /// then its effect, which it leaves for the world
-/// ([`StopFollowUp`](super::StopFollowUp)): a self-destruct is
+/// ([`CallFollowUp`](super::CallFollowUp)): a self-destruct is
 /// `ReceiveDamage` of the owner's own Health with `C4Warhead=`, after
 /// which the Fly loses its destination (`0x004CD273`); a destination goes
 /// through the owner's class setter (vt+0x480,
@@ -1003,7 +1005,7 @@ pub(crate) fn fly_stop_moving(
     occupancy: &OccupancyGrid,
     raw_occupation: &RawCellOccupationGrid,
     entities: &EntityStore,
-    stop_follow_ups: &mut StopFollowUps,
+    call_follow_ups: &mut CallFollowUps,
     voxel_anims: &VoxelAnimStore,
     interner: &StringInterner,
     terrain_objects: &TerrainObjectStore,
@@ -1052,13 +1054,13 @@ pub(crate) fn fly_stop_moving(
     match order {
         None => {}
         Some(FlyStopOrder::SelfDestruct) => {
-            stop_follow_ups.push(super::StopFollowUp::SelfDestruct {
+            call_follow_ups.push(super::CallFollowUp::SelfDestruct {
                 id,
                 then: super::SelfDestructTail::FlyDestination,
             });
         }
         Some(FlyStopOrder::Destination(target)) => {
-            stop_follow_ups.push(super::StopFollowUp::AircraftDestination { id, target });
+            call_follow_ups.push(super::CallFollowUp::AircraftDestination { id, target });
         }
     }
     true

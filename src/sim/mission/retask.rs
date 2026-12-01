@@ -18,8 +18,10 @@ use crate::sim::mission::authority::LiveReadyInputProvider;
 use crate::sim::mission::authority::mission_queue_exact;
 use crate::sim::mission::mega_mission::foot_assign_target_command;
 use crate::sim::mission::{MissionId, MissionType};
+use crate::sim::movement::assign_null_destination;
 use crate::sim::occupancy::OccupancyGrid;
-use crate::sim::radio::{self, RadioMessage};
+use crate::sim::radio::RadioMessage;
+use crate::sim::slave_manager::reset_slave_manager;
 use crate::sim::world::FrameEffects;
 use crate::sim::world::Simulation;
 
@@ -68,7 +70,20 @@ impl Simulation {
                 .and_then(|contact| self.object_type(contact.type_ref(), rules))
                 .is_some_and(|object| object.dock_unload);
         if !tethered || break_tether {
-            radio::transmit_to_contact(self, id, RadioMessage::Break, rules, frame_effects);
+            crate::sim::radio::transmit_object_message_to_contact(
+                &mut self.substrate,
+                &self.interner,
+                &self.house_alliances,
+                &self.houses,
+                &self.ares_tunnels,
+                &self.terrain_objects,
+                self.resolved_terrain.as_ref(),
+                self.session.binary_frame(),
+                &mut self.lifecycle_test_events,
+                id,
+                RadioMessage::Break,
+                rules,
+            );
         }
         if let Some(entity) = self.substrate.entities.get_mut(id) {
             if break_tether {
@@ -102,7 +117,8 @@ impl Simulation {
     /// cleared (`0x0070F871`), then `Assign_Mission(Guard)` (`0x0070F87B`).
     /// Callers include the capture reset (`0x00471EA5`), the slave manager
     /// (the deploy hand-off `0x006B0D10` and the release `0x006B0BC5`) and
-    /// SetInOpenTransport (`0x00710484`, [`Self::enter_open_topped`]).
+    /// SetInOpenTransport (`0x00710484`, which leaves it as
+    /// [`CallFollowUp::GuardOrders`](crate::sim::world::CallFollowUp::GuardOrders)).
     pub(crate) fn reset_orders_to_guard(
         &mut self,
         id: u64,
@@ -110,7 +126,34 @@ impl Simulation {
         frame_effects: &mut FrameEffects<'_>,
     ) {
         let now = self.session.binary_frame();
-        self.assign_null_destination(id, rules, Some(rules.overlay_registry()), frame_effects);
+        assign_null_destination(
+            self.playfield_bounds(),
+            self.playfield_size_height(),
+            self.object_placement_scope_depth(),
+            &mut self.substrate,
+            &mut self.interner,
+            &self.terrain_objects,
+            &self.session,
+            &self.debug_tools,
+            &mut self.scenario_rng,
+            &self.fog,
+            &self.house_alliances,
+            &mut self.lifecycle_test_events,
+            &mut self.sound_events,
+            &self.team_script_vm,
+            &self.houses,
+            self.zone_grid.as_ref(),
+            &self.path_grid,
+            &self.resolved_terrain,
+            &self.shared_cell_dummy,
+            self.overlay_grid.as_ref(),
+            &self.ares_firestorm,
+            &self.ares_tunnels,
+            &self.trigger_runtime,
+            id,
+            rules,
+        );
+        self.apply_call_follow_ups(rules, frame_effects);
         let _ = self.assign_target_represented(id, None, rules, frame_effects);
         if let Some(entity) = self.substrate.entities.get_mut(id) {
             entity.set_archive_target(None);
@@ -261,7 +304,8 @@ impl Simulation {
         // `0x004C73E1..0x004C73EA`: any queued mission but Attack takes a
         // Slave Miner off its hunt (`sim::slave_manager`).
         if queued != MissionType::Attack {
-            self.reset_slave_manager(id, rules, frame_effects);
+            reset_slave_manager(&mut self.substrate, &self.session, id);
+            self.apply_call_follow_ups(rules, frame_effects);
         }
         self.substrate.megamission_foot_clears(id, mission);
     }

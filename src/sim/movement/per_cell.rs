@@ -16,15 +16,22 @@ use super::ground_pose::position_world_coord;
 use super::locomotor::MovementLayer;
 use crate::map::entities::EntityCategory;
 use crate::map::resolved_terrain::ResolvedTerrainGrid;
+use crate::map::resolved_terrain::SharedCellDummy;
 use crate::rules::overlay_types::OverlayTypeRegistry;
 use crate::rules::ruleset::RuleSet;
 use crate::sim::aircraft::aircraft_may_leave_map;
+use crate::sim::ares_firestorm::FirestormHouses;
+use crate::sim::ares_tunnel::AresTunnels;
 use crate::sim::ares_tunnel::ares_tunnel_type;
+use crate::sim::bridge_state::BridgeRuntimeState;
 use crate::sim::cell_rect::PlayfieldBounds;
 use crate::sim::components::NavTargetRef;
+use crate::sim::dirty_cells::DirtyCells;
 use crate::sim::entity_store::EntityStore;
+use crate::sim::house_diplomacy::HouseAlliances;
 use crate::sim::house_threat::spatial_threat_at_per_cell;
 use crate::sim::houses::Houses;
+use crate::sim::hunter_seeker::ares_hunter_seeker_parting_strike;
 use crate::sim::intern::StringInterner;
 use crate::sim::lifecycle_request::{LifecycleRequest, UninitReason};
 use crate::sim::mission::authority::LiveReadyInputProvider;
@@ -33,24 +40,43 @@ use crate::sim::mission::{MissionId, MissionType};
 use crate::sim::movement::foot_range_stop::foot_per_cell_range_stop;
 use crate::sim::movement::infantry_scatter::set_infantry_null_destination;
 use crate::sim::movement::locomotion::power::locomotor_power_off;
+use crate::sim::movement::scatter::scatter_cell_objects;
 use crate::sim::movement::track_host::track_survives;
+use crate::sim::movement::track_path::assign_null_destination;
+use crate::sim::movement::track_path::set_unit_null_destination;
 use crate::sim::occupancy::OccupancyGrid;
+use crate::sim::occupancy::RawCellOccupationGrid;
+use crate::sim::overlay_grid::OverlayGrid;
+use crate::sim::pathfinding::PathGrid;
+use crate::sim::pathfinding::zone_map::ZoneGrid;
 use crate::sim::power_system::PowerStates;
+use crate::sim::powered_unit::powered_unit_arrival;
 use crate::sim::radio::{self, RadioMessage, RadioPayload};
+use crate::sim::rng::SimRng;
 use crate::sim::scenario_session::ScenarioSession;
+use crate::sim::slave_manager::begin_slave_hunt;
+use crate::sim::superweapon::SuperWeapons;
 use crate::sim::team_script_vm::TeamScriptVm;
 use crate::sim::team_script_vm::member_team_is_moving_outside_playfield;
 use crate::sim::terrain_object::TerrainObjectStore;
 use crate::sim::trigger_runtime::TriggerRuntime;
 use crate::sim::voxel_anim::VoxelAnimStore;
+use crate::sim::world::CallFollowUps;
+use crate::sim::world::DamageNote;
 use crate::sim::world::DiscoveryFollowUps;
+use crate::sim::world::FrameChannel;
+use crate::sim::world::ObjectSubstrate;
 use crate::sim::world::apply_wall_damage;
 use crate::sim::world::cell_overlay;
+use crate::sim::world::client_world;
 use crate::sim::world::deselect_over_player_shroud;
 use crate::sim::world::each_represented_player_map;
 use crate::sim::world::entity_object_type;
 use crate::sim::world::foot_can_enter;
+use crate::sim::world::gated::DebugTools;
+use crate::sim::world::gated::LifecycleTestEvents;
 use crate::sim::world::house_return_cell;
+use crate::sim::world::lifecycle::drop_as_bomb;
 use crate::sim::world::lifecycle::leave_techno_discovery;
 use crate::sim::world::promote_entity_playfield_membership_after_move;
 use crate::sim::world::refresh_object_sight;
@@ -234,7 +260,7 @@ impl Simulation {
                 id,
                 rules,
             );
-            self.apply_stop_follow_ups(rules, effects);
+            self.apply_call_follow_ups(rules, effects);
             return true;
         }
         let Some(entity) = self.substrate.entities.get(id) else {
@@ -496,7 +522,16 @@ impl Simulation {
             }
             // 0x00739F21..0x00739F59 come first: a `PoweredUnit=` type whose
             // house has no powered center goes offline off a building.
-            self.powered_unit_arrival(id, rules, effects);
+            powered_unit_arrival(
+                &self.substrate.occupancy,
+                &self.substrate.entities,
+                &mut self.substrate.call_follow_ups,
+                &self.interner,
+                &self.houses,
+                id,
+                rules,
+            );
+            self.apply_call_follow_ups(rules, effects);
             //739F7D..73A234: Eaten consumes the unit before docking, boarding
             //and the Foot sight/mission tail.
             if self.foot_per_cell_eaten(id, rules, registry, effects) {
@@ -569,13 +604,11 @@ impl Simulation {
         // This promotes only: it does not dispatch a mission handler or
         // repeat the object AI prefix. mission_host_promote retains its
         // documented unavailable locomotor/height fallback for other inputs.
-        let promote = reason == PerCellReason::Arrival
-            && self.substrate.entities.get(id).is_some_and(|entity| {
-                !entity
-                    .miner
-                    .as_ref()
-                    .is_some_and(|miner| miner.unload_active())
-            });
+        let promote =
+            reason == PerCellReason::Arrival
+                && self.substrate.entities.get(id).is_some_and(|entity| {
+                    !entity.miner().is_some_and(|miner| miner.unload_active())
+                });
         if promote {
             self.mission_host_promote(id, self.session.binary_frame(), rules);
         }
@@ -613,7 +646,29 @@ impl Simulation {
         // 73AFD4..73B06E is common to reasons0/2 and precedes the fresh
         // +1B8/full-cell crush query73B074 and the Foot continuation.
         if let (Some(cell), Some(registry)) = (entry_cell, registry) {
-            self.unit_per_cell_overlay_crush(id, cell, rules, registry, effects);
+            unit_per_cell_overlay_crush(
+                self.playfield_bounds(),
+                &mut self.substrate.entities,
+                &self.interner,
+                &self.session,
+                &mut self.scenario_rng,
+                &self.fog,
+                &self.house_alliances,
+                &mut self.sound_events,
+                &self.houses,
+                &mut self.zone_grid,
+                &mut self.path_grid,
+                &mut self.resolved_terrain,
+                self.bridge_state.as_ref(),
+                &mut self.overlay_grid,
+                &mut self.dirty_cells,
+                &self.super_weapons,
+                id,
+                cell,
+                rules,
+                registry,
+                effects,
+            );
         }
         let Some(entity) = self.substrate.entities.get(id) else {
             return;
@@ -677,7 +732,15 @@ impl Simulation {
                 continue;
             }
             if ares {
-                self.ares_crush_damage(id, victim, rules, registry, effects);
+                ares_crush_damage(
+                    &self.substrate.entities,
+                    &mut self.substrate.call_follow_ups,
+                    &mut self.interner,
+                    id,
+                    victim,
+                    rules,
+                );
+                self.apply_call_follow_ups(rules, effects);
             }
             if let Some(entity) = self.substrate.entities.get(victim) {
                 super::bump_crush::emit_crush_kill_sounds_at(
@@ -735,133 +798,162 @@ impl Simulation {
             self.foot_per_cell_process(id, reason, rules, registry, effects);
         }
     }
+}
 
-    /// Ares UnitClass_CrushCell_CrushDamage (Ares.dll 1004BCE0, hook
-    /// 0x7418AA), ahead of the CrushSound: the crusher receives the victim
-    /// type's `CrushDamage` for the victim's rank with its
-    /// `CrushDamage.Warhead`, else `[CombatDamage] C4Warhead`, as
-    /// `ReceiveDamage(&damage, 0, warhead, null, false, false, null)`. A zero
-    /// damage or a null warhead deals none.
-    fn ares_crush_damage(
-        &mut self,
-        crusher: u64,
-        victim: u64,
-        rules: &RuleSet,
-        registry: Option<&OverlayTypeRegistry>,
-        effects: &mut FrameEffects<'_>,
-    ) {
-        use crate::sim::combat::veterancy::VeterancyRank;
-        let Some(entity) = self.substrate.entities.get(victim) else {
-            return;
-        };
-        let Some(object) = self.interner.object_type(entity.type_ref(), rules) else {
-            return;
-        };
-        let rank = match entity.veterancy.rank_kind() {
-            VeterancyRank::Rookie => 0,
-            VeterancyRank::Veteran => 1,
-            VeterancyRank::Elite => 2,
-        };
-        let (damage, warhead) = object.techno_combat().combat().crush_damage(rank);
-        let warhead = warhead.unwrap_or(Some(rules.bridge_warheads.c4_name.as_str()));
-        let Some(warhead) = warhead.filter(|name| !name.is_empty() && damage != 0) else {
-            return;
-        };
-        let warhead_ref = self.interner.intern(warhead);
-        let receiver = crate::sim::combat::EntityDamageEvent::direct_receiver(
-            crusher,
-            damage,
-            0,
-            crate::sim::combat::RAD_NO_ATTACKER,
-            None,
-            warhead_ref,
-            crate::sim::combat::ReceiverCallFlags {
-                ignore_defenses: false,
-                arg6: false,
-            },
-        );
-        self.commit_direct_damage_receiver(rules, registry, receiver, effects);
+/// Ares UnitClass_CrushCell_CrushDamage (Ares.dll 1004BCE0, hook
+/// 0x7418AA), ahead of the CrushSound: the crusher receives the victim
+/// type's `CrushDamage` for the victim's rank with its
+/// `CrushDamage.Warhead`, else `[CombatDamage] C4Warhead`, as
+/// `ReceiveDamage(&damage, 0, warhead, null, false, false, null)`, left for
+/// the world caller ([`DamageNote`]). A zero damage or a null warhead deals
+/// none.
+fn ares_crush_damage(
+    entities: &EntityStore,
+    call_follow_ups: &mut CallFollowUps,
+    interner: &mut StringInterner,
+    crusher: u64,
+    victim: u64,
+    rules: &RuleSet,
+) {
+    use crate::sim::combat::veterancy::VeterancyRank;
+    let Some(entity) = entities.get(victim) else {
+        return;
+    };
+    let Some(object) = interner.object_type(entity.type_ref(), rules) else {
+        return;
+    };
+    let rank = match entity.veterancy.rank_kind() {
+        VeterancyRank::Rookie => 0,
+        VeterancyRank::Veteran => 1,
+        VeterancyRank::Elite => 2,
+    };
+    let (damage, warhead) = object.techno_combat().combat().crush_damage(rank);
+    let warhead = warhead.unwrap_or(Some(rules.bridge_warheads.c4_name.as_str()));
+    let Some(warhead) = warhead.filter(|name| !name.is_empty() && damage != 0) else {
+        return;
+    };
+    let warhead_ref = interner.intern(warhead);
+    let receiver = crate::sim::combat::EntityDamageEvent::direct_receiver(
+        crusher,
+        damage,
+        0,
+        crate::sim::combat::RAD_NO_ATTACKER,
+        None,
+        warhead_ref,
+        crate::sim::combat::ReceiverCallFlags {
+            ignore_defenses: false,
+            arg6: false,
+        },
+    );
+    call_follow_ups.damage(DamageNote::Object(receiver));
+}
+
+/// Unit73AFD4..73B06E. The Cell is selected from the entry sample;
+/// Sound73B04D separately samples the actor's current raw XYZ (+48).
+/// Controls: unit_per_cell_overlay.json and anytown_damage/fence_driveover.json.
+fn unit_per_cell_overlay_crush(
+    playfield_bounds: Option<PlayfieldBounds>,
+    entities: &mut EntityStore,
+    interner: &StringInterner,
+    session: &ScenarioSession,
+    rng: &mut SimRng,
+    fog: &crate::sim::vision::FogState,
+    alliances: &HouseAlliances,
+    sounds: &mut FrameChannel<SimSoundEvent>,
+    houses: &Houses,
+    zone_grid_slot: &mut Option<ZoneGrid>,
+    path_grid_slot: &mut Option<std::sync::Arc<PathGrid>>,
+    resolved_terrain: &mut Option<ResolvedTerrainGrid>,
+    bridge_state: Option<&BridgeRuntimeState>,
+    overlay_grid: &mut Option<OverlayGrid>,
+    dirty_cells: &mut DirtyCells,
+    super_weapons: &SuperWeapons,
+    id: u64,
+    entry_cell: (i16, i16),
+    rules: &RuleSet,
+    registry: &OverlayTypeRegistry,
+    effects: &mut FrameEffects<'_>,
+) {
+    use crate::map::cell_index::NativeCellIdentity;
+    use crate::rules::locomotor_type::MovementZone;
+    use crate::sim::overlay_grid::WallPointerTarget;
+
+    let Some(terrain) = resolved_terrain.as_ref() else {
+        return;
+    };
+    let cell = terrain.native_cell_identity(entry_cell);
+    let Some(actor) = entities.get(id) else {
+        return;
+    };
+    let Some(object) = interner.object_type(actor.type_ref(), rules) else {
+        return;
+    };
+    if !crate::sim::combat::veterancy::is_crusher(actor.veterancy.rank_kind(), object) {
+        return;
     }
-
-    /// Unit73AFD4..73B06E. The Cell is selected from the entry sample;
-    /// Sound73B04D separately samples the actor's current raw XYZ (+48).
-    /// Controls: unit_per_cell_overlay.json and anytown_damage/fence_driveover.json.
-    fn unit_per_cell_overlay_crush(
-        &mut self,
-        id: u64,
-        entry_cell: (i16, i16),
-        rules: &RuleSet,
-        registry: &OverlayTypeRegistry,
-        effects: &mut FrameEffects<'_>,
-    ) {
-        use crate::map::cell_index::NativeCellIdentity;
-        use crate::rules::locomotor_type::MovementZone;
-        use crate::sim::overlay_grid::WallPointerTarget;
-
-        let Some(terrain) = self.resolved_terrain.as_ref() else {
-            return;
-        };
-        let cell = terrain.native_cell_identity(entry_cell);
-        let Some(actor) = self.substrate.entities.get(id) else {
-            return;
-        };
-        let Some(object) = self.object_type(actor.type_ref(), rules) else {
-            return;
-        };
-        if !crate::sim::combat::veterancy::is_crusher(actor.veterancy.rank_kind(), object) {
-            return;
-        }
-        let Some(flags) = cell_overlay(
-            self.resolved_terrain.as_ref(),
-            self.overlay_grid.as_ref(),
-            cell,
-        )
+    let Some(flags) = cell_overlay(resolved_terrain.as_ref(), overlay_grid.as_ref(), cell)
         .overlay_id
-        .and_then(|id| registry.flags(id)) else {
-            return;
-        };
-        if !(flags.crushable || (flags.wall && object.movement_zone == MovementZone::CrusherAll)) {
-            return;
-        }
-        let target = match cell {
-            NativeCellIdentity::Real(index) => {
-                let c = &terrain.cells()[index];
-                WallPointerTarget::Real(c.rx, c.ry)
-            }
-            NativeCellIdentity::Dummy => WallPointerTarget::SharedDummy,
-        };
-        if let Some(sound) = flags.crush_sound.as_ref() {
-            self.sound_events
-                .emit(crate::sim::world::SimSoundEvent::wall_crushed(
-                    rules.sound_name(sound),
-                    &actor.position,
-                ));
-            //7509E0 completes before480CB0. The existing process owner may
-            //draw Main RNG during cue admission/playback; queuing alone would
-            //defer it across this native boundary.
-            effects.flush_sound(self, rules);
-        }
-        apply_wall_damage(
-            self.playfield_bounds(),
-            &mut self.scenario_rng,
-            &mut self.zone_grid,
-            &mut self.path_grid,
-            &mut self.resolved_terrain,
-            self.bridge_state.as_ref(),
-            &mut self.overlay_grid,
-            &mut self.dirty_cells,
-            target,
-            -1,
-            registry,
-        );
-        if let Some(actor) = self.substrate.entities.get_mut(id) {
-            actor.rocking_mut().recoil_after_overlay_crush();
-            //73B067 clears Foot+6B5 after the damage call, even when the
-            //Cell refuses a non-Wall overlay. TiltsWhenCrushes is not a gate.
-            actor.foot_speed.clear_crush_slowdown();
-        }
+        .and_then(|id| registry.flags(id))
+    else {
+        return;
+    };
+    if !(flags.crushable || (flags.wall && object.movement_zone == MovementZone::CrusherAll)) {
+        return;
     }
+    let target = match cell {
+        NativeCellIdentity::Real(index) => {
+            let c = &terrain.cells()[index];
+            WallPointerTarget::Real(c.rx, c.ry)
+        }
+        NativeCellIdentity::Dummy => WallPointerTarget::SharedDummy,
+    };
+    if let Some(sound) = flags.crush_sound.as_ref() {
+        sounds.emit(crate::sim::world::SimSoundEvent::wall_crushed(
+            rules.sound_name(sound),
+            &actor.position,
+        ));
+        //7509E0 completes before480CB0. The existing process owner may
+        //draw Main RNG during cue admission/playback; queuing alone would
+        //defer it across this native boundary.
+        effects.flush_sound(
+            || {
+                client_world(
+                    session,
+                    interner,
+                    houses,
+                    alliances,
+                    fog,
+                    resolved_terrain.as_ref(),
+                    &*entities,
+                    &*sounds,
+                    super_weapons,
+                )
+            },
+            rules,
+        );
+    }
+    apply_wall_damage(
+        playfield_bounds,
+        &mut *rng,
+        &mut *zone_grid_slot,
+        &mut *path_grid_slot,
+        &mut *resolved_terrain,
+        bridge_state,
+        &mut *overlay_grid,
+        &mut *dirty_cells,
+        target,
+        -1,
+        registry,
+    );
+    if let Some(actor) = entities.get_mut(id) {
+        actor.rocking_mut().recoil_after_overlay_crush();
+        //73B067 clears Foot+6B5 after the damage call, even when the
+        //Cell refuses a non-Wall overlay. TiltsWhenCrushes is not a gate.
+        actor.foot_speed.clear_crush_slowdown();
+    }
+}
 
+impl Simulation {
     /// Unit739EC0's tethered arrival chapter73A7D2..73ABD0, before its
     /// Ready/Commence checkpoint. A computer House's unit from a war factory
     /// takes its post ([`Self::unit_factory_post`]); the other continuation
@@ -988,7 +1080,13 @@ impl Simulation {
                     );
                 }
             }
-            self.unit_per_cell_building_scatter(id, rules, registry, effects);
+            unit_per_cell_building_scatter(
+                &self.substrate.occupancy,
+                &self.substrate.entities,
+                &mut self.substrate.call_follow_ups,
+                id,
+            );
+            self.apply_call_follow_ups(rules, effects);
             return;
         }
         let Some(unit) = self.substrate.entities.get(id) else {
@@ -1012,7 +1110,13 @@ impl Simulation {
                     effects,
                 );
             }
-            self.unit_per_cell_building_scatter(id, rules, registry, effects);
+            unit_per_cell_building_scatter(
+                &self.substrate.occupancy,
+                &self.substrate.entities,
+                &mut self.substrate.call_follow_ups,
+                id,
+            );
+            self.apply_call_follow_ups(rules, effects);
             return;
         }
         let Some(object) = self.object_type(unit.type_ref(), rules) else {
@@ -1031,10 +1135,11 @@ impl Simulation {
                 self.session.binary_frame(),
                 &LiveReadyInputProvider { rules },
             );
-        } else if unit.slave_manager.is_some() {
+        } else if unit.slave_manager().is_some() {
             //73A9CA..73A9D9: a Slave Miner's manager (+2D8) starts its hunt
             // (6B0CC0) in place of the rally or post.
-            self.begin_slave_hunt(id, rules, effects);
+            begin_slave_hunt(&mut self.substrate, id);
+            self.apply_call_follow_ups(rules, effects);
         } else {
             // A missing House cannot stand in for Human50B730.
             let Some(human) = self
@@ -1066,59 +1171,60 @@ impl Simulation {
                 );
             }
         }
-        self.unit_per_cell_building_scatter(id, rules, registry, effects);
-    }
-
-    /// `0x0073AB6C..0x0073ABD0`, where every arm of the clearance above
-    /// ends: a Unit still on a Building (Map565730 -> Cell47C520, the first
-    /// ground Building of its Location's Cell) with no NavCom, an empty
-    /// navigation list (`+0x5BC`) and an empty NavQueue (`+0x598`) scatters
-    /// (vt+0x174(NULL, 1, 1)).
-    ///
-    /// A war factory clears its product on its own foundation (location
-    /// +(4,1), where the exit track ends) with a null NavCom. So a harvester
-    /// or Slave Miner leaving it scatters here, and so does a computer
-    /// product whose post is the zero Cell. A post or a rally sets a NavCom,
-    /// and an order given during the exit is listed
-    /// ([`Self::unit_factory_exit_arm`]); either skips this call. A human
-    /// product without a rally has already scattered (NULL, 1, 0), so this
-    /// call, with no-kidding set, only retries when that one set no NavCom.
-    fn unit_per_cell_building_scatter(
-        &mut self,
-        id: u64,
-        rules: &RuleSet,
-        registry: Option<&OverlayTypeRegistry>,
-        effects: &mut FrameEffects<'_>,
-    ) {
-        let Some(unit) = self.substrate.entities.get(id) else {
-            return;
-        };
-        let position = position_world_coord(&unit.position);
-        let cell = (
-            (position.x / 256) as i16 as u16,
-            (position.y / 256) as i16 as u16,
+        unit_per_cell_building_scatter(
+            &self.substrate.occupancy,
+            &self.substrate.entities,
+            &mut self.substrate.call_follow_ups,
+            id,
         );
-        let on_building = self
-            .substrate
-            .occupancy
-            .first_building_on_layer(cell.0, cell.1, MovementLayer::Ground)
-            .is_some();
-        if on_building
-            && unit.navigation.nav_com().is_none()
-            && unit.navigation.nav_list().is_empty()
-            && unit.navigation.nav_queue().is_empty()
-        {
-            let _ = self.scatter(
-                id,
-                None,
-                super::scatter::ScatterFlags::new(true, true),
-                rules,
-                registry,
-                effects,
-            );
-        }
+        self.apply_call_follow_ups(rules, effects);
     }
+}
 
+/// `0x0073AB6C..0x0073ABD0`, where every arm of the clearance above
+/// ends: a Unit still on a Building (Map565730 -> Cell47C520, the first
+/// ground Building of its Location's Cell) with no NavCom, an empty
+/// navigation list (`+0x5BC`) and an empty NavQueue (`+0x598`) scatters
+/// (vt+0x174(NULL, 1, 1)).
+///
+/// A war factory clears its product on its own foundation (location
+/// +(4,1), where the exit track ends) with a null NavCom. So a harvester
+/// or Slave Miner leaving it scatters here, and so does a computer
+/// product whose post is the zero Cell. A post or a rally sets a NavCom,
+/// and an order given during the exit is listed
+/// ([`crate::sim::movement::track_path::unit_factory_exit_arm`]); either
+/// skips this call. A human product without a rally has already scattered
+/// (NULL, 1, 0), so this call, with no-kidding set, only retries when that
+/// one set no NavCom. The Scatter is the clearance's last act: left for
+/// its caller ([`crate::sim::world::CallFollowUp::Scatter`]), which makes
+/// it right after this returns.
+fn unit_per_cell_building_scatter(
+    occupancy: &OccupancyGrid,
+    entities: &EntityStore,
+    call_follow_ups: &mut CallFollowUps,
+    id: u64,
+) {
+    let Some(unit) = entities.get(id) else {
+        return;
+    };
+    let position = position_world_coord(&unit.position);
+    let cell = (
+        (position.x / 256) as i16 as u16,
+        (position.y / 256) as i16 as u16,
+    );
+    let on_building = occupancy
+        .first_building_on_layer(cell.0, cell.1, MovementLayer::Ground)
+        .is_some();
+    if on_building
+        && unit.navigation.nav_com().is_none()
+        && unit.navigation.nav_list().is_empty()
+        && unit.navigation.nav_queue().is_empty()
+    {
+        call_follow_ups.scatter(id, None, super::scatter::ScatterFlags::new(true, true));
+    }
+}
+
+impl Simulation {
     /// `0x0073AA0D..0x0073AA9C`: a computer House's unit cleared by its war
     /// factory takes a post near its base, House500200 (`0x0073AA19`,
     /// [`Self::house_return_cell`], two Scenario draws). The post queues Move
@@ -1332,7 +1438,7 @@ impl Simulation {
             } else {
                 Default::default()
             };
-            let mut bridge_state_changed = entry.bridge_state_changed || c4.bridge_state_changed;
+            let bridge_state_changed = entry.bridge_state_changed || c4.bridge_state_changed;
             if c4.returns {
                 return Ok(bridge_state_changed);
             }
@@ -1348,12 +1454,19 @@ impl Simulation {
                     .get(id)
                     .is_some_and(|entity| entity.seldom.tether.partner().is_some())
             {
-                radio::transmit_to_contact(
-                    self,
+                crate::sim::radio::transmit_object_message_to_contact(
+                    &mut self.substrate,
+                    &self.interner,
+                    &self.house_alliances,
+                    &self.houses,
+                    &self.ares_tunnels,
+                    &self.terrain_objects,
+                    self.resolved_terrain.as_ref(),
+                    self.session.binary_frame(),
+                    &mut self.lifecycle_test_events,
                     id,
                     RadioMessage::RequestClearance,
                     rules,
-                    effects,
                 );
                 // 0x0051A812..0x0051A84A: a type with two or more
                 // VoiceComment sounds plays the second at the arrival's
@@ -1367,11 +1480,22 @@ impl Simulation {
                     ))
                 }) {
                     self.sound_events.emit(event);
-                    effects.flush_sound(self, rules);
+                    effects.flush_sound(|| self.client_world(), rules);
                 }
                 if let Some(cell) = entry_cell {
-                    bridge_state_changed |=
-                        self.infantry_full_cell_scatter(id, cell, rules, registry, effects)?;
+                    infantry_full_cell_scatter(
+                        &self.substrate.occupancy,
+                        &self.substrate.raw_cell_occupation,
+                        &self.substrate.entities,
+                        &mut self.substrate.call_follow_ups,
+                        &self.interner,
+                        &self.houses,
+                        self.resolved_terrain.as_ref(),
+                        id,
+                        cell,
+                        rules,
+                    );
+                    self.apply_call_follow_ups(rules, effects);
                 }
             }
             if reason == PerCellReason::Arrival {
@@ -1418,8 +1542,16 @@ impl Simulation {
                 );
             }
             if reason == PerCellReason::Arrival
-                && self.infantry_arrival_drowns(id, rules, registry, effects)
+                && infantry_arrival_drowns(
+                    &self.substrate.entities,
+                    &mut self.substrate.call_follow_ups,
+                    &mut self.interner,
+                    self.resolved_terrain.as_ref(),
+                    id,
+                    rules,
+                )
             {
+                self.apply_call_follow_ups(rules, effects);
                 return Ok(bridge_state_changed);
             }
             if per_cell_owner_alive(&self.substrate.entities, id) {
@@ -1429,64 +1561,67 @@ impl Simulation {
         }
         Ok(entry.bridge_state_changed)
     }
+}
 
-    /// `0x0051A84F..0x0051A886`, inside the tether gate after radio 8: when
-    /// all three infantry spots of the entry `cell` are taken (the deck byte
-    /// `+0x128` on a bridge, else the ground byte `+0x124`; `& 0x1C ==
-    /// 0x1C`), `CellClass::Scatter_Objects(null, 1, 1, OnBridge)`
-    /// (`0x00481670`, [`Self::scatter_cell_objects`]) scatters that list. A
-    /// Walk arriver's raw spot counts (FindSubCellDest re-marks it,
-    /// `0x0075BE18`), but he is lifted from the list until his Mark after
-    /// this call, so only the men already there scatter. A barracks product
-    /// is tethered until its first arrival, so the third man reaching a door
-    /// cell clears it. Each admitted infantryman takes his own Scenario draw
-    /// in Scatter's null arm.
-    /// Answers whether a Scatter's immediate Process changed bridge state.
-    fn infantry_full_cell_scatter(
-        &mut self,
-        id: u64,
-        cell: (u16, u16),
-        rules: &RuleSet,
-        registry: Option<&OverlayTypeRegistry>,
-        effects: &mut FrameEffects<'_>,
-    ) -> Result<bool, FrameAdvanceError> {
-        let Some(entity) = self.substrate.entities.get(id) else {
-            return Ok(false);
-        };
-        let layer = if entity.on_bridge() {
-            MovementLayer::Bridge
-        } else {
-            MovementLayer::Ground
-        };
-        let key = self.resolved_terrain.as_ref().map_or(
-            crate::sim::occupancy::RawCellKey::Real(cell.0, cell.1),
-            |terrain| {
-                crate::sim::occupancy::RawCellKey::from_native(
-                    terrain,
-                    terrain.native_cell_identity((cell.0 as i16, cell.1 as i16)),
-                )
-            },
-        );
-        if self.substrate.raw_cell_occupation.bits_at(key, layer) & 0x1C != 0x1C {
-            return Ok(false);
-        }
-        self.scatter_cell_objects(
-            cell,
-            layer,
-            None,
-            super::ScatterFlags::new(true, true),
-            rules,
-            registry,
-            effects,
-        )
-        .map_err(|cause| FrameAdvanceError {
-            tick: self.session.tick(),
-            binary_frame: self.session.binary_frame(),
-            entity_id: id,
-            cause,
-        })
+/// `0x0051A84F..0x0051A886`, inside the tether gate after radio 8: when
+/// all three infantry spots of the entry `cell` are taken (the deck byte
+/// `+0x128` on a bridge, else the ground byte `+0x124`; `& 0x1C ==
+/// 0x1C`), `CellClass::Scatter_Objects(null, 1, 1, OnBridge)`
+/// (`0x00481670`, [`Self::scatter_cell_objects`]) scatters that list. A
+/// Walk arriver's raw spot counts (FindSubCellDest re-marks it,
+/// `0x0075BE18`), but he is lifted from the list until his Mark after
+/// this call, so only the men already there scatter. A barracks product
+/// is tethered until its first arrival, so the third man reaching a door
+/// cell clears it. Each admitted infantryman takes his own Scenario draw
+/// in Scatter's null arm. The Scatters are left for the caller, which
+/// makes them right after this returns.
+fn infantry_full_cell_scatter(
+    occupancy: &OccupancyGrid,
+    raw_occupation: &RawCellOccupationGrid,
+    entities: &EntityStore,
+    call_follow_ups: &mut CallFollowUps,
+    interner: &StringInterner,
+    houses: &Houses,
+    resolved_terrain: Option<&ResolvedTerrainGrid>,
+    id: u64,
+    cell: (u16, u16),
+    rules: &RuleSet,
+) {
+    let Some(entity) = entities.get(id) else {
+        return;
+    };
+    let layer = if entity.on_bridge() {
+        MovementLayer::Bridge
+    } else {
+        MovementLayer::Ground
+    };
+    let key = resolved_terrain.map_or(
+        crate::sim::occupancy::RawCellKey::Real(cell.0, cell.1),
+        |terrain| {
+            crate::sim::occupancy::RawCellKey::from_native(
+                terrain,
+                terrain.native_cell_identity((cell.0 as i16, cell.1 as i16)),
+            )
+        },
+    );
+    if raw_occupation.bits_at(key, layer) & 0x1C != 0x1C {
+        return;
     }
+    scatter_cell_objects(
+        occupancy,
+        entities,
+        call_follow_ups,
+        interner,
+        houses,
+        cell,
+        layer,
+        None,
+        super::ScatterFlags::new(true, true),
+        rules,
+    );
+}
 
+impl Simulation {
     /// `0x0051A88B..0x0051A8C5`, for every arrival that reaches it: with no
     /// queued mission (`+0xB4`), NavCom, Target or radio contact
     /// (`RadioClass::In_Radio_Contact @ 0x0065AE30`), `Enter_Idle_Mode(0, 1)`
@@ -1708,7 +1843,34 @@ impl Simulation {
         registry: Option<&OverlayTypeRegistry>,
         effects: &mut FrameEffects<'_>,
     ) -> Result<Option<bool>, FrameAdvanceError> {
-        self.assign_null_destination(id, rules, registry, effects);
+        assign_null_destination(
+            self.playfield_bounds(),
+            self.playfield_size_height(),
+            self.object_placement_scope_depth(),
+            &mut self.substrate,
+            &mut self.interner,
+            &self.terrain_objects,
+            &self.session,
+            &self.debug_tools,
+            &mut self.scenario_rng,
+            &self.fog,
+            &self.house_alliances,
+            &mut self.lifecycle_test_events,
+            &mut self.sound_events,
+            &self.team_script_vm,
+            &self.houses,
+            self.zone_grid.as_ref(),
+            &self.path_grid,
+            &self.resolved_terrain,
+            &self.shared_cell_dummy,
+            self.overlay_grid.as_ref(),
+            &self.ares_firestorm,
+            &self.ares_tunnels,
+            &self.trigger_runtime,
+            id,
+            rules,
+        );
+        self.apply_call_follow_ups(rules, effects);
         if let Some(entity) = self.substrate.entities.get_mut(id) {
             crate::sim::mission::authority::queue_entity_mission_deferred(
                 entity,
@@ -1873,14 +2035,21 @@ impl Simulation {
         registry: Option<&OverlayTypeRegistry>,
         effects: &mut FrameEffects<'_>,
     ) {
-        if radio::transmit(
-            self,
+        if crate::sim::radio::transmit_object_message(
+            &mut self.substrate,
+            &self.interner,
+            &self.house_alliances,
+            &self.houses,
+            &self.ares_tunnels,
+            &self.terrain_objects,
+            self.resolved_terrain.as_ref(),
+            self.session.binary_frame(),
+            &mut self.lifecycle_test_events,
             id,
             carrier,
             RadioMessage::CanEnter,
             RadioPayload::default(),
             rules,
-            effects,
         ) == crate::sim::radio::RadioResponse::Roger
         {
             crate::sim::passenger::board_passenger(
@@ -1901,7 +2070,34 @@ impl Simulation {
         registry: Option<&OverlayTypeRegistry>,
         effects: &mut FrameEffects<'_>,
     ) {
-        self.assign_null_destination(id, rules, registry, effects);
+        assign_null_destination(
+            self.playfield_bounds(),
+            self.playfield_size_height(),
+            self.object_placement_scope_depth(),
+            &mut self.substrate,
+            &mut self.interner,
+            &self.terrain_objects,
+            &self.session,
+            &self.debug_tools,
+            &mut self.scenario_rng,
+            &self.fog,
+            &self.house_alliances,
+            &mut self.lifecycle_test_events,
+            &mut self.sound_events,
+            &self.team_script_vm,
+            &self.houses,
+            self.zone_grid.as_ref(),
+            &self.path_grid,
+            &self.resolved_terrain,
+            &self.shared_cell_dummy,
+            self.overlay_grid.as_ref(),
+            &self.ares_firestorm,
+            &self.ares_tunnels,
+            &self.trigger_runtime,
+            id,
+            rules,
+        );
+        self.apply_call_follow_ups(rules, effects);
         if let Some(entity) = self.substrate.entities.get_mut(id) {
             crate::sim::mission::authority::queue_entity_mission_deferred(
                 entity,
@@ -1990,74 +2186,73 @@ impl Simulation {
         self.turn_away_from_building(id, building, rules, registry, effects)?;
         Ok(true)
     }
+}
 
-    /// Infantry Per_Cell_Process's last check (`0x0051A92A..0x0051A9E8`): a
-    /// stationary infantryman (Is_Moving) who holds no C4, on Water or Rock
-    /// (`CellClass+0xEC`) and not on a bridge over it, takes his current
-    /// Health as `C4Warhead=` damage, ignoring defenses, and the visit ends
-    /// before the Foot body. A Walk or Teleport arrival is still moving; the
-    /// routes here are a DropAsBomb faller from a lost deck (`0x005F402B`)
-    /// and a Rocketeer on an Enter mission touching down on Water or Rock
-    /// (`0x0054C8F0`). No draw or timer of its own.
-    fn infantry_arrival_drowns(
-        &mut self,
-        id: u64,
-        rules: &RuleSet,
-        registry: Option<&OverlayTypeRegistry>,
-        effects: &mut FrameEffects<'_>,
-    ) -> bool {
-        use crate::map::resolved_terrain::NativeCellQuery;
-        use crate::rules::terrain_rules::LandType;
+/// Infantry Per_Cell_Process's last check (`0x0051A92A..0x0051A9E8`): a
+/// stationary infantryman (Is_Moving) who holds no C4, on Water or Rock
+/// (`CellClass+0xEC`) and not on a bridge over it, takes his current
+/// Health as `C4Warhead=` damage, ignoring defenses, and the visit ends
+/// before the Foot body. A Walk or Teleport arrival is still moving; the
+/// routes here are a DropAsBomb faller from a lost deck (`0x005F402B`)
+/// and a Rocketeer on an Enter mission touching down on Water or Rock
+/// (`0x0054C8F0`). No draw or timer of its own. The damage is left for the
+/// world caller ([`DamageNote`]).
+fn infantry_arrival_drowns(
+    entities: &EntityStore,
+    call_follow_ups: &mut CallFollowUps,
+    interner: &mut StringInterner,
+    resolved_terrain: Option<&ResolvedTerrainGrid>,
+    id: u64,
+    rules: &RuleSet,
+) -> bool {
+    use crate::map::resolved_terrain::NativeCellQuery;
+    use crate::rules::terrain_rules::LandType;
 
-        // A dead owner's ReceiveDamage has nothing left to do.
-        if !per_cell_owner_alive(&self.substrate.entities, id) {
-            return false;
-        }
-        let Some(entity) = self.substrate.entities.get(id) else {
-            return false;
-        };
-        if super::motion_query::is_moving(entity) == Some(true)
-            || self
-                .object_type(entity.type_ref(), rules)
-                .is_none_or(|object| {
-                    crate::sim::combat::veterancy::holds_c4(entity.veterancy.rank_kind(), object)
-                })
-        {
-            return false;
-        }
-        let Some(terrain) = self.resolved_terrain.as_ref() else {
-            return false;
-        };
-        let cells = NativeCellQuery::canonical(terrain);
-        let at = position_world_coord(&entity.position);
-        let cell = cells.lookup_world(at.x, at.y);
-        let land = cells.land_type(cell);
-        if (land != LandType::Water as i32 && land != LandType::Rock as i32)
-            || (entity.on_bridge() && cells.flags(cell) & 0x100 != 0)
-        {
-            return false;
-        }
-        let damage = entity.health.current();
-        let warhead = self.interner.intern(&rules.bridge_warheads.c4_name);
-        self.commit_direct_damage_receiver(
-            rules,
-            registry,
-            crate::sim::combat::EntityDamageEvent::direct_receiver(
-                id,
-                damage,
-                0,
-                crate::sim::combat::RAD_NO_ATTACKER,
-                None,
-                warhead,
-                crate::sim::combat::ReceiverCallFlags {
-                    ignore_defenses: true,
-                    arg6: false,
-                },
-            ),
-            effects,
-        );
-        true
+    // A dead owner's ReceiveDamage has nothing left to do.
+    if !per_cell_owner_alive(entities, id) {
+        return false;
     }
+    let Some(entity) = entities.get(id) else {
+        return false;
+    };
+    if super::motion_query::is_moving(entity) == Some(true)
+        || interner
+            .object_type(entity.type_ref(), rules)
+            .is_none_or(|object| {
+                crate::sim::combat::veterancy::holds_c4(entity.veterancy.rank_kind(), object)
+            })
+    {
+        return false;
+    }
+    let Some(terrain) = resolved_terrain else {
+        return false;
+    };
+    let cells = NativeCellQuery::canonical(terrain);
+    let at = position_world_coord(&entity.position);
+    let cell = cells.lookup_world(at.x, at.y);
+    let land = cells.land_type(cell);
+    if (land != LandType::Water as i32 && land != LandType::Rock as i32)
+        || (entity.on_bridge() && cells.flags(cell) & 0x100 != 0)
+    {
+        return false;
+    }
+    let damage = entity.health.current();
+    let warhead = interner.intern(&rules.bridge_warheads.c4_name);
+    call_follow_ups.damage(DamageNote::Object(
+        crate::sim::combat::EntityDamageEvent::direct_receiver(
+            id,
+            damage,
+            0,
+            crate::sim::combat::RAD_NO_ATTACKER,
+            None,
+            warhead,
+            crate::sim::combat::ReceiverCallFlags {
+                ignore_defenses: true,
+                arg6: false,
+            },
+        ),
+    ));
+    true
 }
 
 fn per_cell_owner_alive(entities: &EntityStore, id: u64) -> bool {
@@ -2141,7 +2336,35 @@ impl Simulation {
             id,
             rules,
         );
-        self.per_cell_range_stop(id, rules, registry, effects);
+        per_cell_range_stop(
+            self.playfield_bounds(),
+            self.playfield_size_height(),
+            self.object_placement_scope_depth(),
+            &mut self.substrate,
+            &mut self.interner,
+            &self.terrain_objects,
+            &self.session,
+            &self.debug_tools,
+            &mut self.scenario_rng,
+            &self.fog,
+            &self.house_alliances,
+            &mut self.lifecycle_test_events,
+            &mut self.sound_events,
+            &self.team_script_vm,
+            &self.houses,
+            self.zone_grid.as_ref(),
+            &self.path_grid,
+            &self.resolved_terrain,
+            &self.shared_cell_dummy,
+            self.overlay_grid.as_ref(),
+            &self.ares_firestorm,
+            &self.ares_tunnels,
+            &self.trigger_runtime,
+            id,
+            rules,
+            registry,
+        );
+        self.apply_call_follow_ups(rules, effects);
         self.dispatch_foot_cell_tag_events(
             id,
             crate::sim::world::UninitContext::new(rules).with_effects(effects),
@@ -2157,7 +2380,22 @@ impl Simulation {
                 })
         });
         if deck_gone {
-            self.drop_as_bomb(
+            drop_as_bomb(
+                self.playfield_bounds(),
+                self.object_placement_scope_depth(),
+                &mut self.substrate,
+                &self.interner,
+                &self.session,
+                &self.fog,
+                &mut self.lifecycle_test_events,
+                &mut self.houses,
+                &mut self.zone_grid,
+                &mut self.path_grid,
+                &self.structure_navigation_cells,
+                &mut self.resolved_terrain,
+                &mut self.overlay_grid,
+                &mut self.power_states,
+                &self.trigger_runtime,
                 id,
                 crate::sim::world::UninitContext::new(rules).with_effects(effects),
             );
@@ -2213,7 +2451,14 @@ impl Simulation {
             // Ares 3.0 FootClass_UpdatePosition_HunterSeeker (1004E050, hook
             // 0x4D8D95): a hunter leaving the map hits its Target first.
             if ares {
-                self.ares_hunter_seeker_parting_strike(id, rules, registry, effects);
+                ares_hunter_seeker_parting_strike(
+                    &self.substrate.entities,
+                    &mut self.substrate.call_follow_ups,
+                    &self.interner,
+                    id,
+                    rules,
+                );
+                self.apply_call_follow_ups(rules, effects);
             }
             self.uninit_with_context(id, UninitContext::new(rules).with_effects(effects));
             return;
@@ -2340,86 +2585,125 @@ fn discover_on_open_ground_after_cell_entry(
     }
 }
 
-impl Simulation {
-    /// The range stop (`0x004D882F..0x004D896E`): the class
-    /// `Set_Destination(NULL, 1)` (vt `+0x480`), then `+0x5E0 = -1`, which
-    /// runs even when the class refuses. See
-    /// tools/spatial_oracle/walk_percell_stop.{py,json,meta.json}.
-    ///
-    /// A Unit takes it from its locomotor's PerCell, a Jumpjet from its
-    /// descent; every infantryman takes Infantry `0x0051AA40`, a Rocketeer
-    /// touching down in range included.
-    fn per_cell_range_stop(
-        &mut self,
-        id: u64,
-        rules: &RuleSet,
-        registry: Option<&OverlayTypeRegistry>,
-        effects: &mut FrameEffects<'_>,
+/// The range stop (`0x004D882F..0x004D896E`): the class
+/// `Set_Destination(NULL, 1)` (vt `+0x480`), then `+0x5E0 = -1`, which
+/// runs even when the class refuses. See
+/// tools/spatial_oracle/walk_percell_stop.{py,json,meta.json}.
+///
+/// A Unit takes it from its locomotor's PerCell, a Jumpjet from its
+/// descent; every infantryman takes Infantry `0x0051AA40`, a Rocketeer
+/// touching down in range included.
+fn per_cell_range_stop(
+    playfield_bounds: Option<PlayfieldBounds>,
+    playfield_size_height: Option<i32>,
+    object_placement_scope_depth: u32,
+    substrate: &mut ObjectSubstrate,
+    interner: &mut StringInterner,
+    terrain_objects: &TerrainObjectStore,
+    session: &ScenarioSession,
+    debug_tools: &DebugTools,
+    rng: &mut SimRng,
+    fog: &crate::sim::vision::FogState,
+    alliances: &HouseAlliances,
+    lifecycle_test_events: &mut LifecycleTestEvents,
+    sounds: &mut FrameChannel<SimSoundEvent>,
+    teams: &TeamScriptVm,
+    houses: &Houses,
+    zone_grid: Option<&ZoneGrid>,
+    path_grid_slot: &Option<std::sync::Arc<PathGrid>>,
+    resolved_terrain: &Option<ResolvedTerrainGrid>,
+    shared_cell_dummy: &SharedCellDummy,
+    overlays: Option<&OverlayGrid>,
+    ares_firestorm: &FirestormHouses,
+    ares_tunnels: &AresTunnels,
+    triggers: &TriggerRuntime,
+    id: u64,
+    rules: &RuleSet,
+    registry: Option<&OverlayTypeRegistry>,
+) {
+    let Some(category) = substrate.entities.get(id).map(|entity| entity.category()) else {
+        return;
+    };
+    if !foot_per_cell_range_stop(
+        &substrate.occupancy,
+        &substrate.entities,
+        &*interner,
+        terrain_objects,
+        alliances,
+        resolved_terrain.as_ref(),
+        overlays,
+        session.binary_frame(),
+        id,
+        rules,
+        registry,
     ) {
-        let Some(category) = self
-            .substrate
-            .entities
-            .get(id)
-            .map(|entity| entity.category())
-        else {
-            return;
-        };
-        if !foot_per_cell_range_stop(
-            &self.substrate.occupancy,
-            &self.substrate.entities,
-            &self.interner,
-            &self.terrain_objects,
-            &self.house_alliances,
-            self.resolved_terrain.as_ref(),
-            self.overlay_grid.as_ref(),
-            self.session.binary_frame(),
-            id,
-            rules,
-            registry,
-        ) {
-            return;
+        return;
+    }
+    match category {
+        EntityCategory::Unit => {
+            set_unit_null_destination(
+                playfield_bounds,
+                playfield_size_height,
+                object_placement_scope_depth,
+                substrate,
+                interner,
+                terrain_objects,
+                session,
+                debug_tools,
+                rng,
+                fog,
+                alliances,
+                lifecycle_test_events,
+                sounds,
+                teams,
+                houses,
+                zone_grid,
+                path_grid_slot,
+                resolved_terrain,
+                shared_cell_dummy,
+                overlays,
+                ares_firestorm,
+                ares_tunnels,
+                triggers,
+                id,
+                rules,
+            );
         }
-        match category {
-            EntityCategory::Unit => {
-                self.set_unit_null_destination(id, rules, registry, effects);
-            }
-            EntityCategory::Infantry => {
-                // With no head and no destination left, the next Walk
-                // Process takes its idle tail.
-                set_infantry_null_destination(
-                    self.playfield_bounds(),
-                    self.playfield_size_height(),
-                    self.object_placement_scope_depth(),
-                    &mut self.substrate,
-                    &mut self.interner,
-                    &self.terrain_objects,
-                    &self.session,
-                    &self.debug_tools,
-                    &mut self.scenario_rng,
-                    &self.fog,
-                    &self.house_alliances,
-                    &mut self.lifecycle_test_events,
-                    &mut self.sound_events,
-                    &self.team_script_vm,
-                    &self.houses,
-                    self.zone_grid.as_ref(),
-                    &self.path_grid,
-                    &self.resolved_terrain,
-                    &self.shared_cell_dummy,
-                    self.overlay_grid.as_ref(),
-                    &self.ares_firestorm,
-                    &self.trigger_runtime,
-                    id,
-                    rules,
-                );
-                self.apply_stop_follow_ups(rules, effects);
-            }
-            _ => {}
+        EntityCategory::Infantry => {
+            // With no head and no destination left, the next Walk
+            // Process takes its idle tail.
+            set_infantry_null_destination(
+                playfield_bounds,
+                playfield_size_height,
+                object_placement_scope_depth,
+                &mut *substrate,
+                &mut *interner,
+                terrain_objects,
+                session,
+                debug_tools,
+                &mut *rng,
+                fog,
+                alliances,
+                &mut *lifecycle_test_events,
+                &mut *sounds,
+                teams,
+                houses,
+                zone_grid,
+                path_grid_slot,
+                resolved_terrain,
+                shared_cell_dummy,
+                overlays,
+                ares_firestorm,
+                triggers,
+                id,
+                rules,
+            );
         }
-        if let Some(entity) = self.substrate.entities.get_mut(id) {
-            // Keep the backing suffix/cursor/reference; this is one DWORD.
-            entity.navigation.path_replay_mut().clear_live_head();
-        }
+        _ => {}
+    }
+    if let Some(entity) = substrate.entities.get_mut(id) {
+        // Keep the backing suffix/cursor/reference; this is one DWORD.
+        entity.navigation.path_replay_mut().clear_live_head();
     }
 }
 

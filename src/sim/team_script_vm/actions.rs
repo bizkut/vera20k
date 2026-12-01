@@ -75,6 +75,7 @@ use super::{TeamScriptAction, TeamScriptRefusal, TeamScriptState, TeamTarget, sc
 use crate::map::resolved_terrain::SharedCellDummy;
 use crate::sim::anim_class::anim_owner_coords;
 use crate::sim::anim_class::spawn_anim_at_world;
+use crate::sim::building_entry::foot_enter_bio_reactor;
 use crate::sim::cell_rect::PlayfieldBounds;
 use crate::sim::dirty_cells::DirtyCells;
 use crate::sim::find_nearby_cell::nearby_passable_cell;
@@ -86,6 +87,7 @@ use crate::sim::house_threat::house_threat_at_cell;
 use crate::sim::houses::Houses;
 use crate::sim::intern::StringInterner;
 use crate::sim::movement::find_blocking_object;
+use crate::sim::movement::foot_mark::foot_mark_put;
 use crate::sim::movement::foot_mark::foot_mark_remove;
 use crate::sim::native_identity::NativeUniqueIdCursor;
 use crate::sim::occupancy::OccupancyGrid;
@@ -101,9 +103,12 @@ use crate::sim::rng::SimRng;
 use crate::sim::scenario_session::ScenarioSession;
 use crate::sim::smudge_grid::SmudgeGrid;
 use crate::sim::team_script_vm::TeamScriptVm;
+use crate::sim::team_script_vm::orders::team_member_assign_target;
+use crate::sim::team_script_vm::orders::team_member_clear_target;
 use crate::sim::team_script_vm::orders::team_member_commence;
 use crate::sim::team_script_vm::orders::team_member_queue_mission;
 use crate::sim::team_script_vm::orders::team_member_queue_mission_id;
+use crate::sim::team_script_vm::orders::team_member_set_destination;
 use crate::sim::team_script_vm::reinforcements::construct_team_unlimited;
 use crate::sim::team_script_vm::team_ai::team_member_distance;
 use crate::sim::team_script_vm::team_ai::team_member_initiated;
@@ -130,6 +135,7 @@ use crate::sim::world::house_base_coordinate;
 use crate::sim::world::house_by_country_index;
 use crate::sim::world::lifecycle::object_placement_scope_active;
 use crate::sim::world::mover_can_enter;
+use crate::sim::world::request_player_outcome;
 use crate::sim::world::selected_weapon_fire_error;
 
 #[path = "scout_houses.rs"]
@@ -400,7 +406,17 @@ impl Simulation {
             // Original gamemd instructions: no first-visit/argument gate,
             // RNG draw, private timer or detach; House owns SavourDelay+298.
             7 | 23 => {
-                self.request_player_outcome(
+                request_player_outcome(
+                    &self.substrate.entities,
+                    &self.interner,
+                    &mut self.session,
+                    &self.fog,
+                    &self.house_alliances,
+                    &mut self.trigger_effects,
+                    &mut self.sound_events,
+                    &mut self.houses,
+                    self.resolved_terrain.as_ref(),
+                    &self.super_weapons,
                     crate::sim::world::PlayerOutcomeRequest::Flag {
                         kind: if action.action_id == 7 {
                             crate::sim::house_state::HouseOutcomeKind::Victory
@@ -741,7 +757,7 @@ impl Simulation {
                     .emit(crate::sim::world::SimSoundEvent::VocCenteredIndex {
                         index: action.argument,
                     });
-                frame_effects.flush_sound(self, rules);
+                frame_effects.flush_sound(|| self.client_world(), rules);
                 if let Some(team) = self.team_script_vm.teams.get_mut(&team_id) {
                     team.advance_pending = true;
                 }
@@ -1034,7 +1050,7 @@ impl Simulation {
             // `0x006E9E3E..0x006E9E82` (61), `0x006E9E83..0x006E9EC7` (62)
             // and `0x006E9EC8..` (63): each member, in list order, seeks a
             // grinder (vt+0x33C), tank bunker (Foot vt+0x344),
-            // a Bio Reactor (vt+0x340, [`Self::foot_enter_bio_reactor`]) or
+            // a Bio Reactor (vt+0x340, [`crate::sim::building_entry::foot_enter_bio_reactor`]) or
             // an occupiable building (vt+0x348,
             // [`Self::foot_enter_battle_bunker`]); one that finds one leaves
             // the team (`Remove_Member(member, -1, 1)`, `0x006E9E69`,
@@ -1051,9 +1067,23 @@ impl Simulation {
                     let found = match action.action_id {
                         60 => self.foot_enter_grinder(member, rules, frame_effects),
                         61 => self.foot_enter_tank_bunker(member, rules, frame_effects),
-                        62 => self.foot_enter_bio_reactor(member, rules, frame_effects),
+                        62 => foot_enter_bio_reactor(
+                            &mut self.substrate,
+                            &self.interner,
+                            &self.terrain_objects,
+                            &self.session,
+                            &self.house_alliances,
+                            &mut self.lifecycle_test_events,
+                            &self.houses,
+                            self.resolved_terrain.as_ref(),
+                            self.overlay_grid.as_ref(),
+                            &self.ares_tunnels,
+                            member,
+                            rules,
+                        ),
                         _ => self.foot_enter_battle_bunker(member, rules, frame_effects),
                     };
+                    self.apply_call_follow_ups(rules, frame_effects);
                     if found {
                         self.team_remove_member(team_id, member, true, rules, frame_effects);
                     }
@@ -1919,7 +1949,22 @@ impl Simulation {
                         MissionType::Move,
                         rules,
                     );
-                    self.team_member_set_destination(member, zone, rules, frame_effects);
+                    team_member_set_destination(
+                        &self.substrate.entities,
+                        &mut self.substrate.call_follow_ups,
+                        &self.substrate.voxel_anims,
+                        &self.interner,
+                        &self.terrain_objects,
+                        &self.session,
+                        &self.house_alliances,
+                        &self.houses,
+                        self.resolved_terrain.as_ref(),
+                        self.overlay_grid.as_ref(),
+                        member,
+                        zone,
+                        rules,
+                    );
+                    self.apply_call_follow_ups(rules, frame_effects);
                     team_member_queue_mission(
                         &self.substrate.occupancy,
                         &mut self.substrate.entities,
@@ -1940,7 +1985,22 @@ impl Simulation {
                             zone,
                         )
                     });
-                    self.team_member_set_destination(member, cell, rules, frame_effects);
+                    team_member_set_destination(
+                        &self.substrate.entities,
+                        &mut self.substrate.call_follow_ups,
+                        &self.substrate.voxel_anims,
+                        &self.interner,
+                        &self.terrain_objects,
+                        &self.session,
+                        &self.house_alliances,
+                        &self.houses,
+                        self.resolved_terrain.as_ref(),
+                        self.overlay_grid.as_ref(),
+                        member,
+                        cell,
+                        rules,
+                    );
+                    self.apply_call_follow_ups(rules, frame_effects);
                     continue;
                 }
             }
@@ -1968,8 +2028,37 @@ impl Simulation {
                 MissionId::from_raw(mission),
                 rules,
             );
-            self.team_member_clear_target(member, rules);
-            self.team_member_set_destination(member, None, rules, frame_effects);
+            team_member_clear_target(
+                &self.substrate.entities,
+                &mut self.substrate.call_follow_ups,
+                &self.substrate.voxel_anims,
+                &self.interner,
+                &self.terrain_objects,
+                &self.session,
+                &self.house_alliances,
+                &self.houses,
+                self.resolved_terrain.as_ref(),
+                self.overlay_grid.as_ref(),
+                member,
+                rules,
+            );
+            self.apply_call_follow_ups(rules, frame_effects);
+            team_member_set_destination(
+                &self.substrate.entities,
+                &mut self.substrate.call_follow_ups,
+                &self.substrate.voxel_anims,
+                &self.interner,
+                &self.terrain_objects,
+                &self.session,
+                &self.house_alliances,
+                &self.houses,
+                self.resolved_terrain.as_ref(),
+                self.overlay_grid.as_ref(),
+                member,
+                None,
+                rules,
+            );
+            self.apply_call_follow_ups(rules, frame_effects);
         }
         self.team_script_vm.restore_member_ids(members);
     }
@@ -2100,13 +2189,37 @@ impl Simulation {
                         MissionType::Enter,
                         rules,
                     );
-                    self.team_member_clear_target(member, rules);
-                    self.team_member_set_destination(
+                    team_member_clear_target(
+                        &self.substrate.entities,
+                        &mut self.substrate.call_follow_ups,
+                        &self.substrate.voxel_anims,
+                        &self.interner,
+                        &self.terrain_objects,
+                        &self.session,
+                        &self.house_alliances,
+                        &self.houses,
+                        self.resolved_terrain.as_ref(),
+                        self.overlay_grid.as_ref(),
+                        member,
+                        rules,
+                    );
+                    self.apply_call_follow_ups(rules, frame_effects);
+                    team_member_set_destination(
+                        &self.substrate.entities,
+                        &mut self.substrate.call_follow_ups,
+                        &self.substrate.voxel_anims,
+                        &self.interner,
+                        &self.terrain_objects,
+                        &self.session,
+                        &self.house_alliances,
+                        &self.houses,
+                        self.resolved_terrain.as_ref(),
+                        self.overlay_grid.as_ref(),
                         member,
                         Some(TeamTarget::Object(transport)),
                         rules,
-                        frame_effects,
                     );
+                    self.apply_call_follow_ups(rules, frame_effects);
                     break 'walk;
                 }
             }
@@ -2236,8 +2349,37 @@ impl Simulation {
                 {
                     continue;
                 }
-                self.team_member_set_destination(member, None, rules, frame_effects);
-                self.team_member_clear_target(member, rules);
+                team_member_set_destination(
+                    &self.substrate.entities,
+                    &mut self.substrate.call_follow_ups,
+                    &self.substrate.voxel_anims,
+                    &self.interner,
+                    &self.terrain_objects,
+                    &self.session,
+                    &self.house_alliances,
+                    &self.houses,
+                    self.resolved_terrain.as_ref(),
+                    self.overlay_grid.as_ref(),
+                    member,
+                    None,
+                    rules,
+                );
+                self.apply_call_follow_ups(rules, frame_effects);
+                team_member_clear_target(
+                    &self.substrate.entities,
+                    &mut self.substrate.call_follow_ups,
+                    &self.substrate.voxel_anims,
+                    &self.interner,
+                    &self.terrain_objects,
+                    &self.session,
+                    &self.house_alliances,
+                    &self.houses,
+                    self.resolved_terrain.as_ref(),
+                    self.overlay_grid.as_ref(),
+                    member,
+                    rules,
+                );
+                self.apply_call_follow_ups(rules, frame_effects);
                 team_member_queue_mission(
                     &self.substrate.occupancy,
                     &mut self.substrate.entities,
@@ -2275,14 +2417,43 @@ impl Simulation {
                 }
                 if transport && returns {
                     self.team_remove_member(team_id, member, false, rules, frame_effects);
-                    self.team_member_clear_target(member, rules);
+                    team_member_clear_target(
+                        &self.substrate.entities,
+                        &mut self.substrate.call_follow_ups,
+                        &self.substrate.voxel_anims,
+                        &self.interner,
+                        &self.terrain_objects,
+                        &self.session,
+                        &self.house_alliances,
+                        &self.houses,
+                        self.resolved_terrain.as_ref(),
+                        self.overlay_grid.as_ref(),
+                        member,
+                        rules,
+                    );
+                    self.apply_call_follow_ups(rules, frame_effects);
                     let archive = self
                         .substrate
                         .entities
                         .get(member)
                         .and_then(GameEntity::archive_target)
                         .map(TeamTarget::from);
-                    self.team_member_set_destination(member, archive, rules, frame_effects);
+                    team_member_set_destination(
+                        &self.substrate.entities,
+                        &mut self.substrate.call_follow_ups,
+                        &self.substrate.voxel_anims,
+                        &self.interner,
+                        &self.terrain_objects,
+                        &self.session,
+                        &self.house_alliances,
+                        &self.houses,
+                        self.resolved_terrain.as_ref(),
+                        self.overlay_grid.as_ref(),
+                        member,
+                        archive,
+                        rules,
+                    );
+                    self.apply_call_follow_ups(rules, frame_effects);
                     team_member_queue_mission(
                         &self.substrate.occupancy,
                         &mut self.substrate.entities,
@@ -2308,8 +2479,37 @@ impl Simulation {
                     || (!transport && matches!(argument, 1 | 3))
                 {
                     self.team_remove_member(team_id, member, false, rules, frame_effects);
-                    self.team_member_clear_target(member, rules);
-                    self.team_member_set_destination(member, None, rules, frame_effects);
+                    team_member_clear_target(
+                        &self.substrate.entities,
+                        &mut self.substrate.call_follow_ups,
+                        &self.substrate.voxel_anims,
+                        &self.interner,
+                        &self.terrain_objects,
+                        &self.session,
+                        &self.house_alliances,
+                        &self.houses,
+                        self.resolved_terrain.as_ref(),
+                        self.overlay_grid.as_ref(),
+                        member,
+                        rules,
+                    );
+                    self.apply_call_follow_ups(rules, frame_effects);
+                    team_member_set_destination(
+                        &self.substrate.entities,
+                        &mut self.substrate.call_follow_ups,
+                        &self.substrate.voxel_anims,
+                        &self.interner,
+                        &self.terrain_objects,
+                        &self.session,
+                        &self.house_alliances,
+                        &self.houses,
+                        self.resolved_terrain.as_ref(),
+                        self.overlay_grid.as_ref(),
+                        member,
+                        None,
+                        rules,
+                    );
+                    self.apply_call_follow_ups(rules, frame_effects);
                 }
             }
             if let Some(team) = self.team_script_vm.teams.get_mut(&team_id) {
@@ -2422,17 +2622,64 @@ impl Simulation {
                     let _ = crate::sim::build_site::flush_for_placement(
                         self,
                         rules,
-                        registry,
                         building,
                         cell,
                         owner,
                         frame_effects,
                     );
                 }
-                self.foot_mark_put(member, rules, registry);
+                foot_mark_put(
+                    self.playfield_bounds(),
+                    self.object_placement_scope_depth(),
+                    &mut self.substrate,
+                    &self.interner,
+                    &self.session,
+                    &self.fog,
+                    &mut self.lifecycle_test_events,
+                    &mut self.houses,
+                    &mut self.zone_grid,
+                    &mut self.path_grid,
+                    &self.structure_navigation_cells,
+                    &mut self.resolved_terrain,
+                    &mut self.overlay_grid,
+                    &mut self.power_states,
+                    &self.trigger_runtime,
+                    member,
+                    rules,
+                    registry,
+                );
                 if placeable {
-                    self.team_member_set_destination(member, None, rules, frame_effects);
-                    self.team_member_clear_target(member, rules);
+                    team_member_set_destination(
+                        &self.substrate.entities,
+                        &mut self.substrate.call_follow_ups,
+                        &self.substrate.voxel_anims,
+                        &self.interner,
+                        &self.terrain_objects,
+                        &self.session,
+                        &self.house_alliances,
+                        &self.houses,
+                        self.resolved_terrain.as_ref(),
+                        self.overlay_grid.as_ref(),
+                        member,
+                        None,
+                        rules,
+                    );
+                    self.apply_call_follow_ups(rules, frame_effects);
+                    team_member_clear_target(
+                        &self.substrate.entities,
+                        &mut self.substrate.call_follow_ups,
+                        &self.substrate.voxel_anims,
+                        &self.interner,
+                        &self.terrain_objects,
+                        &self.session,
+                        &self.house_alliances,
+                        &self.houses,
+                        self.resolved_terrain.as_ref(),
+                        self.overlay_grid.as_ref(),
+                        member,
+                        rules,
+                    );
+                    self.apply_call_follow_ups(rules, frame_effects);
                     team_member_queue_mission(
                         &self.substrate.occupancy,
                         &mut self.substrate.entities,
@@ -2912,10 +3159,39 @@ impl Simulation {
                             rules,
                         );
                         if moving {
-                            self.team_member_set_destination(member, None, rules, frame_effects);
+                            team_member_set_destination(
+                                &self.substrate.entities,
+                                &mut self.substrate.call_follow_ups,
+                                &self.substrate.voxel_anims,
+                                &self.interner,
+                                &self.terrain_objects,
+                                &self.session,
+                                &self.house_alliances,
+                                &self.houses,
+                                self.resolved_terrain.as_ref(),
+                                self.overlay_grid.as_ref(),
+                                member,
+                                None,
+                                rules,
+                            );
+                            self.apply_call_follow_ups(rules, frame_effects);
                         }
                         if aimed {
-                            self.team_member_clear_target(member, rules);
+                            team_member_clear_target(
+                                &self.substrate.entities,
+                                &mut self.substrate.call_follow_ups,
+                                &self.substrate.voxel_anims,
+                                &self.interner,
+                                &self.terrain_objects,
+                                &self.session,
+                                &self.house_alliances,
+                                &self.houses,
+                                self.resolved_terrain.as_ref(),
+                                self.overlay_grid.as_ref(),
+                                member,
+                                rules,
+                            );
+                            self.apply_call_follow_ups(rules, frame_effects);
                         }
                     }
                 }
@@ -2962,7 +3238,22 @@ impl Simulation {
                 team.leaving_map = !in_playfield;
                 if !in_playfield {
                     for &member in &members {
-                        self.team_member_set_destination(member, None, rules, frame_effects);
+                        team_member_set_destination(
+                            &self.substrate.entities,
+                            &mut self.substrate.call_follow_ups,
+                            &self.substrate.voxel_anims,
+                            &self.interner,
+                            &self.terrain_objects,
+                            &self.session,
+                            &self.house_alliances,
+                            &self.houses,
+                            self.resolved_terrain.as_ref(),
+                            self.overlay_grid.as_ref(),
+                            member,
+                            None,
+                            rules,
+                        );
+                        self.apply_call_follow_ups(rules, frame_effects);
                     }
                 } else {
                     // Every visit of an infantry member in the playfield sets the
@@ -3022,7 +3313,21 @@ impl Simulation {
             .map(|team| team.members().collect())
             .unwrap_or_default();
         for member in members {
-            self.team_member_clear_target(member, rules);
+            team_member_clear_target(
+                &self.substrate.entities,
+                &mut self.substrate.call_follow_ups,
+                &self.substrate.voxel_anims,
+                &self.interner,
+                &self.terrain_objects,
+                &self.session,
+                &self.house_alliances,
+                &self.houses,
+                self.resolved_terrain.as_ref(),
+                self.overlay_grid.as_ref(),
+                member,
+                rules,
+            );
+            self.apply_call_follow_ups(rules, frame_effects);
             if let Some(entity) = self.substrate.entities.get_mut(member) {
                 entity
                     .seldom
@@ -3182,7 +3487,22 @@ impl Simulation {
                                     == Some(true)
                         });
                         if !still_moving && entity.attack_target.target().is_none() {
-                            self.team_member_set_destination(member, None, rules, frame_effects);
+                            team_member_set_destination(
+                                &self.substrate.entities,
+                                &mut self.substrate.call_follow_ups,
+                                &self.substrate.voxel_anims,
+                                &self.interner,
+                                &self.terrain_objects,
+                                &self.session,
+                                &self.house_alliances,
+                                &self.houses,
+                                self.resolved_terrain.as_ref(),
+                                self.overlay_grid.as_ref(),
+                                member,
+                                None,
+                                rules,
+                            );
+                            self.apply_call_follow_ups(rules, frame_effects);
                             crate::sim::world::enter_idle_mode(
                                 self,
                                 member,
@@ -3203,7 +3523,21 @@ impl Simulation {
                         }
                         //6EBDF3..6EBE0D recalls an automatic coil charger: the
                         //class setter clears its target before Move/Commence.
-                        self.team_member_clear_target(member, rules);
+                        team_member_clear_target(
+                            &self.substrate.entities,
+                            &mut self.substrate.call_follow_ups,
+                            &self.substrate.voxel_anims,
+                            &self.interner,
+                            &self.terrain_objects,
+                            &self.session,
+                            &self.house_alliances,
+                            &self.houses,
+                            self.resolved_terrain.as_ref(),
+                            self.overlay_grid.as_ref(),
+                            member,
+                            rules,
+                        );
+                        self.apply_call_follow_ups(rules, frame_effects);
                         let Some(recalled) = self.substrate.entities.get(member) else {
                             continue;
                         };
@@ -3236,7 +3570,22 @@ impl Simulation {
                         entity = moving;
                     }
                     if entity.navigation.nav_com().is_none() {
-                        self.team_member_set_destination(member, Some(focus), rules, frame_effects);
+                        team_member_set_destination(
+                            &self.substrate.entities,
+                            &mut self.substrate.call_follow_ups,
+                            &self.substrate.voxel_anims,
+                            &self.interner,
+                            &self.terrain_objects,
+                            &self.session,
+                            &self.house_alliances,
+                            &self.houses,
+                            self.resolved_terrain.as_ref(),
+                            self.overlay_grid.as_ref(),
+                            member,
+                            Some(focus),
+                            rules,
+                        );
+                        self.apply_call_follow_ups(rules, frame_effects);
                         let Some(sent) = self.substrate.entities.get(member) else {
                             continue;
                         };
@@ -3277,7 +3626,22 @@ impl Simulation {
                     }) || (entity.navigation.nav_com().is_none() && balloon_hover);
                     finished = false;
                     if resend {
-                        self.team_member_set_destination(member, Some(focus), rules, frame_effects);
+                        team_member_set_destination(
+                            &self.substrate.entities,
+                            &mut self.substrate.call_follow_ups,
+                            &self.substrate.voxel_anims,
+                            &self.interner,
+                            &self.terrain_objects,
+                            &self.session,
+                            &self.house_alliances,
+                            &self.houses,
+                            self.resolved_terrain.as_ref(),
+                            self.overlay_grid.as_ref(),
+                            member,
+                            Some(focus),
+                            rules,
+                        );
+                        self.apply_call_follow_ups(rules, frame_effects);
                         let Some(resent) = self.substrate.entities.get(member) else {
                             continue;
                         };
@@ -4098,7 +4462,22 @@ impl Simulation {
                         MissionType::Capture,
                         rules,
                     );
-                    self.team_member_assign_target(member, target, rules, frame_effects);
+                    team_member_assign_target(
+                        &self.substrate.entities,
+                        &mut self.substrate.call_follow_ups,
+                        &self.substrate.voxel_anims,
+                        &self.interner,
+                        &self.terrain_objects,
+                        &self.session,
+                        &self.house_alliances,
+                        &self.houses,
+                        self.resolved_terrain.as_ref(),
+                        self.overlay_grid.as_ref(),
+                        member,
+                        target,
+                        rules,
+                    );
+                    self.apply_call_follow_ups(rules, frame_effects);
                     let Some(capturing) = self.substrate.entities.get(member) else {
                         continue;
                     };
@@ -4112,12 +4491,19 @@ impl Simulation {
                 .iter()
                 .any(|&kept| mission == kept as i32)
                 {
-                    crate::sim::radio::transmit_to_contact(
-                        self,
+                    crate::sim::radio::transmit_object_message_to_contact(
+                        &mut self.substrate,
+                        &self.interner,
+                        &self.house_alliances,
+                        &self.houses,
+                        &self.ares_tunnels,
+                        &self.terrain_objects,
+                        self.resolved_terrain.as_ref(),
+                        self.session.binary_frame(),
+                        &mut self.lifecycle_test_events,
                         member,
                         crate::sim::radio::RadioMessage::Break,
                         rules,
-                        frame_effects,
                     );
                     team_member_queue_mission(
                         &self.substrate.occupancy,
@@ -4130,15 +4516,59 @@ impl Simulation {
                         MissionType::Attack,
                         rules,
                     );
-                    self.team_member_clear_target(member, rules);
-                    self.team_member_set_destination(member, None, rules, frame_effects);
+                    team_member_clear_target(
+                        &self.substrate.entities,
+                        &mut self.substrate.call_follow_ups,
+                        &self.substrate.voxel_anims,
+                        &self.interner,
+                        &self.terrain_objects,
+                        &self.session,
+                        &self.house_alliances,
+                        &self.houses,
+                        self.resolved_terrain.as_ref(),
+                        self.overlay_grid.as_ref(),
+                        member,
+                        rules,
+                    );
+                    self.apply_call_follow_ups(rules, frame_effects);
+                    team_member_set_destination(
+                        &self.substrate.entities,
+                        &mut self.substrate.call_follow_ups,
+                        &self.substrate.voxel_anims,
+                        &self.interner,
+                        &self.terrain_objects,
+                        &self.session,
+                        &self.house_alliances,
+                        &self.houses,
+                        self.resolved_terrain.as_ref(),
+                        self.overlay_grid.as_ref(),
+                        member,
+                        None,
+                        rules,
+                    );
+                    self.apply_call_follow_ups(rules, frame_effects);
                     let Some(attacking) = self.substrate.entities.get(member) else {
                         continue;
                     };
                     entity = attacking;
                 }
                 if entity.attack_target.target().is_none() {
-                    self.team_member_assign_target(member, target, rules, frame_effects);
+                    team_member_assign_target(
+                        &self.substrate.entities,
+                        &mut self.substrate.call_follow_ups,
+                        &self.substrate.voxel_anims,
+                        &self.interner,
+                        &self.terrain_objects,
+                        &self.session,
+                        &self.house_alliances,
+                        &self.houses,
+                        self.resolved_terrain.as_ref(),
+                        self.overlay_grid.as_ref(),
+                        member,
+                        target,
+                        rules,
+                    );
+                    self.apply_call_follow_ups(rules, frame_effects);
                     let Some(aimed) = self.substrate.entities.get(member) else {
                         continue;
                     };

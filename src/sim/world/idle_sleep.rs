@@ -286,7 +286,7 @@ impl Simulation {
         // What every turn ends with for the world, at this slot as before:
         // the sound prefix (`FootClass::AI`'s edge sounds) and the commit
         // that publishes pending overlay Recalcs and smudge dirt.
-        effects.flush_sound(self, rules);
+        effects.flush_sound(|| self.client_world(), rules);
         let _ = self.commit_no_fire(rules, effects);
         SleepVisit::Counted
     }
@@ -564,14 +564,14 @@ fn building_sleep(
         && entity.emp_remaining() == 0
         && !entity.needs_warp_ai()
         && !entity.temporal.is_warping_someone()
-        && entity.bomb.is_none()
+        && entity.bomb().is_none()
         && !entity.constructing_or_selling()
         && entity.building.pending_c4_detonation.pending().is_none()
         && entity.building.pending_building_fire.pending().is_none()
-        && entity.capture_manager.is_none()
-        && entity.spawn_manager.is_none()
-        && entity.slave_manager.is_none()
-        && entity.cloak.is_none()
+        && entity.capture_manager().is_none()
+        && entity.spawn_manager().is_none()
+        && entity.slave_manager().is_none()
+        && entity.cloak().is_none()
         && entity.rocking.is_none()
         && entity.passenger_role().occupants().is_empty()
         && !entity.berserk.is_active()
@@ -789,11 +789,11 @@ fn infantry_rests(entity: &crate::sim::game_entity::GameEntity, object: &ObjectT
         && entity.behind_anim().is_none()
         && !entity.is_falling_down()
         && !entity.falling_edge_pending()
-        && entity.bomb.is_none()
-        && entity.slave_manager.is_none()
-        && entity.capture_manager.is_none()
-        && entity.spawn_manager.is_none()
-        && entity.cloak.is_none()
+        && entity.bomb().is_none()
+        && entity.slave_manager().is_none()
+        && entity.capture_manager().is_none()
+        && entity.spawn_manager().is_none()
+        && entity.cloak().is_none()
         && entity.native_stage().rests()
         && entity.mission_leaf.foot_idle_entry_latch() == 0
         && entity.pending_entry().is_none()

@@ -29,7 +29,7 @@ use crate::sim::world::Simulation;
 use super::concrete_effects::UnavailableConcreteMissionEffects;
 use super::concrete_effects::{
     AuthorityUnavailable, ConcreteMissionEffects, ConcreteSetterRequest,
-    RepresentedConcreteMissionEffects,
+    RepresentedConcreteMissionEffects, RepresentedPrepared,
 };
 use super::readiness::{
     AircraftReadyView, BuildingReadyView, InfantryReadyView, ReadyLeptonPoint, ReadyResult,
@@ -41,10 +41,16 @@ use super::verb::{self, QueueContinuation};
 use super::{MissionCom, MissionId};
 use crate::map::resolved_terrain::ResolvedTerrainGrid;
 use crate::sim::entity_store::EntityStore;
+use crate::sim::house_diplomacy::HouseAlliances;
 use crate::sim::houses::Houses;
 use crate::sim::intern::StringInterner;
 use crate::sim::occupancy::OccupancyGrid;
+use crate::sim::overlay_grid::OverlayGrid;
 use crate::sim::rng::SimRng;
+use crate::sim::scenario_session::ScenarioSession;
+use crate::sim::terrain_object::TerrainObjectStore;
+use crate::sim::voxel_anim::VoxelAnimStore;
+use crate::sim::world::CallFollowUps;
 use crate::sim::world::ObjectSubstrate;
 
 mod ready_private {
@@ -316,10 +322,7 @@ fn evaluate_ready(
                     .ok_or(ReadyUnavailable::WorldLookup)?;
                 let [x, y] = crate::sim::movement::ground_pose::position_world_xy(&entity.position);
                 let position = ReadyLeptonPoint::new(x, y);
-                let unload_active = entity
-                    .miner
-                    .as_ref()
-                    .is_some_and(|miner| miner.unload_active());
+                let unload_active = entity.miner().is_some_and(|miner| miner.unload_active());
                 unit_ready_to_commence(UnitReadyView {
                     mission,
                     leaf,
@@ -676,11 +679,7 @@ impl Simulation {
         rules: &RuleSet,
         frame_effects: &mut FrameEffects<'_>,
     ) -> Result<(), MissionAuthorityError> {
-        if !self.substrate.entities.contains(receiver) {
-            return Err(MissionAuthorityError::MissingReceiver(receiver));
-        }
-        let mut effects = RepresentedConcreteMissionEffects::new(rules, frame_effects.reborrow());
-        let prepared = effects.preflight(
+        let prepared = preflight_represented(
             &self.substrate.entities,
             &self.substrate.voxel_anims,
             &self.interner,
@@ -692,8 +691,10 @@ impl Simulation {
             self.overlay_grid.as_ref(),
             receiver,
             ConcreteSetterRequest::Target { requested },
+            rules,
         )?;
-        effects.apply_target(self, &prepared, requested);
+        RepresentedConcreteMissionEffects::new(rules, frame_effects.reborrow())
+            .apply_target(self, &prepared, requested);
         Ok(())
     }
 
@@ -712,6 +713,7 @@ impl Simulation {
             RepresentedConcreteMissionEffects::new(rules, frame_effects.reborrow()),
             receiver,
             requested,
+            rules,
         )
     }
 
@@ -730,19 +732,135 @@ impl Simulation {
             RepresentedConcreteMissionEffects::new(rules, frame_effects.reborrow()).keeping_queue(),
             receiver,
             requested,
+            rules,
         )
     }
+}
 
+/// [`Simulation::assign_target_represented`] as its caller's last act: the
+/// setter's read-only preflight answers now, and the setter itself is
+/// left for the world caller ([`crate::sim::world::CallFollowUp::Target`]),
+/// which makes it right after the call returns. `discard_effects`: the
+/// caller gave the setter fresh frame effects.
+pub(crate) fn leave_target_represented(
+    entities: &EntityStore,
+    call_follow_ups: &mut CallFollowUps,
+    voxel_anims: &VoxelAnimStore,
+    interner: &StringInterner,
+    terrain_objects: &TerrainObjectStore,
+    session: &ScenarioSession,
+    alliances: &HouseAlliances,
+    houses: &Houses,
+    terrain: Option<&ResolvedTerrainGrid>,
+    overlays: Option<&OverlayGrid>,
+    receiver: u64,
+    requested: Option<TargetKind>,
+    rules: &RuleSet,
+    discard_effects: bool,
+) -> Result<(), MissionAuthorityError> {
+    preflight_represented(
+        entities,
+        voxel_anims,
+        interner,
+        terrain_objects,
+        session,
+        alliances,
+        houses,
+        terrain,
+        overlays,
+        receiver,
+        ConcreteSetterRequest::Target { requested },
+        rules,
+    )?;
+    call_follow_ups.target(receiver, requested, discard_effects);
+    Ok(())
+}
+
+/// [`Simulation::assign_destination_represented`] as its caller's last act: the
+/// setter's read-only preflight answers now, and the setter itself is
+/// left for the world caller
+/// ([`crate::sim::world::CallFollowUp::Destination`]), which makes it
+/// right after the call returns.
+pub(crate) fn leave_destination_represented(
+    entities: &EntityStore,
+    call_follow_ups: &mut CallFollowUps,
+    voxel_anims: &VoxelAnimStore,
+    interner: &StringInterner,
+    terrain_objects: &TerrainObjectStore,
+    session: &ScenarioSession,
+    alliances: &HouseAlliances,
+    houses: &Houses,
+    terrain: Option<&ResolvedTerrainGrid>,
+    overlays: Option<&OverlayGrid>,
+    receiver: u64,
+    requested: Option<NavTargetRef>,
+    rules: &RuleSet,
+) -> Result<(), MissionAuthorityError> {
+    preflight_represented(
+        entities,
+        voxel_anims,
+        interner,
+        terrain_objects,
+        session,
+        alliances,
+        houses,
+        terrain,
+        overlays,
+        receiver,
+        ConcreteSetterRequest::Destination { requested },
+        rules,
+    )?;
+    call_follow_ups.destination(receiver, requested);
+    Ok(())
+}
+
+/// The represented setters' read-only preflight: the receiver, then
+/// whether the class setters take the request.
+fn preflight_represented(
+    entities: &EntityStore,
+    voxel_anims: &VoxelAnimStore,
+    interner: &StringInterner,
+    terrain_objects: &TerrainObjectStore,
+    session: &ScenarioSession,
+    alliances: &HouseAlliances,
+    houses: &Houses,
+    terrain: Option<&ResolvedTerrainGrid>,
+    overlays: Option<&OverlayGrid>,
+    receiver: u64,
+    request: ConcreteSetterRequest,
+    rules: &RuleSet,
+) -> Result<RepresentedPrepared, MissionAuthorityError> {
+    if !entities.contains(receiver) {
+        return Err(MissionAuthorityError::MissingReceiver(receiver));
+    }
+    // The preflight reads only the rules, never the frame effects or the
+    // queue mode, so a fresh provider answers as the caller's would.
+    Ok(
+        RepresentedConcreteMissionEffects::new(rules, FrameEffects::empty()).preflight(
+            entities,
+            voxel_anims,
+            interner,
+            terrain_objects,
+            session,
+            alliances,
+            houses,
+            terrain,
+            overlays,
+            receiver,
+            request,
+        )?,
+    )
+}
+
+impl Simulation {
     fn assign_destination_through(
         &mut self,
         mut effects: RepresentedConcreteMissionEffects<'_>,
         receiver: u64,
         requested: Option<NavTargetRef>,
+        rules: &RuleSet,
     ) -> Result<(), MissionAuthorityError> {
-        if !self.substrate.entities.contains(receiver) {
-            return Err(MissionAuthorityError::MissingReceiver(receiver));
-        }
-        let prepared = effects.preflight(
+        let prepared = preflight_represented(
             &self.substrate.entities,
             &self.substrate.voxel_anims,
             &self.interner,
@@ -754,6 +872,7 @@ impl Simulation {
             self.overlay_grid.as_ref(),
             receiver,
             ConcreteSetterRequest::Destination { requested },
+            rules,
         )?;
         effects.apply_destination(self, &prepared, requested);
         Ok(())
@@ -804,7 +923,7 @@ impl Simulation {
     /// same frame. Buildings archive/set only TarCom; Foot-derived objects
     /// archive NavCom first and then take the class setter's NULL destination
     /// (Foot::Override_Mission `0x004D8F6D`), which for a Drive/Ship Unit is
-    /// Unit `0x00741970` ([`Self::assign_null_destination`]).
+    /// Unit `0x00741970` ([`assign_null_destination`](crate::sim::movement::track_path::assign_null_destination)).
     pub(crate) fn override_mission_on_damage_response(
         &mut self,
         receiver: u64,

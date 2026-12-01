@@ -2938,8 +2938,7 @@ fn evaluate_candidate(
     // or the two share an owner. Alliance does not exempt.
     if crate::sim::cloak_disguise::cloak_rejects_candidate(
         candidate
-            .cloak
-            .as_ref()
+            .cloak()
             .is_some_and(|cloak| cloak.is_fully_cloaked()),
         ctx.fog.is_some_and(|fog_state| {
             // The cell `MapClass[] @ 0x00565730` finds at the candidate's
@@ -3061,6 +3060,17 @@ fn evaluate_candidate(
     // staging, `0x00687C16..0x00687C29` copy), which skirmish always leaves
     // off (`0x006AD89D` clears the byte).
     if ctx.harvester_immune && ctx.harvester_unit_ids.contains(&candidate.type_ref()) {
+        return None;
+    }
+    // VERA: No Harvester Auto-Attack (`docs/no-harvester-auto-attack.md`)
+    // refuses its harvesters in the truce's slot, without the truce bit or
+    // its area-damage skip (`0x00489710`), so they are left out of every scan
+    // but still hurt.
+    if ctx.fire_world.is_some_and(|world| {
+        world
+            .session
+            .no_harvester_auto_attack_spares(candidate.category(), candidate_obj)
+    }) {
         return None;
     }
 
