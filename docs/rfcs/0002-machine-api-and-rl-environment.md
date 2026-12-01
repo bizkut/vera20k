@@ -827,7 +827,8 @@ The plan:
 - **Agents.**
   - `FocusFire` and the macro bot order each group at its best-ranked target.
   - A unit the scan admits nothing for is not sent into the attack.
-  - The macro bot weighs its production against the enemy types it has seen with the static table.
+  - With `--counters`, the macro bot weighs its production against the enemy types it has seen,
+    with the static table's damage per second per credit.
   - Units an agent leaves alone keep the game's own auto-acquisition, which none of this changes.
 
 **`bin/` tools and what each produces.**
@@ -1220,12 +1221,18 @@ What implementing changed in the plan, and what phase 3 leaves:
   - With it, `FocusFire`'s mean scores over the same ten episodes (`bin.agent --seed 7`) rose
     against focusing the weakest enemy in sight: `FindAndDefeatDogs` 5.9 → 9.4, `DefeatRhinos`
     8.7 → 14.9, `DefeatConscriptsAndTerrorists` 32.6 → 78.1.
-  - The macro bot won 11 of 14 Alamo seeds (Allied and Soviet, seeds 1 to 7) against Easy AI,
-    2 of 14 against Normal and none against Hard (games cut at 54,000 frames). Its fixed base and
-    12-unit waves are the baseline a learner has to beat, not a strong player.
-  - The static Verses table's counter production made the macro bot lose seeds its fixed choice
-    won, so it is opt-in (`raw_bot_match --counters`). Verses alone ignore cost, damage, rate of
-    fire and range.
+  - The macro bot, on 14 Alamo games (seeds 1 to 7, Allied and Soviet, cut at 54,000 frames):
+
+    | Bot | Easy | Normal | Hard |
+    | --- | --- | --- | --- |
+    | Fixed base, 12-unit waves, game's target choice | 11 | 2 | 0 |
+    | Plus base defenses, repairs, a service depot, two miners per refinery, engineers attacked first, a second refinery before the war factory, and the starting army held home until the war factory stands | 14 | 9 | 0 |
+
+    The opening hold made the difference against Normal: without it the same bot won 3 of 14.
+  - Counter production is opt-in (`raw_bot_match --counters`). It weighs damage per second per
+    credit both ways (`Matchups.best_counter`), and in practice chooses only between the tank and
+    the anti-aircraft vehicle once aircraft are seen. It changed nothing measurable (Easy 13,
+    Normal 9). Its first form, Verses alone, lost games the fixed choice won.
 - **The `threat` query's limits.**
   - Its score tells the seat whether a visible candidate already aims at the shooter. That is
     part of 0.3's one profile; the `fair` profile has no `threat` query.

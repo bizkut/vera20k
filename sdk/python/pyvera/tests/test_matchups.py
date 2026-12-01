@@ -31,6 +31,10 @@ def test_the_rules_verses_say_a_dog_hurts_infantry_and_not_vehicles(skirmish):
     assert table.damage('DOG', 'E1') == 1.0
     assert table.damage('DOG', 'HTNK') == 0.0
     assert 0.0 < table.damage('E1', 'HTNK') < 1.0
+    assert table.dps('DOG', 'HTNK') == 0.0 and table.dps('DOG', 'E1') > 0.0
+    # Per credit, against Rhinos a Grizzly beats an IFV and a GI: a GI's
+    # rifle does a fraction of its damage to `heavy` armor.
+    assert table.best_counter(['E1', 'FV', 'MTNK'], {'HTNK': 4}) == 'MTNK'
 
 
 def test_a_mixed_force_splits_its_fire_and_no_dog_is_sent_at_a_tank(skirmish):

@@ -37,6 +37,15 @@ class Faction:
     factory: str
     tank: str
     infantry: str
+    # Base defense against infantry, and against aircraft once any is seen.
+    defense: str
+    air_defense: str
+    # The service depot that repairs vehicles.
+    depot: str
+    # The war factory's anti-aircraft vehicle, built once aircraft are seen.
+    anti_air: str
+    # The war factory's ore miner.
+    miner: str
 
     @property
     def buildings(self) -> tuple[str, str, str, str]:
@@ -47,11 +56,13 @@ class Faction:
 ALLIED = Faction(
     name='Allied', mcv='AMCV', construction_yard='GACNST', power='GAPOWR',
     refinery='GAREFN', barracks='GAPILE', factory='GAWEAP', tank='MTNK',
-    infantry='E1')
+    infantry='E1', defense='GAPILL', air_defense='NASAM', depot='GADEPT', anti_air='FV',
+    miner='CMIN')
 SOVIET = Faction(
     name='Soviet', mcv='SMCV', construction_yard='NACNST', power='NAPOWR',
     refinery='NAREFN', barracks='NAHAND', factory='NAWEAP', tank='HTNK',
-    infantry='E2')
+    infantry='E2', defense='NALASR', air_defense='NAFLAK', depot='NADEPT', anti_air='HTK',
+    miner='HARV')
 
 _ALLIED_COUNTRIES = frozenset(
     {'americans', 'british', 'french', 'germans', 'alliance'})
@@ -77,6 +88,20 @@ _ARRIVED_RADIUS_CELLS = 5
 _POWER_MARGIN = 50
 # Credits kept for tanks and buildings before infantry is trained.
 _INFANTRY_RESERVE = 2500
+# Base defenses build within this many cells of the construction yard, on
+# the side the enemy comes from.
+_DEFENSE_RADIUS = 8
+# A building below this health asks for repair; a vehicle below
+# `_VEHICLE_REPAIR_PERCENT` goes to the service depot and rejoins at
+# `_VEHICLE_REPAIRED_PERCENT`.
+_BUILDING_REPAIR_PERCENT = 70
+_VEHICLE_REPAIR_PERCENT = 45
+_VEHICLE_REPAIRED_PERCENT = 95
+_REPAIR_REFRESH_FRAMES = 60
+# Credits a repair order keeps in hand.
+_REPAIR_RESERVE = 300
+# Ore miners kept per refinery.
+_MINERS_PER_REFINERY = 2
 
 
 def choose_faction(common: raw_pb2.PlayerCommon,
@@ -170,7 +195,8 @@ class ScriptedRawBot:
 
     def __init__(self, start_raw: raw_pb2.StartRaw | None = None, *,
                  attack_group: int = 12,
-                 matchups: matchups_lib.Matchups | None = None) -> None:
+                 matchups: matchups_lib.Matchups | None = None,
+                 counters: bool = False) -> None:
         self._starts: list[tuple[int, int]] = []
         self._bounds: tuple[int, int, int, int] | None = None
         if start_raw is not None:
@@ -181,13 +207,17 @@ class ScriptedRawBot:
                 self._bounds = (origin.x, origin.y,
                                 origin.x + size.x, origin.y + size.y)
         self._attack_group = attack_group
-        # The rules' Verses both ways, for what to build against the enemy
-        # types seen; None builds the faction's fixed tank and infantry.
-        # Opt-in: Verses alone ignore cost, damage, rate of fire and range,
-        # and the bot it steers lost seeds its fixed choice wins.
+        # The match's unit types and damage both ways (`matchups_lib.Matchups`):
+        # which enemies are engineers, and, with `counters`, what to build
+        # against the enemy types seen, per credit.
         self._matchups = matchups
+        self._counters = counters
         # Enemy units seen so far, by type: the most of each seen at once.
         self._enemy_types: dict[str, int] = {}
+        self._enemy_aircraft = False
+        # Vehicles sent to the service depot, until repaired.
+        self._in_repair: set[int] = set()
+        self._last_repair_frame = -_REPAIR_REFRESH_FRAMES
         # The game's read-only queries, for target choice
         # (`matchups_lib.focus_fire`); set by `take_turn`.
         self._query: matchups_lib.Query | None = None
@@ -275,7 +305,9 @@ class ScriptedRawBot:
         building = self._building_order(faction, own, raw, common)
         orders = [building] if building is not None else []
         orders.extend(self._unit_orders(faction, own, raw, common))
-        orders.extend(self._combat_orders(observation, own))
+        orders.extend(self._repair_orders(faction, own, common, observation.game_loop))
+        orders.extend(self._combat_orders(
+            observation, [unit for unit in own if unit.tag not in self._in_repair]))
         return orders
 
     def _update_faction(self, observation: pb.Observation) -> Faction:
@@ -307,7 +339,16 @@ class ScriptedRawBot:
         origin = self._base_cell(own)
         if origin is None:
             return []
-        cells = _spiral(origin, _PLACEMENT_RADIUS, self._bounds)
+        faction = self._faction
+        if faction is not None and self._placement_type in (faction.defense,
+                                                            faction.air_defense):
+            # A defense stands between the base and the enemy's start.
+            cells = _spiral(origin, _DEFENSE_RADIUS, self._bounds)
+            toward = self._attack_cell
+            if toward is not None:
+                cells.sort(key=lambda cell: (_distance2(cell, toward), cell[1], cell[0]))
+        else:
+            cells = _spiral(origin, _PLACEMENT_RADIUS, self._bounds)
         start = self._placement_offset
         if start >= len(cells):
             start = self._placement_offset = 0
@@ -330,9 +371,12 @@ class ScriptedRawBot:
             return None
         wanted = [
             (faction.power, 1), (faction.refinery, 1), (faction.barracks, 1),
-            (faction.factory, 1), (faction.factory, 2), (faction.refinery, 2),
+            (faction.refinery, 2), (faction.factory, 1), (faction.defense, 1),
+            (faction.depot, 1), (faction.defense, 2), (faction.factory, 2),
             (faction.refinery, 3),
         ]
+        if self._enemy_aircraft:
+            wanted.insert(wanted.index((faction.defense, 1)) + 1, (faction.air_defense, 1))
         base_done = all(_building_count(own, name) for name in faction.buildings)
         if base_done and common.power_output < common.power_drain + _POWER_MARGIN:
             wanted.insert(0, (faction.power, _building_count(own, faction.power) + 1))
@@ -341,7 +385,11 @@ class ScriptedRawBot:
                 continue
             option = _option(raw.player, type_name)
             if option is None or not option.enabled or option.at_build_limit:
-                return None
+                # The four core buildings are waited for; an optional one
+                # the sidebar does not offer yet is skipped.
+                if type_name in faction.buildings:
+                    return None
+                continue
             return remote_controller.raw_order('QueueProduction', type=type_name)
         return None
 
@@ -352,11 +400,15 @@ class ScriptedRawBot:
         Each is the best counter to the enemy types seen
         ([`_counter`]), the faction's own tank and infantry before any."""
         orders = []
+        vehicles = (faction.tank, faction.anti_air) if self._enemy_aircraft else (faction.tank,)
+        miners = sum(unit.unit_type == faction.miner for unit in own)
+        refineries = _building_count(own, faction.refinery)
+        vehicle = (faction.miner if miners < _MINERS_PER_REFINERY * refineries
+                   else self._counter(raw.player, vehicles))
         for producer, kind, type_name, reserve in (
-                (faction.factory, 'Vehicle', self._counter(raw.player, 'Vehicle', faction.tank), 0),
+                (faction.factory, 'Vehicle', vehicle, 0),
                 (faction.barracks, 'Infantry',
-                 self._counter(raw.player, 'Infantry', faction.infantry),
-                 _INFANTRY_RESERVE)):
+                 self._counter(raw.player, (faction.infantry,)), _INFANTRY_RESERVE)):
             if not _building_count(own, producer):
                 continue
             production = _production(raw.player, kind)
@@ -380,30 +432,70 @@ class ScriptedRawBot:
             if (unit.alliance == raw_pb2.ALLIANCE_ENEMY
                     and unit.category != raw_pb2.UNIT_CATEGORY_BUILDING):
                 seen[unit.unit_type] = seen.get(unit.unit_type, 0) + 1
+                if unit.category == raw_pb2.UNIT_CATEGORY_AIRCRAFT:
+                    self._enemy_aircraft = True
         for type_name, count in seen.items():
             self._enemy_types[type_name] = max(count, self._enemy_types.get(type_name, 0))
 
-    def _counter(self, player: raw_pb2.PlayerRaw, kind: str, default: str) -> str:
-        """What `kind`'s factory builds next: of the armed types its sidebar
-        offers now, the one whose Verses fare best against the enemy types
-        seen (`Matchups.best_counter`); `default` without matchups or before
-        any enemy is seen."""
-        if self._matchups is None or not self._enemy_types:
-            return default
-        matchups = self._matchups
-        candidates = []
-        for option in player.build_options:
-            unit = matchups.types.get(option.type)
-            if (option.factory_kind != kind or not option.enabled or option.at_build_limit
-                    or unit is None or unit.harvester or unit.engineer
-                    or not matchups.weapons(option.type)):
-                continue
-            candidates.append(option.type)
-        if default in candidates:
-            # The faction's own pick wins ties.
-            candidates.remove(default)
-            candidates.insert(0, default)
-        return matchups.best_counter(candidates, self._enemy_types) or default
+    def _counter(self, player: raw_pb2.PlayerRaw, choices: tuple[str, ...]) -> str:
+        """Which of `choices` a factory builds next: of those its sidebar
+        offers now, the best counter per credit to the enemy types seen
+        (`Matchups.best_counter`); the first without matchups, before any
+        enemy is seen, or when none is offered."""
+        if not self._counters or self._matchups is None or not self._enemy_types:
+            return choices[0]
+        offered = [name for name in choices
+                   if (option := _option(player, name)) is not None
+                   and option.enabled and not option.at_build_limit]
+        return self._matchups.best_counter(offered, self._enemy_types) or choices[0]
+
+    def _repair_orders(self, faction: Faction, own: list[raw_pb2.Unit],
+                       common: raw_pb2.PlayerCommon, frame: int
+                       ) -> list[raw_pb2.ActionRawOrder]:
+        """Damaged buildings repair; badly damaged vehicles go to the
+        service depot and rejoin once repaired."""
+        if frame - self._last_repair_frame < _REPAIR_REFRESH_FRAMES:
+            return []
+        self._last_repair_frame = frame
+        orders = []
+        if common.credits > _REPAIR_RESERVE:
+            for unit in own:
+                if (unit.category == raw_pb2.UNIT_CATEGORY_BUILDING
+                        and unit.HasField('health_percent')
+                        and unit.health_percent < _BUILDING_REPAIR_PERCENT
+                        and not unit.repairing and not unit.under_construction):
+                    orders.append(remote_controller.raw_order(
+                        'ToggleRepair', unit_tags=[unit.tag]))
+        depot = next((unit for unit in own if unit.unit_type == faction.depot
+                      and not unit.under_construction), None)
+        alive = {unit.tag: unit for unit in own}
+        self._in_repair = {tag for tag in self._in_repair
+                           if tag in alive and depot is not None
+                           and alive[tag].health_percent < _VEHICLE_REPAIRED_PERCENT}
+        if depot is not None:
+            send = [unit.tag for unit in own
+                    if unit.category == raw_pb2.UNIT_CATEGORY_VEHICLE
+                    and _is_combat(unit, faction) and unit.tag not in self._in_repair
+                    and unit.HasField('health_percent')
+                    and unit.health_percent < _VEHICLE_REPAIR_PERCENT]
+            if send:
+                self._in_repair.update(send)
+                orders.append(remote_controller.raw_order(
+                    'Enter', unit_tag=depot.tag, unit_tags=send))
+        return orders
+
+    def _engineers_near(self, visible: Iterable[raw_pb2.Unit], base: tuple[int, int]
+                        ) -> list[raw_pb2.Unit]:
+        """Enemy engineers within the defense radius, nearest first."""
+        if self._matchups is None:
+            return []
+        types = self._matchups.types
+        return sorted(
+            (unit for unit in visible
+             if unit.alliance == raw_pb2.ALLIANCE_ENEMY
+             and unit.unit_type in types and types[unit.unit_type].engineer
+             and _distance2((unit.cell.x, unit.cell.y), base) <= _DEFENSE_RADIUS_CELLS ** 2),
+            key=lambda unit: (_distance2((unit.cell.x, unit.cell.y), base), unit.tag))
 
     def _attack_orders(self, tags: list[int], targets: list[raw_pb2.Unit]
                        ) -> list[raw_pb2.ActionRawOrder]:
@@ -435,7 +527,11 @@ class ScriptedRawBot:
         if not combat:
             self._attacking = False
             return []
-        if len(combat) >= self._attack_group:
+        if not _building_count(own, faction.factory):
+            # The starting army stays home until the war factory stands:
+            # sent at once it was lost against Normal AI in most seeds.
+            self._attacking = False
+        elif len(combat) >= self._attack_group:
             self._attacking = True
         elif len(combat) < max(1, self._attack_group // 2):
             self._attacking = False
@@ -443,6 +539,15 @@ class ScriptedRawBot:
         visible = observation.raw_data.units
         base = self._base_cell(own)
         if base is not None:
+            # An enemy engineer near the base would capture it: every unit
+            # goes for the nearest one first.
+            engineers = self._engineers_near(visible, base)
+            if engineers:
+                if frame - self._last_combat_frame < _DEFENSE_REFRESH_FRAMES // 2:
+                    return []
+                self._last_combat_frame = frame
+                return [remote_controller.raw_order(
+                    'Attack', unit_tag=engineers[0].tag, unit_tags=tags)]
             near = sorted(
                 (unit for unit in visible
                  if unit.alliance == raw_pb2.ALLIANCE_ENEMY

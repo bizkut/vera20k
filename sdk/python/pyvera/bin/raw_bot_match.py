@@ -52,7 +52,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--attack-group', type=int, default=12,
                         help='combat units before the bot attacks the far start')
     parser.add_argument('--counters', action='store_true',
-                        help='build against the enemy types seen by the rules\' Verses '
+                        help='build against the enemy types seen, by damage per credit '
                              '(pyvera.lib.matchups.Matchups.best_counter)')
     parser.add_argument('--max-game-loops', type=int, default=0,
                         help='stop a match that is still undecided after this many frames')
@@ -74,12 +74,11 @@ def main(argv: list[str] | None = None) -> int:
         created = controller.create_game(request)
         seat = controller.join_game(created.seat_tokens[0]).player_id
         info = controller.game_info()
-        counters = None
-        if args.counters:
-            counters = matchups.Matchups(controller.data(
-                unit_types=True, weapons=True, warheads=True, names=True))
+        table = matchups.Matchups(controller.data(
+            unit_types=True, weapons=True, warheads=True, names=True))
         bot = scripted_raw.ScriptedRawBot(
-            info.start_raw, attack_group=args.attack_group, matchups=counters)
+            info.start_raw, attack_group=args.attack_group, matchups=table,
+            counters=args.counters)
         final, state_hash = play(controller, seat, bot, step_frames=args.step,
                                  max_frames=args.max_game_loops)
 

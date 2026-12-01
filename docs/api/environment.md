@@ -46,14 +46,18 @@ with VeraEnv(map_name='MoveToBeacon', random_seed=1) as env:
   - Returns the shooters grouped by the target each prefers.
   - A unit whose scan admits none of the candidates is in no group. The stock dog's warhead
     does 0% to every vehicle and building armor, so a dog is only ever sent at infantry.
-- **`Matchups`** holds the rules' Verses both ways, from the static data: `damage(attacker,
-  target)`, `counter_value`, `best_counter`. It is derived from the rules, for decisions the
+- **`Matchups`** holds the rules' damage both ways, from the static data: `damage(attacker,
+  target)` (Verses), `dps`, and per-credit `counter_value` and `best_counter`. It is derived from the rules, for decisions the
   scan does not make, such as what to build.
 
 The scripted agents use both:
 - **`FocusFire`** (the combat mini-games) and the macro bot (`ScriptedRawBot`) order each group
   at its own target.
-- **The macro bot** also builds the counter to the enemy types it has seen.
+- **The macro bot** builds base defenses and a service depot, keeps two miners per refinery,
+  repairs damaged buildings and vehicles, and attacks enemy engineers near its base first.
+  With `raw_bot_match --counters` it also builds the counter, per credit, to the enemy types it
+  has seen. Against "The Alamo" it wins 14 of 14 games against Easy AI, 9 of 14 against Normal
+  and none against Hard.
 - Units an agent leaves alone keep the game's own target choice.
 
 ## Maps

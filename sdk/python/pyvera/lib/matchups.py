@@ -11,9 +11,10 @@ that:
   mission now) makes of the enemies in sight, and groups the
   units by the target each prefers. A unit whose scan admits none of them
   is left out: a dog is never sent at a tank.
-- `Matchups` holds the rules' Verses both ways for decisions the scan does
-  not make, such as what to build against the enemy types seen. It is
-  derived from the static data, not the game's decision.
+- `Matchups` holds the rules' damage per second both ways (Verses with each
+  weapon's damage, burst and rate of fire) for decisions the scan does not
+  make, such as what to build against the enemy types seen, per credit. It
+  is derived from the static data, not the game's decision.
 
     matchups = Matchups(controller.data(unit_types=True, weapons=True,
                                         warheads=True, names=True))
@@ -87,7 +88,8 @@ class Matchups:
     `damage(attacker, target)` is the best fraction (0 to 1+, 1 = 100%) of
     an attacker type's base and elite weapons against a target type's
     armor, counting only weapons whose projectile can reach the target
-    (air or ground) and whose warhead the target's armor lets it fire.
+    (air or ground) and whose warhead the target's armor lets it fire;
+    `dps` the best damage per game second.
     """
 
     def __init__(self, data: raw_pb2.ResponseData) -> None:
@@ -116,12 +118,28 @@ class Matchups:
         return found
 
     def damage(self, attacker: str, target: str, *, target_airborne: bool = False) -> float:
+        """The best Verses fraction of `attacker`'s weapons against `target`."""
+        return max((verses for verses, _ in self._usable(attacker, target, target_airborne)),
+                   default=0.0)
+
+    def dps(self, attacker: str, target: str, *, target_airborne: bool = False) -> float:
+        """The best damage per game second of `attacker`'s weapons against
+        `target`: damage × burst × Verses ÷ rate of fire (frames) × 15."""
+        return max((verses * weapon.damage * max(weapon.burst, 1) * 15.0
+                    / max(weapon.rate_of_fire, 1)
+                    for verses, weapon in self._usable(attacker, target, target_airborne)),
+                   default=0.0)
+
+    def _usable(self, attacker: str, target: str, target_airborne: bool
+                ) -> list[tuple[float, raw_pb2.WeaponData]]:
+        """`attacker`'s weapons that reach `target`'s layer and that its
+        armor lets them fire at, with their Verses fraction."""
         unit = self.types.get(target)
         if unit is None:
-            return 0.0
+            return []
         armor = self._armor.get(unit.armor.lower(), 0)
         airborne = target_airborne or unit.category == raw_pb2.UNIT_CATEGORY_AIRCRAFT
-        best = 0.0
+        usable = []
         for weapon in self.weapons(attacker):
             if not (weapon.targets_air if airborne else weapon.targets_ground):
                 continue
@@ -130,16 +148,23 @@ class Matchups:
                 continue
             if armor < len(warhead.can_fire) and not warhead.can_fire[armor]:
                 continue
-            best = max(best, warhead.verses_percent[armor] / 100.0)
-        return best
+            usable.append((warhead.verses_percent[armor] / 100.0, weapon))
+        return usable
 
     def counter_value(self, candidate: str, enemies: Mapping[str, int]) -> float:
         """How well `candidate` fares against an enemy force of {type:
-        count}: the Verses it deals summed over the enemies, less the Verses
-        they deal to it."""
-        dealt = sum(count * self.damage(candidate, enemy) for enemy, count in enemies.items())
-        taken = sum(count * self.damage(enemy, candidate) for enemy, count in enemies.items())
-        return dealt - taken
+        count}, per credit it costs: the share of the enemies' strength it
+        destroys a second, less the share of its own the enemies destroy a
+        second, divided by its cost. Range, speed and armor upgrades are
+        left out."""
+        unit = self.types.get(candidate)
+        if unit is None:
+            return float('-inf')
+        dealt = sum(count * self.dps(candidate, enemy) / max(self.types[enemy].strength, 1)
+                    for enemy, count in enemies.items() if enemy in self.types)
+        taken = sum(count * self.dps(enemy, candidate)
+                    for enemy, count in enemies.items()) / max(unit.strength, 1)
+        return (dealt - taken) / max(unit.cost, 1)
 
     def best_counter(self, candidates: Iterable[str], enemies: Mapping[str, int]
                      ) -> str | None:
