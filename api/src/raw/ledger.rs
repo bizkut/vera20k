@@ -180,6 +180,7 @@ impl ActionLedger {
                     action: Some(done.action),
                     unit_tags,
                     sequence: 0,
+                    ..Default::default()
                 });
             }
             if self.in_flight.iter().all(Option::is_none) {

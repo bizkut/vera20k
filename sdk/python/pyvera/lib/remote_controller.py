@@ -228,7 +228,8 @@ class RemoteController:
             request.random_seed = random_seed
         return _check_error(self._client.send(restart_game=request), 'restart_game')
 
-    @valid_status(pb.STATUS_INIT_GAME, pb.STATUS_IN_GAME, pb.STATUS_ENDED)
+    @valid_status(pb.STATUS_INIT_GAME, pb.STATUS_IN_GAME, pb.STATUS_IN_REPLAY,
+                  pb.STATUS_ENDED)
     def leave(self) -> pb.ResponseLeaveGame:
         return self._client.send(leave_game=pb.RequestLeaveGame())
 
@@ -244,11 +245,12 @@ class RemoteController:
 
     # --- during a match ----------------------------------------------------
 
-    @valid_status(pb.STATUS_INIT_GAME, pb.STATUS_IN_GAME, pb.STATUS_ENDED)
+    @valid_status(pb.STATUS_INIT_GAME, pb.STATUS_IN_GAME, pb.STATUS_IN_REPLAY,
+                  pb.STATUS_ENDED)
     def game_info(self) -> pb.ResponseGameInfo:
         return self._client.send(game_info=pb.RequestGameInfo())
 
-    @valid_status(pb.STATUS_IN_GAME, pb.STATUS_ENDED)
+    @valid_status(pb.STATUS_IN_GAME, pb.STATUS_IN_REPLAY, pb.STATUS_ENDED)
     def observe(self, target_game_loop: int | None = None,
                 disable_fog: bool = False,
                 projectiles: bool = False) -> pb.ResponseObservation:
@@ -264,9 +266,10 @@ class RemoteController:
         request.projectiles = projectiles
         return self._client.send(observation=request)
 
-    @valid_status(pb.STATUS_IN_GAME)
+    @valid_status(pb.STATUS_IN_GAME, pb.STATUS_IN_REPLAY)
     def step(self, count: int = 1) -> pb.ResponseStep:
-        """Advance a stepped match by `count` frames, or fewer if it ends."""
+        """Advance a stepped match, or a replay, by `count` frames, or fewer
+        if it ends."""
         return self._client.send(step=pb.RequestStep(count=count))
 
     @valid_status(pb.STATUS_IN_GAME)
@@ -289,7 +292,8 @@ class RemoteController:
                    for index, order in enumerate(orders)]
         return self.actions(actions)
 
-    @valid_status(pb.STATUS_INIT_GAME, pb.STATUS_IN_GAME, pb.STATUS_ENDED)
+    @valid_status(pb.STATUS_INIT_GAME, pb.STATUS_IN_GAME, pb.STATUS_IN_REPLAY,
+                  pb.STATUS_ENDED)
     def data(self, *, unit_types: bool = True, weapons: bool = False,
              warheads: bool = False, superweapons: bool = False,
              names: bool = False, abilities: bool = False) -> raw_pb2.ResponseData:
@@ -299,7 +303,7 @@ class RemoteController:
             superweapons=superweapons, names=names, abilities=abilities)
         return self._client.send(data=request)
 
-    @valid_status(pb.STATUS_IN_GAME, pb.STATUS_ENDED)
+    @valid_status(pb.STATUS_IN_GAME, pb.STATUS_IN_REPLAY, pb.STATUS_ENDED)
     def query(self, queries: raw_pb2.Query | Iterable[raw_pb2.Query]) -> raw_pb2.ResponseQuery:
         """Ask read-only questions; answers come in request order."""
         if isinstance(queries, raw_pb2.Query):
@@ -318,6 +322,38 @@ class RemoteController:
         """Return to the quick save; the seat observes before it acts."""
         return self._client.send(quick_load=pb.RequestQuickLoad())
 
+    # --- replays (RFC 0002 section 17) ---------------------------------------
+
+    @valid_status(pb.STATUS_IN_GAME, pb.STATUS_IN_REPLAY, pb.STATUS_ENDED)
+    def save_replay(self) -> bytes:
+        """The match's replay so far (the administrator any time, a seat once
+        the match has ended), as the game's replay file."""
+        return _check_error(self._client.send(save_replay=pb.RequestSaveReplay()),
+                            'save_replay').data
+
+    def replay_info(self, replay: bytes | str) -> pb.ResponseReplayInfo:
+        """What a replay holds: its bytes, or a path on the server's disk
+        (administrator)."""
+        return _check_error(
+            self._client.send(replay_info=pb.RequestReplayInfo(replay=_replay_source(replay))),
+            'replay_info')
+
+    @valid_status(pb.STATUS_LAUNCHED, pb.STATUS_ENDED)
+    def start_replay(self, replay: bytes | str, *, observed_player_id: int | None = None,
+                     map_data: pb.MapData | None = None, record_replay: bool = False,
+                     whole_map_view: bool = False) -> pb.ResponseStartReplay:
+        """Play a replay (administrator): `step` runs its recorded frames and
+        observations take `observed_player_id`'s view, or the whole map's
+        when it is None; their `actions` are the house's labels."""
+        request = pb.RequestStartReplay(replay=_replay_source(replay),
+                                        record_replay=record_replay,
+                                        whole_map_view=whole_map_view)
+        if observed_player_id is not None:
+            request.observed_player_id = observed_player_id
+        if map_data is not None:
+            request.map_data.CopyFrom(map_data)
+        return _check_error(self._client.send(start_replay=request), 'start_replay')
+
     def debug(self, commands: Iterable[pb.DebugCommand]) -> pb.ResponseDebug:
         return self._client.send(debug=pb.RequestDebug(debug=list(commands)))
 
@@ -325,6 +361,12 @@ class RemoteController:
         """The whole match state's hash (administrator, `allow_debug` matches)."""
         command = pb.DebugCommand(state_hash=pb.DebugStateHash(owners=owners))
         return self.debug([command]).result[0].state_hash
+
+
+def _replay_source(replay: bytes | str) -> pb.ReplaySource:
+    if isinstance(replay, bytes):
+        return pb.ReplaySource(replay_data=replay)
+    return pb.ReplaySource(replay_path=replay)
 
 
 def player_setup(kind: int, *, name: str = '', country: int | None = None,

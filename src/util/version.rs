@@ -15,6 +15,11 @@ pub const INTERNAL_VERSION_FALLBACK: &str = "1.001TUC";
 /// `[Basic] VeraMinVersion=` compare against.
 pub const GAME_VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// The engine's enabled gameplay features (`phobos`, `verax`),
+/// comma-separated (core_build.rs): part of the build a replay names
+/// (`sim::replay::ReplayBuild`).
+pub const ENGINE_FEATURES: &str = env!("VERA20K_CORE_FEATURES");
+
 /// `1`, `1.2` or `1.2.3` as three numbers, absent ones 0; anything else,
 /// such as a later scheme this build does not know, is `None`.
 fn version_parts(text: &str) -> Option<[u32; 3]> {

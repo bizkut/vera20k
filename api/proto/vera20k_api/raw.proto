@@ -645,6 +645,13 @@ message ExecutedAction {
   Action action = 3;
   repeated uint64 unit_tags = 4;
   uint64 sequence = 5;
+  // In a replay these are the labels (RFC 0002 section 17): the commands
+  // the observed house's player sent, as the order table's rows, with
+  // `action_id` 0. A command no row expresses, or one whose row the label
+  // cannot rebuild, has no `action` and names the command here instead.
+  string unrepresentable = 6;
+  // In a replay: the house whose player sent it.
+  optional uint32 player_id = 7;
 }
 
 // An action the game refused when it executed it.

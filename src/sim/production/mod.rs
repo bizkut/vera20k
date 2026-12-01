@@ -30,7 +30,7 @@ mod production_types;
 mod wall_placement;
 
 // Re-export everything so external code can still use `production::X`.
-pub(crate) use self::factory::{ALL_FACTORY_KINDS, category_for_factory_kind};
+pub(crate) use self::factory::{ALL_FACTORY_KINDS, category_for_factory_kind, factory_kind_index};
 pub use self::factory::{
     CancelOutcome, Factory, FactoryHolder, FactoryRegistry, FactoryView, PRODUCTION_STEPS,
     PendingObject, ProductionState, STEP_RATE_MAX, STEP_RATE_MIN, StepOutcome, TimeToBuildInputs,

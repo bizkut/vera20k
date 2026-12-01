@@ -2,8 +2,8 @@
 
 | | |
 | --- | --- |
-| RFC version | 0.6.0 |
-| Status | Draft. Phases 1 to 3 are implemented as protocol 0.3 (one seat against computers, raw interface, the `pyvera` environment and the mini-games: [protocol](../api/protocol.md), [environment](../api/environment.md), [mini-games](../api/mini_games.md)); each phase's residuals are listed below its as-built section ([2](#phase-2-as-built), [3](#phase-3-as-built)). Phase 0 is measured and written [below](#phase-0-results). Still open from phase 0: the exchange for several seats (phase 4) and the budgets' targets (observation time, checkpoint save and load, memory per worker), which are benchmark runs made when asked for |
+| RFC version | 0.7.0 |
+| Status | Draft. Phases 1 to 3 are implemented as protocol 0.3 (one seat against computers, raw interface, the `pyvera` environment and the mini-games: [protocol](../api/protocol.md), [environment](../api/environment.md), [mini-games](../api/mini_games.md)); each phase's residuals are listed below its as-built section ([2](#phase-2-as-built), [3](#phase-3-as-built)). Phase 4 is under way: its replay chain is protocol 0.4 ([as built so far](#phase-4-as-built-so-far)); the exchange for several seats, observers and chat follow. Phase 0 is measured and written [below](#phase-0-results). Still open from phase 0: the exchange for several seats (phase 4) and the budgets' targets (observation time, checkpoint save and load, memory per worker), which are benchmark runs made when asked for |
 | Created | 2026-11-30 |
 | APIs | `vera:api@0.2` (preview) |
 | References | [s2client-proto](https://github.com/Blizzard/s2client-proto), [pysc2](https://github.com/google-deepmind/pysc2), [RFC 0001](0001-wasm-extension-modules.md) |
@@ -1252,10 +1252,53 @@ What implementing changed in the plan, and what phase 3 leaves:
     and runs the player-load resets, so it does not continue a match exactly; quick save does.
   - **Debug `draw`** waits for a renderer (phase 6).
   - **The server writes no replay** until phase 4, so its debug commands are recorded inputs
-    that no file holds yet.
+    that no file holds yet. (Phase 4 records them; see below.)
   - **`benchmark_observe`, `mem_leak_check` and `check_apm`** stay with the replay tooling
     (phases 4 and 7), as the parity matrix places them.
   - **The `fair` profile** and the per-request profile check come with phase 8.
+
+### Phase 4 as built so far
+
+Phase 4 is built one chain at a time. The first, protocol 0.4, is the replay chain of section 17
+and E8 for the topology that exists (one seat against computers); the exchange for several seats
+(E2, the barrier, `multi_player_test`), observers and chat follow as their own chains.
+
+| Part | Where | Note |
+| --- | --- | --- |
+| Play-ready world | `Simulation::prepare_for_play` | The one owner of what the App's handoff sets before frame 0 (batched path searches and target scans, presented effect anims, separate turn streams, idle objects asleep); the App, the replay verifier and recorder, and every API match call it. Before 0.4 an API match did not, so it was not the world a player's match starts from, and its replay could not be captured |
+| Recording | `api/src/session/replay.rs` (`Recording`) | The windowed game's offline replay: `ReplayStartup::capture` at frame 0, each frame's admitted commands, the state hash every 300 frames (`OFFLINE_REPLAY_HASH_INTERVAL`, now core's), debug commands through `ReplayLog::apply_debug`; forked by `quick_load` |
+| Build identity | `src/build_hash.rs`, `api/build.rs`, `ReplayBuild` | A replay names its build: version, the checkout's source build hash (`VERA20K_SOURCE_BUILD`, the network build's walk without features, from build.rs and api/build.rs alike) and the engine's gameplay features (`phobos`, `verax`: `VERA20K_CORE_FEATURES`, core_build.rs). `start_replay` refuses another build's replay and one that names none |
+| Results | `ReplayLog::house_results` | Each non-passive house's result where the replay ends, kept in its ending, for `replay_info` |
+| Playback | `headless_scenario::load_replay_start`, `ReplayPlayback` | The loader and cursor of `vera20k --replay-verify`; observations are built for the observed house as in a live match, or everyone's whole map |
+| Labels | `Simulation::command_label` (`ext_modules::orders`), `api/src/raw/labels.rs` | A command as the order table reads it for `Commanded`, now also with the row's plain value (factory kind, on-line switch); a windowed player's native record read by its header first (`decode_native_command_record`); labelled with the frame it executes, read before the frame that admits it; one label per click; cheer, resign and diplomacy as their actions; the strip's own mobile PLACE left out; the rest named `unrepresentable` |
+| Tools | `pyvera.bin.replay_info`, `pyvera.bin.replay_actions` | Replays to raw samples: a player's observation at a frame and the labels executed until the next |
+
+Tests: `an_api_match_replay_with_its_debug_commands_passes_the_games_verifier` (the API's replay,
+with a debug command, verified by `ReplayRunner::verify`, the code of `vera20k --replay-verify`;
+it fails without `prepare_for_play`), `a_replay_shows_the_live_seats_observations_and_labels_its_orders`
+(`replay_obs_test`: the seat's units and its executed orders equal the live match's at every
+observation; `replay_info`; a changed recorded hash ends `DIVERGED` on its frame),
+`native_records_label_by_their_header_and_the_strips_place_is_not_one` and
+`pyvera/tests/test_replay.py` (save, info, conversion to samples).
+
+Measured again on the play-ready world, which changes movement and acquisition timing
+([mini-games](../api/mini_games.md#baselines)): the trained `MoveToBeacon` policy scores 9.70
+on the ladder (9.60 before), and the macro bot wins 13 of 14 Alamo games against Easy, 9 against
+Normal and none against Hard (14, 9 and 0 before).
+
+What this chain leaves:
+
+- **A blueprint with no local player** and `replay_verify` of a match with no participant wait
+  for the exchange (E2): today every match has its seat.
+- **The LAN comparison** (a two-process LAN match's replay driven through the exchange to its
+  recorded hashes) is the exchange chain's acceptance.
+- **Mod and data settings** in a replay: the API builds stock matches only, as the loader
+  plays them back; a replay of a mod match waits for the server's mod launches (E9).
+- **The interface track** is not recorded (`has_interface_track` false); spatial and interface
+  labels wait for it (phases 5 and 6).
+- **A replay's seat color** is empty: a replay keeps no launch row for an observed house.
+- **Decision frames.** Labels carry the frame a command executed. Without the track the frame it
+  was decided on is unknown, and samples say they are aligned by execution frame.
 
 ### Phase 0 results
 
@@ -1356,4 +1399,5 @@ A LAN match starts from its measured response time instead (`initial_multiplayer
 | 0.3.1 | 2026-11-30 | Final pass. Command dispatch order stated as one rule. Build identity wording. The local operator's credential for the windowed seat. Batch validation apart from admission. Scope of the two visibility tests. One-house map reveal named. Phase gates for tools, tests and the raw camera |
 | 0.4.0 | 2026-12-01 | Phases 0 and 1. Protocol 0.1 implemented: the `vera20k-api` crate, `vera20k-server`, `sdk/python` (`vera20k_api`, `pyvera`). Phase 0 results added: timings, what a reset repeats, snapshot cost, the lockstep route in one process compared with a two-process LAN match, and the send-policy table. Open questions 2, 4 and 13 answered, 1, 3 and 12 in part. Phase gates moved: E2 and the exchange's LAN comparison to phase 4; the checkpoint continuation test and the budget targets to phase 3. Changes found by implementing: the protocol folder is `api/proto/vera20k_api`; `generate_map` and random-map setups wait for the process-assets owner (E9); a stopped match reports `END_REASON_GAME` or `END_REASON_LOOP_LIMIT` until the finer reasons have a source; realtime uses the network frame-rate rows; an uploaded map never replaces another map's name |
 | 0.5.0 | 2026-12-02 | Phase 2. Protocol 0.2: the raw interface for one seat (`raw.proto`; `action`, `data`, `query`; observations, reports, `start_raw`). Engine work E3 to E7 as built, the seat's sidebar strip, and the residuals [listed](#phase-2-as-built) |
+| 0.7.0 | 2026-12-04 | Phase 4, the replay chain. Protocol 0.4: `save_replay`, `replay_info`, `start_replay`, raw labels, `END_REASON_REPLAY_END` and `END_REASON_DIVERGED`; API matches start from the App's play-ready world; replays name their build. Tools `replay_info` and `replay_actions`. Baselines re-measured. [As built so far](#phase-4-as-built-so-far) |
 | 0.6.0 | 2026-12-03 | Phase 3. Protocol 0.3: score, debug commands as recorded service inputs, quick save and load, the `threat` query and the static data's targeting inputs. `pyvera`'s environment, Gymnasium adapter, vector environment with watchdog, PPO learner, evaluation ladder and tools; the seven mini-games with baselines. Target choice by the game's own scan (`lib/matchups.py`) added to the plan and built. Residuals [listed](#phase-3-as-built) |

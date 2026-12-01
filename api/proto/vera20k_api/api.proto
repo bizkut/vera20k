@@ -29,6 +29,7 @@ message Request {
     RequestCreateGame create_game = 1;
     RequestJoinGame join_game = 2;
     RequestRestartGame restart_game = 3;
+    RequestStartReplay start_replay = 4;
     RequestLeaveGame leave_game = 5;
     RequestQuickSave quick_save = 6;
     RequestQuickLoad quick_load = 7;
@@ -41,16 +42,18 @@ message Request {
     RequestStep step = 12;
     RequestData data = 13;
     RequestQuery query = 14;
+    RequestSaveReplay save_replay = 15;
 
     // Any time
+    RequestReplayInfo replay_info = 16;
     RequestAvailableMaps available_maps = 17;
     RequestSaveMap save_map = 18;
     RequestPing ping = 19;
     RequestDebug debug = 20;
   }
-  // start_replay 4, save_replay 15, replay_info 16, obs_action 21,
-  // map_command 22, save_state 23, load_state 24, generate_map 25.
-  reserved 4, 15, 16, 21, 22, 23, 24, 25;
+  // obs_action 21, map_command 22, save_state 23, load_state 24,
+  // generate_map 25.
+  reserved 21, 22, 23, 24, 25;
 
   // Echoed in the Response, so a client can check which request it answers.
   uint32 id = 97;
@@ -61,6 +64,7 @@ message Response {
     ResponseCreateGame create_game = 1;
     ResponseJoinGame join_game = 2;
     ResponseRestartGame restart_game = 3;
+    ResponseStartReplay start_replay = 4;
     ResponseLeaveGame leave_game = 5;
     ResponseQuickSave quick_save = 6;
     ResponseQuickLoad quick_load = 7;
@@ -71,12 +75,14 @@ message Response {
     ResponseStep step = 12;
     ResponseData data = 13;
     ResponseQuery query = 14;
+    ResponseSaveReplay save_replay = 15;
+    ResponseReplayInfo replay_info = 16;
     ResponseAvailableMaps available_maps = 17;
     ResponseSaveMap save_map = 18;
     ResponsePing ping = 19;
     ResponseDebug debug = 20;
   }
-  reserved 4, 15, 16, 21, 22, 23, 24, 25;
+  reserved 21, 22, 23, 24, 25;
 
   uint32 id = 97;
   // Why the request has no response: it could not be read, it is not allowed
@@ -102,7 +108,7 @@ enum Status {
   STATUS_INIT_GAME = 2;
   // The match is being played.
   STATUS_IN_GAME = 3;
-  // A replay is being played (RFC 0002 phase 4).
+  // A replay is being played (`start_replay`).
   STATUS_IN_REPLAY = 4;
   // The match has its result, or reached its loop limit. It can still be
   // observed; `restart_game`, `create_game` or `leave_game` moves on.
@@ -233,6 +239,8 @@ message RequestCreateGame {
   // Frames between the frame an action is sealed for and the frame it is
   // admitted (RFC 0002 section 5, "D"). 0: the next frame.
   uint32 action_delay_frames = 13;
+  // Keep the match's replay for `save_replay`. Left out: kept.
+  optional bool record_replay = 14;
 }
 
 message ResponseCreateGame {
@@ -432,6 +440,13 @@ enum EndReason {
   END_REASON_GAME = 1;
   // `max_game_loops` was reached. The match is truncated, not decided.
   END_REASON_LOOP_LIMIT = 2;
+  // A replay reached the last frame it recorded before the match was
+  // decided.
+  END_REASON_REPLAY_END = 3;
+  // A replay's state hash differed from the one it recorded after this
+  // frame: the frame reached is not the recorded match's, and the replay
+  // stops there. Its reports are not delivered.
+  END_REASON_DIVERGED = 4;
 }
 
 message Observation {
@@ -760,4 +775,141 @@ message StateHash {
 message OwnerHash {
   string name = 1;
   uint64 hash = 2;
+}
+
+// ---------------------------------------------------------------------------
+// Replays (RFC 0002 section 17)
+// ---------------------------------------------------------------------------
+//
+// A replay is the game's own replay log (JSON): the launch, every command the
+// game admitted by frame, state hashes along the way, the services and debug
+// commands between frames, and the result where it ends. The windowed game
+// writes the same file for a match it played.
+
+// The replay of the match so far. The administrator may ask during a match;
+// a seat once the match has ended, as its replay holds every player's
+// commands. In a replay started with `record_replay`: the replay up to the
+// frame reached.
+message RequestSaveReplay {}
+
+message ResponseSaveReplay {
+  enum Error {
+    ERROR_UNSPECIFIED = 0;
+    // The match keeps no replay: created with `record_replay` off, or one
+    // the game cannot replay (`error_details` says why).
+    NOT_RECORDING = 1;
+    // A seat asked before the match ended.
+    NOT_PERMITTED = 2;
+  }
+  Error error = 1;
+  string error_details = 2;
+  // The replay file.
+  bytes data = 3;
+  // The last frame it holds.
+  uint64 game_loop = 4;
+}
+
+// Where a replay comes from: a file on the server's disk (administrator
+// only), or its bytes, at most 32 MiB.
+message ReplaySource {
+  oneof replay {
+    string replay_path = 1;
+    bytes replay_data = 2;
+  }
+}
+
+// What a replay holds, read without playing it.
+message RequestReplayInfo {
+  ReplaySource replay = 1;
+}
+
+message ResponseReplayInfo {
+  enum Error {
+    ERROR_UNSPECIFIED = 0;
+    MISSING_REPLAY = 1;
+    INVALID_REPLAY_PATH = 2;
+    // The bytes are not a replay file this build reads.
+    INVALID_REPLAY_DATA = 3;
+    // The replay has no launch to rebuild its match from (a diagnostic
+    // segment, a generated map or a restored match).
+    NO_STARTUP = 4;
+  }
+  Error error = 1;
+  string error_details = 2;
+
+  string map_name = 3;
+  // The map file's SHA-256, which `start_replay` checks.
+  string map_sha256 = 4;
+  Topology topology = 5;
+  // The game mode's id, as `create_game.game_mode`.
+  int32 game_mode = 6;
+  uint32 random_seed = 7;
+  // The launch's rows: its human players, then its computer opponents.
+  repeated ReplayPlayer players = 8;
+  // Each non-passive house's result where the replay ends, by `player_id`.
+  repeated PlayerResult player_result = 9;
+  // The frames it holds, and the game seconds they are (15 frames each).
+  uint64 game_loops = 10;
+  double game_seconds = 11;
+  // The build that recorded it, and whether it is this one: only a replay
+  // this build recorded plays here.
+  string build = 12;
+  bool build_matches = 13;
+  // The simulation-configuration hash it recorded.
+  uint64 rules_hash = 14;
+  // Whether it holds the per-seat interface track (RFC 0002 section 17).
+  bool has_interface_track = 15;
+}
+
+// One row of a replay's launch.
+message ReplayPlayer {
+  PlayerType type = 1;
+  string name = 2;
+  // The country's index, as `PlayerSetup.country`.
+  uint32 country = 3;
+  // A computer's difficulty.
+  Difficulty difficulty = 4;
+}
+
+// Play a replay: its match is rebuilt from the launch and its commands run
+// frame by frame on `step`, observed as a seat of that house would see the
+// live match. Administrator only.
+message RequestStartReplay {
+  ReplaySource replay = 1;
+  // The map, when the server does not have the replay's: it must be the
+  // file the replay recorded (`ResponseReplayInfo.map_sha256`). Kept in the
+  // server's map folder, as `save_map` keeps it.
+  MapData map_data = 2;
+  // The house whose view the observations take (`player_id`). Left out: the
+  // whole map's view.
+  optional uint32 observed_player_id = 3;
+  // Keep the replay as it plays, so `save_replay` returns it up to the
+  // frame reached.
+  bool record_replay = 4;
+  // Lets `observation` ask for the whole map (`disable_fog`) when a house
+  // is observed. Everyone's view is the whole map's.
+  bool whole_map_view = 5;
+}
+
+message ResponseStartReplay {
+  enum Error {
+    ERROR_UNSPECIFIED = 0;
+    MISSING_REPLAY = 1;
+    INVALID_REPLAY_PATH = 2;
+    INVALID_REPLAY_DATA = 3;
+    NO_STARTUP = 4;
+    // Another build recorded the replay; `error_details` names both.
+    WRONG_BUILD = 5;
+    // The map is missing, or not the file the replay recorded.
+    MAP_MISMATCH = 6;
+    INVALID_OBSERVED_PLAYER = 7;
+    // The match could not be rebuilt from the game's files.
+    LOAD_FAILED = 8;
+  }
+  Error error = 1;
+  string error_details = 2;
+  // The houses its human rows play, by `player_id`.
+  repeated uint32 participant_player_ids = 3;
+  // The last frame it holds.
+  uint64 game_loops = 4;
 }

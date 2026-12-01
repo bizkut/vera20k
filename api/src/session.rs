@@ -10,7 +10,9 @@
 //! Skirmish runs.
 //!
 //! This version runs the Skirmish rules only: one seat and the computer
-//! houses (RFC 0002 phase 1).
+//! houses (RFC 0002 phase 1). A match keeps the game's replay log as it
+//! plays, and a replay plays back as a match whose seat is the observed
+//! house ([`replay`]).
 
 use std::num::NonZeroU64;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -30,11 +32,12 @@ use vera20k_core::map::waypoints::{
 };
 use vera20k_core::net::lockstep::frame_rate_for_game_speed;
 use vera20k_core::sim::command::{CommandEnvelope, CommandRefusal};
-use vera20k_core::sim::house_state::{HouseDifficulty, HouseOutcomeKind, HouseState};
+use vera20k_core::sim::house_state::{HouseDifficulty, HouseState};
 use vera20k_core::sim::intern::InternedId;
+use vera20k_core::sim::replay::OFFLINE_REPLAY_HASH_INTERVAL;
 use vera20k_core::sim::scenario_bootstrap::MatchLaunchDescriptor;
 use vera20k_core::sim::scenario_session::ScenarioGameMode;
-use vera20k_core::sim::world::{FrameEffects, TickLane};
+use vera20k_core::sim::world::{FrameEffects, SimFrameOutput, TickLane};
 use vera20k_core::skirmish_launch::SkirmishLaunchSession;
 use vera20k_core::skirmish_modes::skirmish_modes_from_assets;
 use vera20k_core::util::version::GAME_VERSION;
@@ -46,8 +49,11 @@ use crate::raw::ledger::ActionLedger;
 use crate::raw::reports::{Delivery, FrameReports, Reports};
 use crate::raw::score::ScoreBook;
 use crate::raw::{self, CellFrame, Reader};
+use replay::{Playback, Recording};
 use vera20k_core::sim::debug_service::{DebugHouseControl, DebugServiceInput, DebugUnitProperty};
 use vera20k_wasm_ext::ActionParams;
+
+mod replay;
 
 /// One WebSocket connection, as the listener numbers them.
 pub type ConnId = u64;
@@ -142,8 +148,11 @@ struct Setup {
     map_name: String,
     /// The Choose Map list's row for the map, when it lists the map.
     listing: Option<proto::MapEntry>,
-    /// The launch with every "Random" row resolved.
-    launch: SkirmishLaunchSession,
+    /// The launch with every "Random" row resolved; `None` for a replay,
+    /// which `restart_game` does not rebuild.
+    launch: Option<SkirmishLaunchSession>,
+    /// The game mode's id.
+    mode_id: i32,
     seed: u32,
     realtime: bool,
     max_game_loops: u64,
@@ -152,6 +161,8 @@ struct Setup {
     /// D of RFC 0002 section 5: frames between the frame a step seals the
     /// seat's actions for and the frame they are admitted.
     action_delay_frames: u32,
+    /// Keep the match's replay (`RequestCreateGame.record_replay`).
+    record_replay: bool,
 }
 
 struct Game {
@@ -176,11 +187,19 @@ struct Game {
     quick_save: Option<QuickSave>,
     /// Set by `quick_load`: the seat reads an observation before it acts.
     observe_first: bool,
+    /// The match's replay as it plays (RFC 0002 section 17).
+    recording: Recording,
+    /// A replay being played back: the cursor over its recorded frames.
+    /// Its seat is the observed house, held by the connection that started
+    /// it.
+    playback: Option<Playback>,
 }
 
 /// The match and the seat's bookkeeping as they stood at a quick save.
 struct QuickSave {
     world: vera20k_core::sim::checkpoint::SimCheckpoint,
+    /// The replay as it stood: a load forks it there.
+    recording: Recording,
     end: Option<End>,
     ledger: ActionLedger,
     reports: Reports,
@@ -240,6 +259,7 @@ impl Session {
             _ if self.quitting => proto::Status::Quit,
             None => proto::Status::Launched,
             Some(game) if game.end.is_some() => proto::Status::Ended,
+            Some(game) if game.playback.is_some() => proto::Status::InReplay,
             Some(game) if game.started => proto::Status::InGame,
             Some(_) => proto::Status::InitGame,
         }
@@ -320,6 +340,14 @@ impl Session {
                 self.create_game(id, request)
             }
             request::Request::JoinGame(request) => self.join_game(id, connection, &request),
+            request::Request::StartReplay(request) => {
+                if !admin {
+                    return Handled::Reply(self.needs_admin(id, "start_replay"));
+                }
+                self.start_replay(id, connection, request)
+            }
+            request::Request::SaveReplay(_) => self.save_replay(id, connection, admin),
+            request::Request::ReplayInfo(request) => self.replay_info(id, admin, request),
             request::Request::RestartGame(request) => {
                 if !admin {
                     return Handled::Reply(self.needs_admin(id, "restart_game"));
@@ -653,13 +681,15 @@ impl Session {
             map_label,
             map_name,
             listing,
-            launch,
+            mode_id: launch.mode.id,
+            launch: Some(launch),
             seed,
             realtime: request.realtime,
             max_game_loops: request.max_game_loops,
             allow_debug: request.allow_debug,
             allow_whole_map_view: request.allow_whole_map_view,
             action_delay_frames: request.action_delay_frames,
+            record_replay: request.record_replay.unwrap_or(true),
         };
         if setup.action_delay_frames > MAX_ACTION_DELAY_FRAMES {
             return Err((
@@ -681,7 +711,10 @@ impl Session {
         connection: Option<ConnId>,
     ) -> Result<Game, String> {
         let data_dir = self.config.data_dir.clone();
-        let launch = MatchLaunchDescriptor::from_resolved(setup.launch.clone())
+        let Some(resolved) = &setup.launch else {
+            return Err("a replay is played again with start_replay".to_owned());
+        };
+        let launch = MatchLaunchDescriptor::from_resolved(resolved.clone())
             .map_err(|error| format!("resolve the launch: {error}"))?;
         let assets = self.assets()?;
         let loaded = catch_unwind(AssertUnwindSafe(|| {
@@ -704,11 +737,24 @@ impl Session {
                 return Err(format!("the map load failed: {}", panic_text(&panic)));
             }
         };
-        // The state is hashed on request (`debug.state_hash`), not after each frame.
+        // The world a player's match starts from: batched paths and scans,
+        // separate turn streams (`Simulation::prepare_for_play`).
+        scenario.runtime.simulation.prepare_for_play();
+        // A recorded match hashes its state as the windowed game's offline
+        // replay does; otherwise only on request (`debug.state_hash`).
         scenario
             .runtime
             .simulation
-            .hash_state_every(NonZeroU64::MAX);
+            .hash_state_every(if setup.record_replay {
+                OFFLINE_REPLAY_HASH_INTERVAL
+            } else {
+                NonZeroU64::MAX
+            });
+        let recording = if setup.record_replay {
+            Recording::begin(&scenario, resolved)
+        } else {
+            Recording::Off
+        };
         // The seat's events are the simulation events RFC 0001 forwards to a
         // player's client modules; forwarding changes nothing simulated.
         raw::events::enable(&mut scenario);
@@ -746,6 +792,8 @@ impl Session {
             score: ScoreBook::default(),
             quick_save: None,
             observe_first: false,
+            recording,
+            playback: None,
         })
     }
 
@@ -756,6 +804,14 @@ impl Session {
         request: &proto::RequestJoinGame,
     ) -> proto::Response {
         use proto::response_join_game::Error;
+        // A replay's seat is its observer's, taken by `start_replay`.
+        if self
+            .game
+            .as_ref()
+            .is_some_and(|game| game.playback.is_some())
+        {
+            return self.wrong_status(id, "join_game");
+        }
         let Some(game) = &mut self.game else {
             return self.wrong_status(id, "join_game");
         };
@@ -796,6 +852,13 @@ impl Session {
         use proto::response_restart_game::Error;
         if !matches!(self.status(), proto::Status::InGame | proto::Status::Ended) {
             return self.wrong_status(id, "restart_game");
+        }
+        if self
+            .game
+            .as_ref()
+            .is_some_and(|game| game.setup.launch.is_none())
+        {
+            return self.refuse(id, "a replay is played again with start_replay");
         }
         let Some(Game {
             mut setup, seat, ..
@@ -1004,7 +1067,10 @@ impl Session {
         connection: ConnId,
         request: &proto::RequestStep,
     ) -> proto::Response {
-        if self.status() != proto::Status::InGame {
+        if !matches!(
+            self.status(),
+            proto::Status::InGame | proto::Status::InReplay
+        ) {
             return self.wrong_status(id, "step");
         }
         let game = self.game.as_ref().expect("a match in this status");
@@ -1023,7 +1089,13 @@ impl Session {
                 format!("step runs at most {MAX_STEP_COUNT} frames a request"),
             );
         }
-        match self.advance(u64::from(request.count.max(1))) {
+        let frames = u64::from(request.count.max(1));
+        let advanced = if game.playback.is_some() {
+            self.advance_replay(frames)
+        } else {
+            self.advance(frames)
+        };
+        match advanced {
             Ok(game_loop) => self.reply(
                 id,
                 response::Response::Step(proto::ResponseStep { game_loop }),
@@ -1073,7 +1145,7 @@ impl Session {
                     .with_production_strip(&strip)
                     .with_production_request_cleared(&mut clear_request)
                     .with_command_outcome(&mut observe_outcome);
-                let output = game
+                let mut output = game
                     .scenario
                     .runtime
                     .advance_frame(&commands, SIM_TICK_MS, TickLane::Ordinary, &mut effects)
@@ -1083,33 +1155,11 @@ impl Session {
                             error.tick, error.cause
                         )
                     })?;
+                game.recording.frame(&mut output);
                 let reached = game.game_loop();
                 game.ledger.after_frame(reached);
                 let (actions, errors) = game.ledger.take_report();
-                let outbox = game.scenario.runtime.simulation.take_client_outbox();
-                let seat = game.seat.player_id;
-                game.score.frame(
-                    &game.scenario,
-                    seat,
-                    &outbox,
-                    &game.events,
-                    actions.len(),
-                    reached,
-                );
-                let events = raw::events::frame_events(
-                    &mut game.events,
-                    &game.scenario,
-                    seat,
-                    &outbox,
-                    reached,
-                );
-                let alerts = raw::alerts::frame_alerts(&game.scenario, seat, &output, reached);
-                game.reports.keep(FrameReports {
-                    actions,
-                    errors,
-                    events,
-                    alerts,
-                });
+                game.keep_frame(&output, actions, errors);
                 game.end = game.ended();
             }
             Ok::<u64, String>(game.game_loop())
@@ -1140,6 +1190,9 @@ impl Session {
         if game.setup.realtime {
             return self.refuse(id, "a realtime match cannot be quick saved");
         }
+        if game.playback.is_some() {
+            return self.refuse(id, "a replay is not quick saved: start it again");
+        }
         if game.ledger.has_staged() {
             return self.refuse(id, "quick_save needs no action staged: step first");
         }
@@ -1153,6 +1206,7 @@ impl Session {
         };
         game.quick_save = Some(QuickSave {
             world,
+            recording: game.recording.clone(),
             end: game.end.clone(),
             ledger: game.ledger.clone(),
             reports: game.reports.clone(),
@@ -1177,6 +1231,7 @@ impl Session {
             }
         };
         game.scenario.runtime.simulation = world;
+        game.recording = saved.recording.clone();
         game.end = saved.end.clone();
         game.ledger = saved.ledger.clone();
         game.reports = saved.reports.clone();
@@ -1258,10 +1313,11 @@ impl Session {
                 .with_production_strip(&strip)
                 .with_production_request_cleared(&mut clear_request);
             let runtime = &mut game.scenario.runtime;
-            match input.apply(
+            match game.recording.apply_debug(
                 &mut runtime.simulation,
                 &runtime.resources.rules,
                 &mut effects,
+                input,
             ) {
                 Ok(outcome) => result.push(proto::DebugResult {
                     result: Some(debug_result::Result::Applied(proto::DebugApplied {
@@ -1400,40 +1456,61 @@ impl Game {
     /// @ 0x004F8440`, after the announcement's wait). The seat is the
     /// session's current house, so the admitted result is the seat's.
     fn ended(&self) -> Option<End> {
+        self.decided().or_else(|| {
+            (self.setup.max_game_loops != 0 && self.game_loop() >= self.setup.max_game_loops)
+                .then(|| self.end_with(proto::EndReason::LoopLimit))
+        })
+    }
+
+    /// The end the game has decided for the seat's house, if it has.
+    fn decided(&self) -> Option<End> {
         let sim = self.scenario.sim();
         let seat = sim.houses().get(&self.seat.house)?;
-        let admitted = sim.session().outcome_request();
-        let reason = if result_of(seat) != proto::Result::Undecided || admitted.is_some() {
-            proto::EndReason::Game
-        } else if self.setup.max_game_loops != 0 && self.game_loop() >= self.setup.max_game_loops {
-            proto::EndReason::LoopLimit
-        } else {
-            return None;
-        };
-        let results = sim
-            .houses()
-            .in_order()
-            .enumerate()
-            .filter(|(_, house)| !house.multiplay_passive())
-            .map(|(index, house)| {
-                // The win flag is cleared once the result is admitted; the
-                // admitted result stays.
-                let result = match admitted {
-                    Some(HouseOutcomeKind::Victory) if house.name() == self.seat.house => {
-                        proto::Result::Victory
-                    }
-                    Some(HouseOutcomeKind::Defeat) if house.name() == self.seat.house => {
-                        proto::Result::Defeat
-                    }
-                    _ => result_of(house),
-                };
-                proto::PlayerResult {
-                    player_id: index as u32,
-                    result: result as i32,
-                }
-            })
+        (result_of(seat) != proto::Result::Undecided || sim.session().outcome_request().is_some())
+            .then(|| self.end_with(proto::EndReason::Game))
+    }
+
+    /// The match stopped for `reason`, with each non-passive house's result.
+    fn end_with(&self, reason: proto::EndReason) -> End {
+        // Each house's result as a replay ending keeps it: the admitted
+        // result is the local house's (the seat's in a match, the recording
+        // seat's in a replay).
+        let results = vera20k_core::sim::replay::house_results(self.scenario.sim())
+            .iter()
+            .map(replay::player_result)
             .collect();
-        Some(End { reason, results })
+        End { reason, results }
+    }
+
+    /// Keep one frame's reports for the seat: the actions that executed and
+    /// the refusals (in a replay, its labels), its events and alerts, and
+    /// its score bookkeeping.
+    fn keep_frame(
+        &mut self,
+        output: &SimFrameOutput,
+        actions: Vec<proto::ExecutedAction>,
+        errors: Vec<proto::ActionError>,
+    ) {
+        let reached = self.game_loop();
+        let outbox = self.scenario.runtime.simulation.take_client_outbox();
+        let seat = self.seat.player_id;
+        self.score.frame(
+            &self.scenario,
+            seat,
+            &outbox,
+            &self.events,
+            actions.len(),
+            reached,
+        );
+        let events =
+            raw::events::frame_events(&mut self.events, &self.scenario, seat, &outbox, reached);
+        let alerts = raw::alerts::frame_alerts(&self.scenario, seat, output, reached);
+        self.reports.keep(FrameReports {
+            actions,
+            errors,
+            events,
+            alerts,
+        });
     }
 
     /// The observation of the current frame: the seat's view, or the whole
@@ -1448,7 +1525,12 @@ impl Game {
             Some(end) => (end.results.clone(), end.reason),
             None => (Vec::new(), proto::EndReason::Unspecified),
         };
-        let reader = if options.disable_fog {
+        // Everyone's view of a replay is the whole map's.
+        let everyone = self
+            .playback
+            .as_ref()
+            .is_some_and(|playback| playback.observed.is_none());
+        let reader = if options.disable_fog || everyone {
             Reader::WholeMap
         } else {
             Reader::Seat(self.seat.player_id)
@@ -1486,10 +1568,14 @@ impl Game {
 
     /// The seat's `[Colors]` scheme: its launch row's color priority, mapped
     /// as the launch maps it (`Game_GetLinkedColor @ 0x0069A310` through the
-    /// build's `SkirmishColorMode`, `populate_launch_houses`).
+    /// build's `SkirmishColorMode`, `populate_launch_houses`). A replay
+    /// keeps no row for an observed house: its color is empty.
     fn seat_color(&self) -> String {
+        let Some(launch) = &self.setup.launch else {
+            return String::new();
+        };
         let rules = &self.scenario.runtime.resources.rules;
-        let priority = i32::from(self.setup.launch.local_slot().color_index);
+        let priority = i32::from(launch.local_slot().color_index);
         let entry = rules.skirmish_colors().entry_for_priority(priority);
         rules
             .color_schemes
@@ -1558,7 +1644,7 @@ impl Game {
                 local_width: header.local_width,
                 local_height: header.local_height,
             }),
-            game_mode: self.setup.launch.mode.id,
+            game_mode: self.setup.mode_id,
             topology: proto::Topology::Offline as i32,
             realtime: self.setup.realtime,
             random_seed: self.setup.seed,
@@ -2482,6 +2568,328 @@ mod tests {
                 threat.candidates[0].verdict,
                 proto::ThreatVerdict::Unknown as i32
             );
+        });
+    }
+
+    fn save_replay(session: &mut Session, admin: bool) -> proto::ResponseSaveReplay {
+        let save = request::Request::SaveReplay(proto::RequestSaveReplay {});
+        match send(session, admin, save).response {
+            Some(response::Response::SaveReplay(saved)) => saved,
+            other => panic!("save_replay was answered with {other:?}"),
+        }
+    }
+
+    fn start_replay(session: &mut Session, data: Vec<u8>, observed: Option<u32>) {
+        let start = request::Request::StartReplay(proto::RequestStartReplay {
+            replay: Some(proto::ReplaySource {
+                replay: Some(proto::replay_source::Replay::ReplayData(data)),
+            }),
+            observed_player_id: observed,
+            ..Default::default()
+        });
+        match send(session, true, start).response {
+            Some(response::Response::StartReplay(started)) => {
+                assert_eq!(started.error_details, "");
+            }
+            other => panic!("start_replay was answered with {other:?}"),
+        }
+        assert_eq!(session.status(), proto::Status::InReplay);
+    }
+
+    /// The seat's MCV, from its observation.
+    fn mcv(session: &mut Session) -> u64 {
+        let raw = observe(session).observation.unwrap().raw_data.unwrap();
+        raw.units
+            .iter()
+            .find(|unit| matches!(unit.unit_type.as_str(), "AMCV" | "SMCV" | "PCV"))
+            .unwrap_or_else(|| panic!("the seat starts with its MCV: {:?}", raw.units))
+            .tag
+    }
+
+    fn deploy(session: &mut Session, mcv: u64) {
+        let act = request::Request::Action(proto::RequestAction {
+            actions: vec![proto::Action {
+                action_id: 41,
+                action: Some(proto::action::Action::Order(proto::ActionRawOrder {
+                    command: 6,
+                    unit_tags: vec![mcv],
+                    ..Default::default()
+                })),
+            }],
+        });
+        let Some(response::Response::Action(answer)) = send(session, false, act).response else {
+            panic!("action was refused");
+        };
+        assert_eq!(
+            answer.result[0].code(),
+            proto::ActionResultCode::ActionResultSuccess
+        );
+    }
+
+    #[test]
+    #[ignore = "requires the retail install: plays the first frames of a stock map"]
+    fn an_api_match_replay_with_its_debug_commands_passes_the_games_verifier() {
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            let seat = start(&mut session, 5);
+            step(&mut session, 10);
+            let mcv = mcv(&mut session);
+            deploy(&mut session, mcv);
+            step(&mut session, 20);
+            let credits = request::Request::Debug(proto::RequestDebug {
+                debug: vec![proto::DebugCommand {
+                    command: Some(proto::debug_command::Command::AddCredits(
+                        proto::DebugAddCredits {
+                            player_id: seat,
+                            amount: 500,
+                        },
+                    )),
+                }],
+            });
+            assert!(send(&mut session, true, credits).error.is_empty());
+            step(&mut session, 320);
+            let saved = save_replay(&mut session, true);
+            assert_eq!(saved.error_details, "");
+            let log = vera20k_core::sim::replay::ReplayLog::decode_json(&saved.data)
+                .expect("the replay reads back");
+            assert!(
+                log.ticks
+                    .iter()
+                    .any(|tick| tick.scenario_services.iter().any(|service| matches!(
+                        service,
+                        vera20k_core::sim::replay::RecordedServiceInput::Debug { .. }
+                    )))
+            );
+            // The game's own verifier (`vera20k --replay-verify`) rebuilds
+            // the match and reaches every recorded hash.
+            let verified =
+                vera20k_core::sim::replay::ReplayRunner::verify(&retail_dir(), &log, None)
+                    .expect("the replay verifies");
+            assert_eq!(verified.final_tick, saved.game_loop);
+            assert!(verified.checked_hashes > 0);
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the retail install: plays the first frames of a stock map"]
+    fn a_replay_shows_the_live_seats_observations_and_labels_its_orders() {
+        /// What an observation must agree on between the match and its replay.
+        fn seen(observation: &proto::ResponseObservation) -> (u64, Vec<(u64, String, u32, u32)>) {
+            let observation = observation.observation.as_ref().unwrap();
+            let raw = observation.raw_data.as_ref().unwrap();
+            let mut units: Vec<_> = raw
+                .units
+                .iter()
+                .map(|unit| {
+                    let cell = unit.cell.unwrap_or_default();
+                    (unit.tag, unit.unit_type.clone(), cell.x, cell.y)
+                })
+                .collect();
+            units.sort();
+            (observation.game_loop, units)
+        }
+        fn orders(observation: &proto::ResponseObservation) -> Vec<(u64, u32, Vec<u64>)> {
+            observation
+                .actions
+                .iter()
+                .map(|executed| {
+                    let row = match executed.action.as_ref().and_then(|a| a.action.as_ref()) {
+                        Some(proto::action::Action::Order(order)) => order.command,
+                        other => panic!("not an order: {other:?}"),
+                    };
+                    (executed.game_loop, row, executed.unit_tags.clone())
+                })
+                .collect()
+        }
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            let seat = start(&mut session, 9);
+            let steps = [10, 1, 1, 5, 300];
+            let mut live = Vec::new();
+            for (index, &count) in steps.iter().enumerate() {
+                if index == 1 {
+                    let mcv = mcv(&mut session);
+                    deploy(&mut session, mcv);
+                }
+                step(&mut session, count);
+                let observation = observe(&mut session);
+                live.push((seen(&observation), orders(&observation)));
+            }
+            assert!(live.iter().any(|(_, orders)| !orders.is_empty()));
+            let saved = save_replay(&mut session, true);
+            assert_eq!(saved.error_details, "");
+
+            let info = request::Request::ReplayInfo(proto::RequestReplayInfo {
+                replay: Some(proto::ReplaySource {
+                    replay: Some(proto::replay_source::Replay::ReplayData(saved.data.clone())),
+                }),
+            });
+            let Some(response::Response::ReplayInfo(info)) =
+                send(&mut session, false, info).response
+            else {
+                panic!("replay_info was refused");
+            };
+            assert_eq!(info.error_details, "");
+            assert_eq!(info.map_name, "XMP29U2.MAP");
+            assert_eq!(info.random_seed, 9);
+            assert_eq!(info.game_loops, saved.game_loop);
+            assert!(info.build_matches);
+            let kinds: Vec<_> = info.players.iter().map(|player| player.r#type()).collect();
+            assert_eq!(kinds, [PlayerType::Participant, PlayerType::Computer]);
+            assert_eq!(info.players[1].difficulty(), proto::Difficulty::Easy);
+
+            send(
+                &mut session,
+                true,
+                request::Request::LeaveGame(proto::RequestLeaveGame {}),
+            );
+            start_replay(&mut session, saved.data.clone(), Some(seat));
+            for (&count, (live_seen, live_orders)) in steps.iter().zip(&live) {
+                step(&mut session, count);
+                let observation = observe(&mut session);
+                assert_eq!(&seen(&observation), live_seen);
+                assert_eq!(&orders(&observation), live_orders);
+                assert!(
+                    observation
+                        .actions
+                        .iter()
+                        .all(|label| label.player_id == Some(seat))
+                );
+            }
+            // The recording's last frame ends it.
+            assert_eq!(
+                observe(&mut session).end_reason(),
+                proto::EndReason::ReplayEnd
+            );
+
+            // A replay whose recorded hash differs ends there as diverged.
+            let mut log = vera20k_core::sim::replay::ReplayLog::decode_json(&saved.data).unwrap();
+            let hashed = log
+                .ticks
+                .iter_mut()
+                .find(|tick| tick.state_hash.is_some())
+                .expect("a hashed frame");
+            let at = hashed.tick;
+            hashed.state_hash = hashed.state_hash.map(|hash| hash ^ 1);
+            let mut tampered = Vec::new();
+            log.write_json(&mut tampered).unwrap();
+            start_replay(&mut session, tampered, Some(seat));
+            assert_eq!(step(&mut session, 1000), at);
+            assert_eq!(
+                observe(&mut session).end_reason(),
+                proto::EndReason::Diverged
+            );
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the retail install: trains a GI on a stock map"]
+    fn native_records_label_by_their_header_and_the_strips_place_is_not_one() {
+        use proto::debug_command::Command;
+        use vera20k_core::sim::command::{CommandEnvelope, CommandRecord, RepairRecord};
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            let seat = start(&mut session, 3);
+            step(&mut session, 1);
+            let cell = {
+                let game = session.game.as_ref().expect("a match");
+                let sim = game.scenario.sim();
+                let mcv = sim.entities().owned_ids(
+                    game.seat.house,
+                    vera20k_core::map::entities::EntityCategory::Unit,
+                )[0];
+                let entity = sim.entities().get(mcv).expect("the seat's unit");
+                proto::CellPoint {
+                    x: u32::from(entity.position.rx()) + 4,
+                    y: u32::from(entity.position.ry()),
+                }
+            };
+            // A barracks and the money to train in it, both sides' kinds.
+            for barracks in ["GAPILE", "NAHAND"] {
+                let debug = request::Request::Debug(proto::RequestDebug {
+                    debug: vec![proto::DebugCommand {
+                        command: Some(Command::CreateUnit(proto::DebugCreateUnit {
+                            r#type: barracks.into(),
+                            player_id: seat,
+                            cell: Some(cell),
+                            count: 1,
+                        })),
+                    }],
+                });
+                send(&mut session, true, debug);
+            }
+            step(&mut session, 1);
+            let infantry = ["E1", "E2"].into_iter().find(|kind| {
+                let act = request::Request::Action(proto::RequestAction {
+                    actions: vec![proto::Action {
+                        action_id: 1,
+                        action: Some(proto::action::Action::Order(proto::ActionRawOrder {
+                            command: 9,
+                            value: Some(proto::action_raw_order::Value::Type((*kind).into())),
+                            ..Default::default()
+                        })),
+                    }],
+                });
+                matches!(
+                    send(&mut session, false, act).response,
+                    Some(response::Response::Action(answer))
+                        if answer.result[0].code() == proto::ActionResultCode::ActionResultSuccess
+                )
+            });
+            assert!(infantry.is_some(), "the seat trains no infantry");
+            step(&mut session, 600);
+            let saved = save_replay(&mut session, true);
+            let log = vera20k_core::sim::replay::ReplayLog::decode_json(&saved.data).unwrap();
+            let commands: Vec<CommandEnvelope> = log
+                .ticks
+                .iter()
+                .flat_map(|tick| tick.commands.clone())
+                .collect();
+            // The strip placed the trained unit with its own record.
+            assert!(commands.iter().any(|command| matches!(
+                command.payload,
+                vera20k_core::sim::command::Command::SynchronizedRecord { .. }
+            )));
+            let game = session.game.as_ref().expect("a match");
+            let house = game.seat.house;
+            let labels = raw::labels::labels(&game.scenario, &[house], &commands);
+            let rows: Vec<_> = labels
+                .iter()
+                .map(
+                    |label| match label.action.as_ref().and_then(|a| a.action.as_ref()) {
+                        Some(proto::action::Action::Order(order)) => order.command,
+                        other => panic!("not an order: {other:?}"),
+                    },
+                )
+                .collect();
+            assert_eq!(rows, [9], "the seat's QueueProduction alone");
+
+            // A windowed player's repair click is a native record whose
+            // header names the house and the frame it executes.
+            let barracks = game.scenario.sim().entities().owned_ids(
+                house,
+                vera20k_core::map::entities::EntityCategory::Structure,
+            )[0];
+            let mut record = CommandRecord::encode(0, seat as i32, 0, &[]).unwrap();
+            RepairRecord {
+                house_id: seat as i8,
+                frame: 700,
+                entity_id: barracks as i32,
+            }
+            .write_into(&mut record);
+            let labels = raw::labels::labels(
+                &game.scenario,
+                &[house],
+                &[CommandEnvelope::synchronized(record, 650)],
+            );
+            assert_eq!(labels.len(), 1);
+            assert_eq!(labels[0].player_id, Some(seat));
+            assert_eq!(labels[0].game_loop, 700);
+            assert_eq!(labels[0].unit_tags, vec![barracks]);
+            assert!(matches!(
+                labels[0].action.as_ref().and_then(|a| a.action.as_ref()),
+                Some(proto::action::Action::Order(order)) if order.command == 14
+            ));
         });
     }
 }

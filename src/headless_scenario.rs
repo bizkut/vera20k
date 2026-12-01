@@ -258,7 +258,7 @@ pub fn load_with_launch_in(
 }
 
 /// Rebuild an authored map from the values recorded at frame zero.
-pub(crate) fn load_replay_start(
+pub fn load_replay_start(
     retail_dir: &Path,
     map: &str,
     startup: &crate::sim::replay::ReplayStartup,

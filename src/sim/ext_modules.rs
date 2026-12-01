@@ -115,7 +115,7 @@ pub use client_outbox::{ClientNotify, ClientOutbox, ClientSimEvent};
 pub(crate) use decide::CommandAdmission;
 use modifiers::{Modifier, ModifierOp, ModifierStore, Stat};
 pub(crate) use orders::take_due_orders;
-pub use orders::{CheckedOrder, check_client_order};
+pub use orders::{CheckedOrder, CommandLabel, check_client_order};
 pub(crate) use props::View;
 use props::type_property;
 use rules::check_notify_collision;

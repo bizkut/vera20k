@@ -170,6 +170,13 @@ impl MatchStartBlueprint {
         &self.launch
     }
 
+    /// A slot launch's mode id and rows: its human players, then its
+    /// computer opponents. `None` for a launch from the map's own houses.
+    pub fn slot_rows(&self) -> Option<(i32, &[SkirmishHumanSlot], &[SkirmishAiSlot])> {
+        let facts = self.slot_facts()?;
+        Some((facts.mode.id, &facts.humans, &facts.opponents))
+    }
+
     pub(super) fn admitted(&self) -> &ScenarioSession {
         &self.admitted
     }

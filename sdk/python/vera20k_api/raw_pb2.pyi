@@ -861,18 +861,22 @@ class ActionResult(_message.Message):
     def __init__(self, action_id: _Optional[int] = ..., code: _Optional[_Union[ActionResultCode, str]] = ..., details: _Optional[str] = ...) -> None: ...
 
 class ExecutedAction(_message.Message):
-    __slots__ = ("action_id", "game_loop", "action", "unit_tags", "sequence")
+    __slots__ = ("action_id", "game_loop", "action", "unit_tags", "sequence", "unrepresentable", "player_id")
     ACTION_ID_FIELD_NUMBER: _ClassVar[int]
     GAME_LOOP_FIELD_NUMBER: _ClassVar[int]
     ACTION_FIELD_NUMBER: _ClassVar[int]
     UNIT_TAGS_FIELD_NUMBER: _ClassVar[int]
     SEQUENCE_FIELD_NUMBER: _ClassVar[int]
+    UNREPRESENTABLE_FIELD_NUMBER: _ClassVar[int]
+    PLAYER_ID_FIELD_NUMBER: _ClassVar[int]
     action_id: int
     game_loop: int
     action: Action
     unit_tags: _containers.RepeatedScalarFieldContainer[int]
     sequence: int
-    def __init__(self, action_id: _Optional[int] = ..., game_loop: _Optional[int] = ..., action: _Optional[_Union[Action, _Mapping]] = ..., unit_tags: _Optional[_Iterable[int]] = ..., sequence: _Optional[int] = ...) -> None: ...
+    unrepresentable: str
+    player_id: int
+    def __init__(self, action_id: _Optional[int] = ..., game_loop: _Optional[int] = ..., action: _Optional[_Union[Action, _Mapping]] = ..., unit_tags: _Optional[_Iterable[int]] = ..., sequence: _Optional[int] = ..., unrepresentable: _Optional[str] = ..., player_id: _Optional[int] = ...) -> None: ...
 
 class ActionError(_message.Message):
     __slots__ = ("action_id", "game_loop", "result", "unit_tag", "command", "sequence")
