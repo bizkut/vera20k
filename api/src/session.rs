@@ -1610,9 +1610,10 @@ impl Session {
                         details: String::new(),
                     });
                 }
+                let recording = matches!(game.recording, Recording::Log(_));
                 let seat = &mut game.seats[index];
                 seat.book.score.admitted(checked.len(), game_loop);
-                seat.book.ledger.stage(checked);
+                seat.book.ledger.stage(checked, game_loop, recording);
             }
         } else {
             if let Some((position, code, details)) = refused {
@@ -1810,7 +1811,10 @@ impl Session {
         let transfer = next_send_frame(policy, binary);
         let execute_tick = u64::from(policy.execute_frame(transfer, max_ahead)) + 1;
         let house = game.seats[index].house;
-        let sealed = game.seats[index].book.ledger.seal(house, execute_tick);
+        let sealed = game.seats[index]
+            .book
+            .ledger
+            .seal(house, execute_tick, frame, frames);
         game.exchange
             .as_mut()
             .expect("a lockstep exchange")
@@ -3255,7 +3259,10 @@ fn advance_offline(game: &mut Game, frames: u64) -> Result<u64, String> {
         let commands = if frame == 0 {
             let due = game_loop + 1 + u64::from(game.setup.action_delay_frames);
             let house = game.seats[0].house;
-            game.seats[0].book.ledger.seal(house, due)
+            game.seats[0]
+                .book
+                .ledger
+                .seal(house, due, game_loop, frames)
         } else {
             Vec::new()
         };
@@ -4594,6 +4601,18 @@ mod tests {
             }
             assert!(live.iter().any(|(_, orders)| !orders.is_empty()));
             let saved = save_replay(&mut session, true);
+            let log = vera20k_core::sim::replay::ReplayLog::decode_json(&saved.data).unwrap();
+            let track = log.interface_track.as_ref().unwrap();
+            let entry = &track
+                .seats
+                .iter()
+                .find(|row| row.player_id == seat)
+                .unwrap()
+                .entries[0];
+            assert_eq!(entry.decided_game_loop, 10);
+            assert_eq!(entry.sealed_game_loop, Some(10));
+            assert!(!entry.executed.is_empty());
+            vera20k_core::sim::replay::ReplayRunner::verify(&retail_dir(), &log, None).unwrap();
             assert_eq!(saved.error_details, "");
 
             let info = request::Request::ReplayInfo(proto::RequestReplayInfo {
@@ -4610,6 +4629,7 @@ mod tests {
             assert_eq!(info.map_name, "XMP29U2.MAP");
             assert_eq!(info.random_seed, 9);
             assert_eq!(info.game_loops, saved.game_loop);
+            assert!(info.has_interface_track);
             assert!(info.build_matches);
             let kinds: Vec<_> = info.players.iter().map(|player| player.r#type()).collect();
             assert_eq!(kinds, [PlayerType::Participant, PlayerType::Computer]);
@@ -4625,6 +4645,10 @@ mod tests {
                 step(&mut session, count);
                 let observation = observe(&mut session);
                 assert_eq!(&seen(&observation), live_seen);
+                for label in &observation.actions {
+                    assert_eq!(label.decided_game_loop, Some(10));
+                    assert_eq!(label.action_id, 41);
+                }
                 assert_eq!(&orders(&observation), live_orders);
                 assert!(
                     observation
@@ -5812,6 +5836,39 @@ mod tests {
             assert_eq!(saved.game_loop, 320);
             let log = vera20k_core::sim::replay::ReplayLog::decode_json(&saved.data)
                 .expect("the replay reads back");
+            let track = log.interface_track.as_ref().unwrap();
+            assert_eq!(track.seats.len(), 2);
+            assert!(track.seats.iter().all(|seat| seat.entries.len() == 1));
+            let request = proto::Request {
+                id: 99,
+                request: Some(request::Request::SaveReplay(proto::RequestSaveReplay {})),
+            };
+            let Handled::Reply(response) = session.handle(SEAT_A, false, request) else {
+                panic!("seat save did not answer");
+            };
+            let Some(response::Response::SaveReplay(seat_save)) = response.response else {
+                panic!("seat save was refused");
+            };
+            let seat_log =
+                vera20k_core::sim::replay::ReplayLog::decode_json(&seat_save.data).unwrap();
+            let own = session
+                .game
+                .as_ref()
+                .unwrap()
+                .seats
+                .iter()
+                .find(|seat| seat.connection == Some(SEAT_A))
+                .unwrap()
+                .player_id;
+            let tracks = &seat_log.interface_track.unwrap().seats;
+            assert_eq!(tracks.len(), 1);
+            assert_eq!(tracks[0].player_id, own);
+            let other = track
+                .seats
+                .iter()
+                .find(|seat| seat.player_id != own)
+                .unwrap()
+                .player_id;
             let verified =
                 vera20k_core::sim::replay::ReplayRunner::verify(&retail_dir(), &log, None)
                     .expect("the lockstep replay verifies");
@@ -5837,6 +5894,18 @@ mod tests {
                 2
             );
 
+            send(
+                &mut session,
+                true,
+                request::Request::LeaveGame(proto::RequestLeaveGame {}),
+            );
+            start_replay(&mut session, saved.data.clone(), Some(other));
+            step(&mut session, 4);
+            let observed = observe(&mut session);
+            assert_eq!(observed.actions.len(), 1);
+            assert_eq!(observed.actions[0].player_id, Some(other));
+            assert_eq!(observed.actions[0].action_id, 42);
+            assert_eq!(observed.actions[0].decided_game_loop, Some(0));
             send(
                 &mut session,
                 true,

@@ -24,4 +24,4 @@ mod raw;
 /// This protocol's version, reported by `ping` and `game_info`. The first
 /// number changes when a client written for the old one would misread the
 /// new one; until 1.0 any release may change it (RFC 0002, "Versioning").
-pub const API_VERSION: &str = "0.6";
+pub const API_VERSION: &str = "0.7";

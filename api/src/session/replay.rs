@@ -11,6 +11,8 @@
 //! `ReplayPlayback`); the seat of a replay is the observed house, whose
 //! labels are the commands its player sent ([`crate::raw::labels`]).
 
+use prost::Message;
+use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
@@ -19,8 +21,9 @@ use vera20k_core::rules::ruleset::RuleSet;
 use vera20k_core::sim::debug_service::{DebugOutcome, DebugServiceInput};
 use vera20k_core::sim::intern::InternedId;
 use vera20k_core::sim::replay::{
-    ReplayBuild, ReplayHeader, ReplayHouseOutcome, ReplayHouseResult, ReplayLaunchInput, ReplayLog,
-    ReplayPlayback, ReplayStartOptions, ReplayStartup,
+    ReplayBuild, ReplayHeader, ReplayHouseOutcome, ReplayHouseResult, ReplayInterfaceSeat,
+    ReplayInterfaceTrack, ReplayLaunchInput, ReplayLog, ReplayPlayback, ReplayStartOptions,
+    ReplayStartup,
 };
 use vera20k_core::sim::world::{FrameEffects, SimFrameOutput, Simulation};
 use vera20k_core::skirmish_launch::{AiDifficulty, SkirmishLaunchSession};
@@ -100,8 +103,10 @@ impl Recording {
 /// A replay being played back.
 pub(super) struct Playback {
     cursor: ReplayPlayback,
-    /// The replay, kept when it was started with `record_replay`.
-    log: Option<Arc<ReplayLog>>,
+    /// The source log also supplies optional player-interface metadata.
+    log: Arc<ReplayLog>,
+    tracked_labels: BTreeMap<(u32, u64), Vec<proto::ExecutedAction>>,
+    record_replay: bool,
     /// The observed house's `player_id`; `None` for everyone's view.
     pub(super) observed: Option<u32>,
     /// The house whose seat recorded the replay: its sidebar strip is the
@@ -123,6 +128,58 @@ fn finished(mut log: ReplayLog, sim: &Simulation) -> Result<Vec<u8>, String> {
     log.write_json(&mut bytes)
         .map_err(|error| format!("write the replay: {error:#}"))?;
     Ok(bytes)
+}
+
+fn tracked_labels(log: &ReplayLog) -> BTreeMap<(u32, u64), Vec<proto::ExecutedAction>> {
+    let mut labels: BTreeMap<(u32, u64), Vec<proto::ExecutedAction>> = BTreeMap::new();
+    let Some(track) = &log.interface_track else {
+        return labels;
+    };
+    for seat in &track.seats {
+        for entry in &seat.entries {
+            let Ok(action) = proto::Action::decode(entry.action.as_slice()) else {
+                continue;
+            };
+            let mut emitted = false;
+            for encoded in &entry.executed {
+                let Ok(mut label) = proto::ExecutedAction::decode(encoded.as_slice()) else {
+                    continue;
+                };
+                label.action = Some(action.clone());
+                label.player_id = Some(seat.player_id);
+                label.decided_game_loop = Some(entry.decided_game_loop);
+                labels
+                    .entry((seat.player_id, label.game_loop))
+                    .or_default()
+                    .push(label);
+                emitted = true;
+            }
+            if !emitted {
+                let frame = entry
+                    .refused
+                    .iter()
+                    .filter_map(|bytes| {
+                        proto::ActionError::decode(bytes.as_slice())
+                            .ok()
+                            .map(|error| error.game_loop)
+                    })
+                    .max();
+                if let Some(game_loop) = frame {
+                    labels.entry((seat.player_id, game_loop)).or_default().push(
+                        proto::ExecutedAction {
+                            action_id: action.action_id,
+                            game_loop,
+                            action: Some(action),
+                            player_id: Some(seat.player_id),
+                            decided_game_loop: Some(entry.decided_game_loop),
+                            ..Default::default()
+                        },
+                    );
+                }
+            }
+        }
+    }
+    labels
 }
 
 /// Why a replay source could not be read.
@@ -191,18 +248,42 @@ impl Session {
             if !admin && game.seat_index(connection).is_none() {
                 return self.refuse(id, "save_replay needs the administrator's connection");
             }
-            match &playback.log {
-                // The frames played: the replay truncated there.
-                Some(log) => {
-                    let mut log = (**log).clone();
-                    let reached = game.game_loop();
-                    log.ticks.retain(|tick| tick.tick <= reached);
-                    finished(log, sim).map_err(|error| refused(Error::NotRecording, error))
+            if playback.record_replay {
+                let mut log = (*playback.log).clone();
+                let reached = game.game_loop();
+                log.ticks.retain(|tick| tick.tick <= reached);
+                if let Some(track) = &mut log.interface_track {
+                    if !admin {
+                        let player = game
+                            .seat_index(connection)
+                            .map(|index| game.seats[index].player_id);
+                        track.seats.retain(|seat| Some(seat.player_id) == player);
+                    }
+                    for seat in &mut track.seats {
+                        seat.entries
+                            .retain(|entry| entry.decided_game_loop <= reached);
+                        for entry in &mut seat.entries {
+                            if entry.sealed_game_loop.is_some_and(|frame| frame > reached) {
+                                entry.sealed_game_loop = None;
+                                entry.sealed_step_count = None;
+                            }
+                            entry.executed.retain(|bytes| {
+                                proto::ExecutedAction::decode(bytes.as_slice())
+                                    .is_ok_and(|report| report.game_loop <= reached)
+                            });
+                            entry.refused.retain(|bytes| {
+                                proto::ActionError::decode(bytes.as_slice())
+                                    .is_ok_and(|report| report.game_loop <= reached)
+                            });
+                        }
+                    }
                 }
-                None => Err(refused(
+                finished(log, sim).map_err(|error| refused(Error::NotRecording, error))
+            } else {
+                Err(refused(
                     Error::NotRecording,
                     "the replay was started without record_replay".to_owned(),
-                )),
+                ))
             }
         } else if !admin && game.seat_index(connection).is_none() {
             return self.refuse(
@@ -217,8 +298,25 @@ impl Session {
             ))
         } else {
             match &game.recording {
-                Recording::Log(log) => finished((**log).clone(), sim)
-                    .map_err(|error| refused(Error::NotRecording, error)),
+                Recording::Log(log) => {
+                    let mut log = (**log).clone();
+                    let player = game
+                        .seat_index(connection)
+                        .map(|index| game.seats[index].player_id);
+                    log.interface_track = Some(ReplayInterfaceTrack {
+                        version: 1,
+                        seats: game
+                            .seats
+                            .iter()
+                            .filter(|seat| admin || Some(seat.player_id) == player)
+                            .map(|seat| ReplayInterfaceSeat {
+                                player_id: seat.player_id,
+                                entries: seat.book.ledger.track().to_vec(),
+                            })
+                            .collect(),
+                    });
+                    finished(log, sim).map_err(|error| refused(Error::NotRecording, error))
+                }
                 Recording::Off => Err(refused(
                     Error::NotRecording,
                     "the match was created with record_replay off".to_owned(),
@@ -301,7 +399,7 @@ impl Session {
                             .unwrap_or_default(),
                         build_matches: log.build.as_ref() == Some(&current),
                         rules_hash: log.header.rules_hash,
-                        has_interface_track: false,
+                        has_interface_track: log.interface_track.is_some(),
                         ..Default::default()
                     }
                 }
@@ -480,6 +578,7 @@ impl Session {
             seat_timeout: None,
             observer_token: String::new(),
         };
+        let interface_labels = tracked_labels(&log);
         Ok(Game {
             scenario,
             setup,
@@ -502,7 +601,9 @@ impl Session {
             recording: Recording::Off,
             playback: Some(Playback {
                 cursor,
-                log: request.record_replay.then_some(log),
+                log,
+                tracked_labels: interface_labels,
+                record_replay: request.record_replay,
                 observed,
                 recording_house: house,
                 recording_player_id: seat_index as u32,
@@ -536,11 +637,9 @@ impl Session {
                     .in_order()
                     .map(|house| house.name())
                     .collect();
-                playback.pending.extend(raw::labels::labels(
-                    &game.scenario,
-                    &houses,
-                    playback.cursor.next_commands(),
-                ));
+                let labels =
+                    raw::labels::labels(&game.scenario, &houses, playback.cursor.next_commands());
+                playback.pending.extend(labels);
                 // The recording seat's sidebar strip, as the live match lent
                 // it: its completions publish the same alerts. The strip's
                 // own PLACE records come from the recording, and the cursor
@@ -577,16 +676,27 @@ impl Session {
                 let reached = game.game_loop();
                 // The labels whose commands executed by this frame.
                 let playback = game.playback.as_mut().expect("a replay");
+                if let Some(player_id) = playback.observed
+                    && let Some(labels) = playback.tracked_labels.get(&(player_id, reached))
+                {
+                    playback.pending.extend(labels.iter().cloned());
+                }
                 let (labels, later) = std::mem::take(&mut playback.pending)
                     .into_iter()
                     .partition(|label| label.game_loop <= reached);
                 playback.pending = later;
                 // The observed house's labels, as the perspective stands now.
                 let observed = playback.observed;
+                let has_track = observed.is_some_and(|player_id| {
+                    playback.log.interface_track.as_ref().is_some_and(|track| {
+                        track.seats.iter().any(|seat| seat.player_id == player_id)
+                    })
+                });
                 let labels: Vec<_> = labels
                     .into_iter()
                     .filter(|label: &proto::ExecutedAction| {
-                        observed.is_none() || label.player_id == observed
+                        (observed.is_none() || label.player_id == observed)
+                            && (!has_track || label.decided_game_loop.is_some())
                     })
                     .collect();
                 if observed.is_some() {

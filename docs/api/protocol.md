@@ -1,7 +1,7 @@
 # Machine API protocol
 
 How a program plays VERA20k without the window: the wire, the roles, the match's statuses and
-every request of protocol version 0.5. The design and its later phases are
+every request of protocol version 0.7. The design and its later phases are
 [RFC 0002](../rfcs/0002-machine-api-and-rl-environment.md); the messages are
 [`api/proto/vera20k_api/api.proto`](../../api/proto/vera20k_api/api.proto) and
 [`raw.proto`](../../api/proto/vera20k_api/raw.proto), whose comments describe each field. A
@@ -15,7 +15,8 @@ smallest frame they asked for. A seat plays through the [raw interface](#the-raw
 sees what its player's own screen may show, gives the game's own orders, and asks the game's
 read-only questions. 0.4 added [replays](#replays): a match keeps the game's own replay, which
 `save_replay` returns, `replay_info` reads and `start_replay` plays back, with the observed
-player's commands as labels; 0.5 records and plays back a lockstep match the same way. 0.3
+player's commands as labels; 0.5 records and plays back a lockstep match the same way. 0.7
+adds the raw-seat interface track and decision-frame labels. 0.3
 added the seat's [score](#score), the [debug commands](#debug-commands), [quick save and
 load](#quick-save-and-load), and the `threat` query with the static data's targeting inputs
 ([Data and queries](#data-and-queries)).
@@ -443,7 +444,8 @@ ends. The windowed game writes the same file for a match it plays, and `vera20k
   replay (`WRONG_BUILD`, naming both), and one that names none.
 - **`replay_info`** reads a replay without playing it: map and its SHA-256, topology, mode,
   seed, the launch's rows (players with country, computers with difficulty), each house's result
-  by `player_id`, its length in frames and game seconds, build and rules hash.
+  by `player_id`, its length in frames and game seconds, build and rules hash, and whether an
+  interface track is present (`has_interface_track`).
 - **`start_replay`** rebuilds the match with the game's own replay loader and plays its frames
   on `step`, checking every recorded hash. `observed_player_id` chooses the house whose seat
   view the observations take (with `whole_map_view`, `disable_fog` is allowed too); left out,
@@ -451,24 +453,31 @@ ends. The windowed game writes the same file for a match it plays, and `vera20k
   does not have it; it must be the recorded file. `obs_action` switches the observed house and
   the camera while it plays (see [Observers and chat](#observers-and-chat)). With
   `record_replay`, `save_replay` returns the replay up to the frame reached.
-- **Labels.** A replay observation's `actions` are the observed house's commands that executed
-  since the previous observation (everyone's view: every house's), as the order table's rows,
-  with `action_id` 0, `player_id` set and `game_loop` the frame the command executed. A
-  windowed game player's commands are native records, read by their header as the command step
-  reads them; the windowed game's sidebar also sends `TakeProduct` (row 27) by itself when a
+- **Labels.** Without a track for the observed house, replay observations' `actions` are its
+  commands that executed since the previous observation (everyone's view: every house's), as
+  the order table's rows, with `action_id` 0, `player_id` set and `game_loop` the execution
+  frame. A windowed game player's commands are native records, read by their header as the
+  command step reads them; the windowed game's sidebar also sends `TakeProduct` (row 27) by itself when a
   unit is ready, which reads as a label too. The commands of one click (one per unit, same row,
   target and value) are one label. Cheer, resign and diplomacy are their actions. A command no
   row expresses, and `SuspendProduction`, which keeps the production category and not the
   cameo clicked, name the command in `unrepresentable` instead. The built-in AI gives missions
   directly, so a computer house has no labels.
+- **Interface track.** Protocol 0.7 records raw-seat inputs per seat in an optional, versioned
+  replay section that is not part of the simulation hash. For a tracked observed house, its
+  tracked labels replace the row labels and carry the original `action_id` and action, plus
+  optional `decided_game_loop`, the frame on which the input was decided;
+  `game_loop` remains the execution frame. If `decided_game_loop` is absent, only execution-frame
+  alignment is known, including for older replays. Tracks are private per seat: a seat's track
+  must not be exposed to another party. A replay containing tracks is therefore sensitive even
+  though the simulation's commands are shared.
 - **Ending.** A replay stops where the game decides the observed house, at the last frame it
   holds (`END_REASON_REPLAY_END`), or on the frame whose state hash differs from the recorded
   one (`END_REASON_DIVERGED`: that frame is not the recorded match's, and its reports are not
   delivered).
 
-What a replay does not hold: the decision frame of a command (only the frame it executed), the
-camera, and anything a seat saw. The per-seat interface track of RFC 0002 section 17 is not
-recorded yet (`has_interface_track` is false).
+The raw-seat track does not yet capture selection, modifiers, camera or order mode; spatial and
+interface labels await phases 5 and 6. Windowed-player opt-in recording (E12) is not built.
 
 ## Changing the protocol
 
