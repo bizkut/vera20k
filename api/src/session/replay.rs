@@ -525,7 +525,6 @@ impl Session {
                     break;
                 }
                 let playback = game.playback.as_mut().expect("a replay");
-                let observed = playback.observed;
                 // The labels of the commands this frame admits, read while
                 // the objects they name stand: every house's, so a later
                 // perspective switch finds the chosen house's admitted ones.
