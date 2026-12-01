@@ -30,13 +30,13 @@ mod production_types;
 mod wall_placement;
 
 // Re-export everything so external code can still use `production::X`.
+pub(crate) use self::factory::AbandonedObject;
 pub(crate) use self::factory::{ALL_FACTORY_KINDS, category_for_factory_kind, factory_kind_index};
 pub use self::factory::{
     CancelOutcome, Factory, FactoryHolder, FactoryRegistry, FactoryView, PRODUCTION_STEPS,
     PendingObject, ProductionState, STEP_RATE_MAX, STEP_RATE_MIN, StepOutcome, TimeToBuildInputs,
     category_for_object, time_to_build, type_base_build_time, type_build_time,
 };
-pub(crate) use self::factory::AbandonedObject;
 pub(crate) use self::factory_lifecycle::enqueue_selected;
 pub(crate) use self::factory_lifecycle::settle_abandoned;
 pub use self::factory_lifecycle::{FactoryRestoreError, ready_building_entity_for_owner};
@@ -54,7 +54,8 @@ pub use self::production_placement::{
 pub(in crate::sim) use self::production_queue::house_for_test;
 pub use self::production_queue::{
     build_options_for_owner, credits_for_owner, power_balance_for_owner,
-    publish_production_changes, queue_view_for_owner, ready_buildings_for_owner,
+    publish_production_changes, publish_seat_strip, queue_view_for_owner,
+    ready_buildings_for_owner,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use self::production_queue::{

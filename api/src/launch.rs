@@ -4,7 +4,10 @@
 //! own rule.
 
 use std::convert::Infallible;
+use std::num::NonZeroU32;
+use std::time::Duration;
 
+use vera20k_core::net::lockstep::NetworkSendPolicy;
 use vera20k_core::rules::skirmish_colors::SkirmishColorMode;
 use vera20k_core::sim::game_options::is_selectable_game_speed;
 use vera20k_core::sim::rng::SimRng;
@@ -16,7 +19,86 @@ use vera20k_core::skirmish_launch::{
 use vera20k_core::skirmish_modes::SkirmishGameMode;
 
 use crate::proto::response_create_game::Error;
-use crate::proto::{Difficulty, GameOptions, PlayerSetup, PlayerType, RequestCreateGame};
+use crate::proto::{Difficulty, GameOptions, PlayerSetup, PlayerType, RequestCreateGame, Topology};
+use crate::session::MAX_ACTION_DELAY_FRAMES;
+
+/// A lockstep match's timing (RFC 0002 section 5): MaxAhead, and how often a
+/// seat's commands are transferred.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LockstepTiming {
+    pub max_ahead_frames: u32,
+    pub policy: NetworkSendPolicy,
+}
+
+/// The topology a request asks for: its own, or the one its rows imply
+/// (one participant: the Skirmish rules; several: the network rules).
+pub(crate) fn request_topology(request: &RequestCreateGame) -> Result<Topology, Refusal> {
+    let participants = request
+        .player_setup
+        .iter()
+        .filter(|row| row.r#type() == PlayerType::Participant)
+        .count();
+    match request.topology {
+        // UNSPECIFIED: one participant is a Skirmish, several are a network
+        // match.
+        0 if participants > 1 => Ok(Topology::Lockstep),
+        0 => Ok(Topology::Offline),
+        1 => Ok(Topology::Offline),
+        2 => Ok(Topology::Lockstep),
+        other => refuse(
+            Error::InvalidOptions,
+            format!("topology {other} is not one this version runs"),
+        ),
+    }
+}
+
+/// The timing a lockstep match plays with. `action_delay_frames` is MaxAhead
+/// when it is given (a seat's order executes that many frames after the
+/// transfer that carries it, RFC 0002 section 5); otherwise the request's
+/// `lockstep_timing`, or the LAN minimum of 10 frames.
+pub(crate) fn lockstep_timing(request: &RequestCreateGame) -> Result<LockstepTiming, Refusal> {
+    let asked = request.lockstep_timing.as_ref();
+    let max_ahead_frames = if request.action_delay_frames != 0 {
+        request.action_delay_frames
+    } else {
+        asked.map_or(10, |timing| {
+            if timing.max_ahead_frames == 0 {
+                10
+            } else {
+                timing.max_ahead_frames
+            }
+        })
+    };
+    if max_ahead_frames > MAX_ACTION_DELAY_FRAMES {
+        return refuse(
+            Error::InvalidOptions,
+            format!("lockstep_timing.max_ahead_frames is at most {MAX_ACTION_DELAY_FRAMES}"),
+        );
+    }
+    let policy = match asked.and_then(|timing| timing.send_rate) {
+        None => NetworkSendPolicy::EveryFrame,
+        Some(0) => {
+            return refuse(
+                Error::InvalidOptions,
+                "lockstep_timing.send_rate is at least 1",
+            );
+        }
+        Some(rate) => NetworkSendPolicy::FrameSendRate2 {
+            frame_send_rate: NonZeroU32::new(rate).expect("checked above"),
+        },
+    };
+    Ok(LockstepTiming {
+        max_ahead_frames,
+        policy,
+    })
+}
+
+/// The time a seat that owes a step may take before it is detached.
+/// `None`: no timeout.
+pub(crate) fn seat_timeout(request: &RequestCreateGame) -> Option<Duration> {
+    let millis = request.seat_timeout_ms.unwrap_or(30_000);
+    (millis != 0).then(|| Duration::from_millis(u64::from(millis)))
+}
 
 /// The setup screen's team choices, A to D.
 const TEAM_COUNT: u32 = 4;
@@ -199,18 +281,57 @@ fn read_row(
     })
 }
 
+/// The participant rows' names, made distinct from each other and from the
+/// names the loader gives the map's and the computers' houses
+/// (`normalized_launch_slots` renames a colliding handle), so a seat finds
+/// its house by name after the load.
+fn participant_names(rows: &[PlayerSetup], computers: usize) -> Vec<String> {
+    let mut taken: Vec<String> = ["Neutral", "Special"]
+        .into_iter()
+        .map(str::to_ascii_lowercase)
+        .collect();
+    taken.extend((1..=computers).map(|index| format!("computer{index}")));
+    let mut names = Vec::new();
+    for row in rows
+        .iter()
+        .filter(|row| row.r#type() == PlayerType::Participant)
+    {
+        let asked = row.name.trim();
+        let mut candidate = if asked.is_empty() {
+            "Player".to_owned()
+        } else {
+            asked.to_owned()
+        };
+        let mut suffix = 1;
+        while taken.contains(&candidate.to_ascii_lowercase()) {
+            suffix += 1;
+            candidate = if suffix == 1 {
+                "Player".to_owned()
+            } else {
+                format!("Player{suffix}")
+            };
+        }
+        taken.push(candidate.to_ascii_lowercase());
+        names.push(candidate);
+    }
+    names
+}
+
 /// Build the launch for `request` on a map with `start_count` start
 /// positions, every "Random" row resolved from `seed`.
 ///
-/// This version runs the Skirmish rules, so exactly one row is a participant
-/// and the others are computers (RFC 0002 phase 1). The participant is the
-/// launch's local player whichever row it is.
+/// Topology OFFLINE runs the Skirmish rules: exactly one row is a
+/// participant and the others are computers (RFC 0002 phase 1).
+/// TOPOLOGY_LOCKSTEP runs the network rules: every participant row is a seat
+/// and the computer rows play beside them. The first participant is the
+/// launch's local player, whichever row it is.
 pub(crate) fn launch_session(
     request: &RequestCreateGame,
     mode: SkirmishLaunchMode,
     map_name: &str,
     start_count: usize,
     seed: u32,
+    topology: Topology,
 ) -> Result<SkirmishLaunchSession, Refusal> {
     let rows = &request.player_setup;
     if rows.is_empty() {
@@ -226,8 +347,8 @@ pub(crate) fn launch_session(
                 return refuse(
                     Error::UnsupportedPlayerSetup,
                     format!(
-                        "player_setup[{index}]: observer seats need the network rules, \
-                         which this version does not run yet"
+                        "player_setup[{index}]: observers come later; this version seats \
+                         participants and computers only"
                     ),
                 );
             }
@@ -239,16 +360,25 @@ pub(crate) fn launch_session(
             }
         }
     }
-    if participants != 1 {
-        return refuse(
-            Error::UnsupportedPlayerSetup,
-            format!(
-                "{participants} participants: this version runs the Skirmish rules, \
-                 one participant against computers"
-            ),
-        );
+    match topology {
+        Topology::Offline if participants != 1 => {
+            return refuse(
+                Error::UnsupportedPlayerSetup,
+                format!(
+                    "{participants} participants: the Skirmish rules run one; ask for \
+                     TOPOLOGY_LOCKSTEP"
+                ),
+            );
+        }
+        Topology::Lockstep if participants == 0 => {
+            return refuse(
+                Error::InvalidPlayerSetup,
+                "a lockstep match needs at least one participant",
+            );
+        }
+        _ => {}
     }
-    if computers == 0 {
+    if topology == Topology::Offline && computers == 0 {
         return refuse(
             Error::InvalidPlayerSetup,
             "a Skirmish needs at least one computer",
@@ -263,8 +393,16 @@ pub(crate) fn launch_session(
             ),
         );
     }
+    let participant_count = participants;
+    if participant_count > u8::MAX as usize {
+        return refuse(
+            Error::InvalidPlayerSetup,
+            format!("{participant_count} participants do not fit the setup screen"),
+        );
+    }
+    let names = participant_names(rows, computers);
 
-    let mut humans = Vec::with_capacity(1);
+    let mut humans = Vec::with_capacity(participants);
     let mut opponents = Vec::with_capacity(computers);
     let mut colors = Vec::new();
     let mut starts = Vec::new();
@@ -296,10 +434,10 @@ pub(crate) fn launch_session(
         let country = read.country.unwrap_or(LaunchCountry::America);
         let color_index = read.color.unwrap_or(0);
         if row.r#type() == PlayerType::Participant {
-            let name = row.name.trim();
+            let human_index = humans.len();
             humans.push(SkirmishHumanSlot {
-                raw_slot_index: Some(0),
-                name: if name.is_empty() { "Player" } else { name }.to_owned(),
+                raw_slot_index: Some(human_index as u8),
+                name: names[human_index].clone(),
                 slot: SkirmishLocalSlot {
                     country,
                     country_random: read.country.is_none(),
@@ -312,8 +450,9 @@ pub(crate) fn launch_session(
             });
         } else {
             opponents.push(SkirmishAiSlot {
-                // The setup screen's rows: the player first, then the computers.
-                raw_slot_index: opponents.len() as u8 + 1,
+                // The setup screen's rows: the participants first, then the
+                // computers.
+                raw_slot_index: (participant_count + opponents.len()) as u8,
                 country,
                 country_random: read.country.is_none(),
                 color_index,
@@ -387,9 +526,98 @@ mod tests {
     fn plan(rows: Vec<PlayerSetup>, seed: u32) -> Result<SkirmishLaunchSession, Refusal> {
         let request = RequestCreateGame {
             player_setup: rows,
+            topology: Topology::Offline as i32,
             ..Default::default()
         };
-        launch_session(&request, battle(), "map.map", 4, seed)
+        launch_session(&request, battle(), "map.map", 4, seed, Topology::Offline)
+    }
+
+    /// A lockstep setup seats every participant and puts the computers after
+    /// them; the names a seat finds its house by are distinct.
+    #[test]
+    fn a_lockstep_setup_seats_every_participant_and_names_them_distinctly() {
+        let named = |name: &str, kind: PlayerType| PlayerSetup {
+            r#type: kind as i32,
+            name: name.to_owned(),
+            ..Default::default()
+        };
+        let request = RequestCreateGame {
+            player_setup: vec![
+                named("Host", PlayerType::Participant),
+                named("host", PlayerType::Participant),
+                named("Neutral", PlayerType::Participant),
+                PlayerSetup {
+                    r#type: PlayerType::Computer as i32,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let topology = request_topology(&request).unwrap();
+        assert_eq!(topology, Topology::Lockstep);
+        let session = launch_session(&request, battle(), "map.map", 4, 7, topology).unwrap();
+        let names: Vec<_> = session
+            .humans
+            .iter()
+            .map(|human| human.name.as_str())
+            .collect();
+        assert_eq!(names.len(), 3);
+        let mut folded: Vec<_> = names.iter().map(|name| name.to_ascii_lowercase()).collect();
+        folded.sort();
+        folded.dedup();
+        assert_eq!(folded.len(), 3, "{names:?}");
+        assert!(
+            !names
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case("neutral"))
+        );
+        // Participants first, then the computers, in the shell's row order.
+        assert_eq!(
+            session
+                .humans
+                .iter()
+                .map(|human| human.raw_slot_index)
+                .collect::<Vec<_>>(),
+            [Some(0), Some(1), Some(2)]
+        );
+        assert_eq!(session.opponents[0].raw_slot_index, 3);
+    }
+
+    #[test]
+    fn lockstep_timing_takes_the_request_s_delay_and_send_policy() {
+        let request = RequestCreateGame::default();
+        assert_eq!(
+            lockstep_timing(&request).unwrap(),
+            LockstepTiming {
+                max_ahead_frames: 10,
+                policy: NetworkSendPolicy::EveryFrame,
+            }
+        );
+        let mut request = RequestCreateGame {
+            action_delay_frames: 12,
+            lockstep_timing: Some(crate::proto::LockstepTiming {
+                max_ahead_frames: 99,
+                send_rate: Some(5),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let timing = lockstep_timing(&request).unwrap();
+        assert_eq!(timing.max_ahead_frames, 12);
+        assert_eq!(
+            timing.policy,
+            NetworkSendPolicy::FrameSendRate2 {
+                frame_send_rate: std::num::NonZeroU32::new(5).unwrap()
+            }
+        );
+        request.action_delay_frames = 0;
+        request.lockstep_timing.as_mut().unwrap().max_ahead_frames = 0;
+        assert_eq!(lockstep_timing(&request).unwrap().max_ahead_frames, 10);
+        request.lockstep_timing.as_mut().unwrap().send_rate = Some(0);
+        assert_eq!(
+            lockstep_timing(&request).unwrap_err().0,
+            Error::InvalidOptions
+        );
     }
 
     #[test]

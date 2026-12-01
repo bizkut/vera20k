@@ -9,15 +9,21 @@
 //! frame transaction, so a match played here runs the code a windowed
 //! Skirmish runs.
 //!
-//! This version runs the Skirmish rules only: one seat and the computer
-//! houses (RFC 0002 phase 1). A match keeps the game's replay log as it
+//! A match runs one of two topologies (RFC 0002 section 4). OFFLINE is the
+//! Skirmish rules: one seat and the computer houses. LOCKSTEP is the network
+//! rules: every participant row is a seat of one process's simulation, and
+//! the seats' commands go through the core's per-seat exchange
+//! (`vera20k_core::sim::seat_exchange`) stamped by the match's send policy.
+//! A matched request that must wait (a lockstep join before the last one, a
+//! step before the barrier opens) is parked, and the listener asks the
+//! session for its answer later. A match keeps the game's replay log as it
 //! plays, and a replay plays back as a match whose seat is the observed
 //! house ([`replay`]).
 
 use std::num::NonZeroU64;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use vera20k_core::assets::asset_manager::{AssetManager, MediaArchiveMode};
 use vera20k_core::assets::csf_file::CsfFile;
@@ -30,19 +36,22 @@ use vera20k_core::map::source::{
 use vera20k_core::map::waypoints::{
     multiplayer_start_waypoints_for_capacity, parse_waypoints, skirmish_player_capacity,
 };
-use vera20k_core::net::lockstep::frame_rate_for_game_speed;
+use vera20k_core::net::lockstep::{NetworkSendPolicy, frame_rate_for_game_speed};
 use vera20k_core::sim::command::{CommandEnvelope, CommandRefusal};
 use vera20k_core::sim::house_state::{HouseDifficulty, HouseState};
 use vera20k_core::sim::intern::InternedId;
 use vera20k_core::sim::replay::OFFLINE_REPLAY_HASH_INTERVAL;
 use vera20k_core::sim::scenario_bootstrap::MatchLaunchDescriptor;
 use vera20k_core::sim::scenario_session::ScenarioGameMode;
+use vera20k_core::sim::seat_exchange::SeatExchange;
 use vera20k_core::sim::world::{FrameEffects, SimFrameOutput, TickLane};
 use vera20k_core::skirmish_launch::SkirmishLaunchSession;
 use vera20k_core::skirmish_modes::skirmish_modes_from_assets;
 use vera20k_core::util::version::GAME_VERSION;
 
-use crate::launch::{launch_mode, launch_session};
+use crate::launch::{
+    LockstepTiming, launch_mode, launch_session, lockstep_timing, request_topology, seat_timeout,
+};
 use crate::proto::{self, request, response};
 use crate::raw::events::EventState;
 use crate::raw::ledger::ActionLedger;
@@ -97,20 +106,35 @@ impl SessionConfig {
 }
 
 /// What [`Session::handle`] did with a request.
+#[derive(Debug)]
 pub enum Handled {
     Reply(proto::Response),
     /// A realtime observation of a frame the match has not reached: answer
     /// it with [`Session::observation`] once [`Session::game_loop`] is there
     /// or the match has stopped. `generation` is [`Session::generation`]
     /// when it was parked: a match restarted or replaced since then is not
-    /// the one it waits for.
+    /// the one it waits for. `seat` is the observing seat when the seat
+    /// asked, whose reports the answer takes.
     AwaitLoop {
         id: u32,
         game_loop: u64,
         generation: u64,
         options: ObservationOptions,
-        /// The seat asked: the answer takes the seat's reports.
-        seat: bool,
+        seat: Option<usize>,
+    },
+    /// A lockstep join parked until every participant has joined: ask
+    /// [`Session::parked_join`] again once the match has started.
+    AwaitJoin {
+        id: u32,
+        connection: ConnId,
+        generation: u64,
+    },
+    /// A lockstep step parked until the barrier opens: ask
+    /// [`Session::parked_step`] again once its pledged frame is reached.
+    AwaitStep {
+        id: u32,
+        connection: ConnId,
+        generation: u64,
     },
 }
 
@@ -123,7 +147,26 @@ pub struct ObservationOptions {
     pub projectiles: bool,
 }
 
-/// The seat of a Skirmish match: the one house a client plays.
+/// The bookkeeping one seat's reports and score come from.
+#[derive(Clone, Default)]
+struct SeatBook {
+    /// The seat's actions from issue to report.
+    ledger: ActionLedger,
+    /// The seat's numbered reports between two observations.
+    reports: Reports,
+    /// What the seat's event stream remembers between frames.
+    events: EventState,
+    /// The seat's score bookkeeping (RFC 0002 section 13).
+    score: ScoreBook,
+    /// Set by `quick_load`: the seat reads an observation before it acts.
+    observe_first: bool,
+    /// Detachments this seat has not read yet.
+    detach_reports: Vec<proto::SeatDetached>,
+}
+
+/// One seat of a match: the house a connection plays and its bookkeeping. A
+/// Skirmish and a replay hold one; a lockstep match holds one for every
+/// participant row, in row order.
 struct Seat {
     token: String,
     house: InternedId,
@@ -131,6 +174,15 @@ struct Seat {
     /// The connection that holds the seat; `None` before it joins and after
     /// that connection closes.
     connection: Option<ConnId>,
+    /// True once the connection closed or the step timeout detached the
+    /// seat. A rejoined seat is not detached.
+    detached: bool,
+    /// Lockstep: the frame this seat's parked step pledged.
+    pledge: Option<u64>,
+    /// Lockstep: the frame the parked step is answered with once the barrier
+    /// lets it run.
+    step_answer: Option<u64>,
+    book: SeatBook,
 }
 
 /// Why and how a match stopped.
@@ -163,48 +215,49 @@ struct Setup {
     action_delay_frames: u32,
     /// Keep the match's replay (`RequestCreateGame.record_replay`).
     record_replay: bool,
+    /// How the match's frames are run.
+    topology: proto::Topology,
+    /// A lockstep match's MaxAhead and send policy; `None` offline.
+    lockstep_timing: Option<LockstepTiming>,
+    /// Lockstep only: how long a seat that owes a step may take.
+    seat_timeout: Option<Duration>,
 }
 
 struct Game {
     scenario: HeadlessScenario,
     setup: Setup,
-    seat: Seat,
-    /// Set when the seat first joins: the match is being played from then on.
+    /// The match's seats, in participant row order. A Skirmish and a replay
+    /// hold one.
+    seats: Vec<Seat>,
+    /// Set when the last participant joins: the match is being played from
+    /// then on.
     started: bool,
     end: Option<End>,
     /// The cell frame of every grid, and the map at frame 0 in it.
     frame: CellFrame,
     start_raw: proto::StartRaw,
-    /// The seat's actions from issue to report.
-    ledger: ActionLedger,
-    /// The seat's numbered reports between two observations.
-    reports: Reports,
-    /// What the seat's event stream remembers between frames.
-    events: EventState,
-    /// The seat's score bookkeeping (RFC 0002 section 13).
-    score: ScoreBook,
     /// The quick save (RFC 0002 section 18).
     quick_save: Option<QuickSave>,
-    /// Set by `quick_load`: the seat reads an observation before it acts.
-    observe_first: bool,
     /// The match's replay as it plays (RFC 0002 section 17).
     recording: Recording,
     /// A replay being played back: the cursor over its recorded frames.
     /// Its seat is the observed house, held by the connection that started
     /// it.
     playback: Option<Playback>,
+    /// A lockstep match's per-seat command ingress. `None` offline and in a
+    /// replay, whose frames carry one process's commands.
+    exchange: Option<SeatExchange>,
+    /// When the barrier began waiting for a seat that has not stepped.
+    barrier_since: Option<Instant>,
 }
 
-/// The match and the seat's bookkeeping as they stood at a quick save.
+/// The match and the seats' bookkeeping as they stood at a quick save.
 struct QuickSave {
     world: vera20k_core::sim::checkpoint::SimCheckpoint,
     /// The replay as it stood: a load forks it there.
     recording: Recording,
     end: Option<End>,
-    ledger: ActionLedger,
-    reports: Reports,
-    events: EventState,
-    score: ScoreBook,
+    books: Vec<SeatBook>,
 }
 
 pub struct Session {
@@ -296,13 +349,154 @@ impl Session {
         self.advance(1).map(|_| ())
     }
 
-    /// A connection closed: its seat is free to be joined again.
+    /// A connection closed: its seat detaches. The house stays in the match
+    /// and gets no further commands; in a lockstep match the other seats are
+    /// told, and the barrier goes on without it.
     pub fn connection_closed(&mut self, connection: ConnId) {
-        if let Some(game) = &mut self.game
-            && game.seat.connection == Some(connection)
-        {
-            game.seat.connection = None;
+        let Some(game) = &mut self.game else {
+            return;
+        };
+        let Some(index) = game.seat_index(connection) else {
+            return;
+        };
+        if !game.started {
+            // A join parked before the match started: the seat is free to be
+            // joined again, and nothing was told to anyone.
+            game.seats[index].connection = None;
+            game.seats[index].detached = true;
+            return;
         }
+        Self::detach(game, index, "connection closed");
+        self.pump();
+    }
+
+    /// The seat `connection` holds, when it is not detached.
+    fn seat_of(&self, connection: ConnId) -> Option<usize> {
+        let game = self.game.as_ref()?;
+        let index = game.seat_index(connection)?;
+        (!game.seats[index].detached).then_some(index)
+    }
+
+    /// When a lockstep seat that owes a step is detached: the barrier's wait
+    /// began `seat_timeout` ago. `None` when nothing waits.
+    pub fn seat_deadline(&self) -> Option<Instant> {
+        let game = self.game.as_ref()?;
+        let timeout = game.setup.seat_timeout?;
+        game.barrier_since.map(|since| since + timeout)
+    }
+
+    /// Detach the seats the step timeout ran out on. Returns true when a seat
+    /// was detached: the other seats' parked steps may now run.
+    pub fn detach_due_seats(&mut self, now: Instant) -> bool {
+        let Some(deadline) = self.seat_deadline() else {
+            return false;
+        };
+        if now < deadline {
+            return false;
+        }
+        let Some(game) = &mut self.game else {
+            return false;
+        };
+        let timeout = game.setup.seat_timeout.unwrap_or_default();
+        let millis = timeout.as_millis();
+        let waiting: Vec<usize> = game
+            .seats
+            .iter()
+            .enumerate()
+            .filter(|(index, seat)| {
+                !seat.detached
+                    && seat.connection.is_some()
+                    && seat.pledge.is_none()
+                    && game.active(*index)
+            })
+            .map(|(index, _)| index)
+            .collect();
+        let reason = format!("did not step within {millis} ms");
+        for index in waiting {
+            Self::detach(game, index, &reason);
+        }
+        game.barrier_since = None;
+        self.pump();
+        true
+    }
+
+    /// Take `index`'s seat away from its connection. A parked step is
+    /// answered with the last committed frame, should the connection still
+    /// be there to read it.
+    fn detach(game: &mut Game, index: usize, reason: &str) {
+        let frame = game.game_loop();
+        let seat = &mut game.seats[index];
+        let player_id = seat.player_id;
+        log::warn!("seat {player_id} detached at frame {frame}: {reason}");
+        seat.connection = None;
+        seat.detached = true;
+        if seat.pledge.is_some() {
+            seat.step_answer.get_or_insert(frame);
+            seat.pledge = None;
+        }
+        if game.lockstep() {
+            let report = proto::SeatDetached {
+                player_id,
+                game_loop: frame,
+                reason: reason.to_owned(),
+            };
+            for (other, seat) in game.seats.iter_mut().enumerate() {
+                if other != index {
+                    seat.book.detach_reports.push(report.clone());
+                }
+            }
+        }
+    }
+
+    /// Answer a parked join: the match has started, or the seat is gone.
+    pub fn parked_join(
+        &mut self,
+        id: u32,
+        connection: ConnId,
+        generation: u64,
+    ) -> Option<proto::Response> {
+        if generation != self.generation {
+            return Some(self.refuse(id, "the match the join waited for is gone"));
+        }
+        let Some(game) = &self.game else {
+            return Some(self.refuse(id, "the match ended before the join was answered"));
+        };
+        if !game.started {
+            // The joining connection closed before the match started: the
+            // seat is free again, and this parked answer is refused.
+            if game.seat_index(connection).is_none() {
+                return Some(
+                    self.refuse(id, "the join's connection closed before the match started"),
+                );
+            }
+            return None;
+        }
+        let Some(index) = game.seat_index(connection) else {
+            return Some(self.refuse(id, "the join's seat was taken by another connection"));
+        };
+        Some(self.reply(id, response::Response::JoinGame(game.join_response(index))))
+    }
+
+    /// Answer a parked step whose pledged frame was reached, whose house was
+    /// defeated, or whose match stopped. `None` while it still waits.
+    pub fn parked_step(
+        &mut self,
+        id: u32,
+        connection: ConnId,
+        generation: u64,
+    ) -> Option<proto::Response> {
+        if generation != self.generation {
+            return Some(self.refuse(id, "the match the step waited for is gone"));
+        }
+        let Some(game) = &mut self.game else {
+            return Some(self.refuse(id, "the match ended before the step was answered"));
+        };
+        let index = game.seat_index(connection)?;
+        let frame = game.seats[index].step_answer.take()?;
+        Some(self.reply(
+            id,
+            response::Response::Step(proto::ResponseStep { game_loop: frame }),
+        ))
     }
 
     /// The answer to a request that could not be read at all.
@@ -339,7 +533,7 @@ impl Session {
                 }
                 self.create_game(id, request)
             }
-            request::Request::JoinGame(request) => self.join_game(id, connection, &request),
+            request::Request::JoinGame(request) => return self.join_game(id, connection, &request),
             request::Request::StartReplay(request) => {
                 if !admin {
                     return Handled::Reply(self.needs_admin(id, "start_replay"));
@@ -368,7 +562,7 @@ impl Session {
                 return self.request_observation(id, connection, admin, &request);
             }
             request::Request::Action(request) => self.action(id, connection, &request),
-            request::Request::Step(request) => self.step(id, connection, &request),
+            request::Request::Step(request) => return self.step(id, connection, &request),
             request::Request::Data(request) => self.data(id, connection, admin, &request),
             request::Request::Query(request) => self.query(id, connection, &request),
             request::Request::Debug(request) => {
@@ -402,12 +596,12 @@ impl Session {
         id: u32,
         generation: u64,
         options: ObservationOptions,
-        seat: bool,
+        seat: Option<usize>,
     ) -> proto::Response {
         let current = generation == self.generation;
         match &mut self.game {
             Some(game) if current => {
-                let observation = game.observation(options, seat);
+                let observation = game.observation(options, seat, seat.is_some());
                 self.reply(id, response::Response::Observation(observation))
             }
             _ => self.refuse(id, "the match ended before the frame was reached"),
@@ -590,8 +784,8 @@ impl Session {
                 let response = proto::ResponseCreateGame {
                     error: Error::Unspecified as i32,
                     error_details: String::new(),
-                    seat_tokens: vec![game.seat.token.clone()],
-                    topology: proto::Topology::Offline as i32,
+                    seat_tokens: game.seats.iter().map(|seat| seat.token.clone()).collect(),
+                    topology: game.setup.topology as i32,
                     random_seed: game.setup.seed,
                 };
                 self.set_game(Some(game));
@@ -650,6 +844,31 @@ impl Session {
             Some(seed) => seed,
             None => drawn_seed().map_err(|error| (Error::LoadFailed, error))?,
         };
+        let topology = request_topology(request)?;
+        if topology == proto::Topology::Lockstep {
+            if request.realtime {
+                return Err((
+                    Error::InvalidOptions,
+                    "a lockstep match advances only on step".to_owned(),
+                ));
+            }
+            // The offline rules' D is the lockstep MaxAhead, so both are
+            // bounded the same way.
+            if request.action_delay_frames > MAX_ACTION_DELAY_FRAMES {
+                return Err((
+                    Error::InvalidOptions,
+                    format!("action_delay_frames is at most {MAX_ACTION_DELAY_FRAMES}"),
+                ));
+            }
+        }
+        let timing = match topology {
+            proto::Topology::Lockstep => Some(lockstep_timing(request)?),
+            _ => None,
+        };
+        let timeout = match topology {
+            proto::Topology::Lockstep => seat_timeout(request),
+            _ => None,
+        };
 
         let data_dir = self.config.data_dir.clone();
         let assets = self.assets().map_err(|error| (Error::LoadFailed, error))?;
@@ -667,7 +886,7 @@ impl Session {
         let capacity = skirmish_player_capacity(&header.ini);
         let start_count =
             multiplayer_start_waypoints_for_capacity(&parse_waypoints(&header.ini), capacity).len();
-        let launch = launch_session(request, mode, &map_name, start_count, seed)?;
+        let launch = launch_session(request, mode, &map_name, start_count, seed, topology)?;
         // The Choose Map list's row for the map, when it lists it: its title,
         // player limits and modes, which an official map keeps outside its
         // file's `[Basic]` (`StartRaw` reports them).
@@ -690,6 +909,9 @@ impl Session {
             allow_whole_map_view: request.allow_whole_map_view,
             action_delay_frames: request.action_delay_frames,
             record_replay: request.record_replay.unwrap_or(true),
+            topology,
+            lockstep_timing: timing,
+            seat_timeout: timeout,
         };
         if setup.action_delay_frames > MAX_ACTION_DELAY_FRAMES {
             return Err((
@@ -697,18 +919,27 @@ impl Session {
                 format!("action_delay_frames is at most {MAX_ACTION_DELAY_FRAMES}"),
             ));
         }
-        let token = seat_token().map_err(|error| (Error::LoadFailed, error))?;
-        self.load_game(setup, token, None)
+        let Some(launch) = &setup.launch else {
+            return Err((Error::LoadFailed, "the launch was not built".to_owned()));
+        };
+        let mut tokens = Vec::with_capacity(launch.humans.len());
+        for _ in &launch.humans {
+            tokens.push(seat_token().map_err(|error| (Error::LoadFailed, error))?);
+        }
+        let connections = vec![None; tokens.len()];
+        self.load_game(setup, tokens, connections, false)
             .map_err(|error| (Error::LoadFailed, error))
     }
 
-    /// Build the match of `setup` at frame 0. A load that fails or panics
-    /// leaves no match, and reopens the archives for the next one.
+    /// Build the match of `setup` at frame 0, with one seat for each token.
+    /// A load that fails or panics leaves no match, and reopens the archives
+    /// for the next one.
     fn load_game(
         &mut self,
         setup: Setup,
-        token: String,
-        connection: Option<ConnId>,
+        tokens: Vec<String>,
+        connections: Vec<Option<ConnId>>,
+        started: bool,
     ) -> Result<Game, String> {
         let data_dir = self.config.data_dir.clone();
         let Some(resolved) = &setup.launch else {
@@ -716,6 +947,13 @@ impl Session {
         };
         let launch = MatchLaunchDescriptor::from_resolved(resolved.clone())
             .map_err(|error| format!("resolve the launch: {error}"))?;
+        // The network rules are a different match: a lockstep frame dispatches
+        // commands from every source and stores the multiplayer checksum.
+        let mode = if setup.topology == proto::Topology::Lockstep {
+            ScenarioGameMode::Lan
+        } else {
+            ScenarioGameMode::Skirmish
+        };
         let assets = self.assets()?;
         let loaded = catch_unwind(AssertUnwindSafe(|| {
             load_with_launch_in(
@@ -724,7 +962,7 @@ impl Session {
                 setup.seed,
                 &launch,
                 assets,
-                ScenarioGameMode::Skirmish,
+                mode,
             )
         }));
         let mut scenario = match loaded {
@@ -740,6 +978,14 @@ impl Session {
         // The world a player's match starts from: batched paths and scans,
         // separate turn streams (`Simulation::prepare_for_play`).
         scenario.runtime.simulation.prepare_for_play();
+        // A lockstep match negotiates its timing before the frame-0 capture:
+        // the replay records it, and a replay of the match installs it again.
+        if let Some(timing) = setup.lockstep_timing {
+            scenario
+                .runtime
+                .simulation
+                .install_network_timing(timing.max_ahead_frames as i32);
+        }
         // A recorded match hashes its state as the windowed game's offline
         // replay does; otherwise only on request (`debug.state_hash`).
         scenario
@@ -755,16 +1001,69 @@ impl Session {
         } else {
             Recording::Off
         };
-        // The seat's events are the simulation events RFC 0001 forwards to a
+        // The seats' events are the simulation events RFC 0001 forwards to a
         // player's client modules; forwarding changes nothing simulated.
         raw::events::enable(&mut scenario);
-        let sim = scenario.sim();
-        let Some(house) = sim.session().current_house() else {
-            return Err("the launch built no house for the seat".to_owned());
+        let seats = {
+            let sim = scenario.sim();
+            if setup.topology == proto::Topology::Lockstep {
+                let mut seats = Vec::with_capacity(resolved.humans.len());
+                for (index, human) in resolved.humans.iter().enumerate() {
+                    let Some(house) = sim.interner().get(&human.name) else {
+                        return Err(format!(
+                            "the launch built no house for participant {} ({:?})",
+                            index, human.name
+                        ));
+                    };
+                    if !sim.houses().contains_key(&house) {
+                        return Err(format!(
+                            "participant {}'s house is not in the house list",
+                            index
+                        ));
+                    }
+                    let Some(player_id) = sim.houses().index_of(house) else {
+                        return Err(format!(
+                            "participant {}'s house is not in the house list",
+                            index
+                        ));
+                    };
+                    seats.push(Seat {
+                        token: tokens.get(index).cloned().unwrap_or_default(),
+                        house,
+                        player_id: player_id as u32,
+                        connection: connections.get(index).copied().flatten(),
+                        detached: false,
+                        pledge: None,
+                        step_answer: None,
+                        book: SeatBook::default(),
+                    });
+                }
+                seats
+            } else {
+                let Some(house) = sim.session().current_house() else {
+                    return Err("the launch built no house for the seat".to_owned());
+                };
+                let Some(player_id) = sim.houses().index_of(house) else {
+                    return Err("the seat's house is not in the house list".to_owned());
+                };
+                vec![Seat {
+                    token: tokens.first().cloned().unwrap_or_default(),
+                    house,
+                    player_id: player_id as u32,
+                    connection: connections.first().copied().flatten(),
+                    detached: false,
+                    pledge: None,
+                    step_answer: None,
+                    book: SeatBook::default(),
+                }]
+            }
         };
-        let Some(player_id) = sim.houses().index_of(house) else {
-            return Err("the seat's house is not in the house list".to_owned());
-        };
+        if seats.len() != tokens.len() {
+            return Err(format!("{} tokens for {} seats", tokens.len(), seats.len()));
+        }
+        let exchange = setup
+            .lockstep_timing
+            .map(|timing| SeatExchange::new(timing.policy, timing.max_ahead_frames));
         let frame = raw::start::cell_frame(&scenario);
         let mut start_raw = raw::start::start_raw(&scenario, frame);
         if let Some(listing) = &setup.listing {
@@ -776,24 +1075,16 @@ impl Session {
         Ok(Game {
             scenario,
             setup,
-            seat: Seat {
-                token,
-                house,
-                player_id: player_id as u32,
-                connection,
-            },
-            started: connection.is_some(),
+            seats,
+            started,
             end: None,
             frame,
             start_raw,
-            ledger: ActionLedger::default(),
-            reports: Reports::default(),
-            events: EventState::default(),
-            score: ScoreBook::default(),
             quick_save: None,
-            observe_first: false,
             recording,
             playback: None,
+            exchange,
+            barrier_since: None,
         })
     }
 
@@ -802,7 +1093,7 @@ impl Session {
         id: u32,
         connection: ConnId,
         request: &proto::RequestJoinGame,
-    ) -> proto::Response {
+    ) -> Handled {
         use proto::response_join_game::Error;
         // A replay's seat is its observer's, taken by `start_replay`.
         if self
@@ -810,42 +1101,74 @@ impl Session {
             .as_ref()
             .is_some_and(|game| game.playback.is_some())
         {
-            return self.wrong_status(id, "join_game");
+            return Handled::Reply(self.wrong_status(id, "join_game"));
         }
         let Some(game) = &mut self.game else {
-            return self.wrong_status(id, "join_game");
+            return Handled::Reply(self.wrong_status(id, "join_game"));
         };
-        let seat = &mut game.seat;
-        let (error, error_details) = if seat.connection == Some(connection) {
-            (
-                Error::AlreadyJoined,
-                "this connection already holds the seat".to_owned(),
-            )
-        } else if !same_bytes(seat.token.as_bytes(), request.seat_token.as_bytes()) {
-            (Error::InvalidSeatToken, "no seat has this token".to_owned())
-        } else if seat.connection.is_some() {
+        if game
+            .seats
+            .iter()
+            .any(|seat| seat.connection == Some(connection))
+        {
+            return Handled::Reply(self.reply(
+                id,
+                response::Response::JoinGame(proto::ResponseJoinGame {
+                    error: Error::AlreadyJoined as i32,
+                    error_details: "this connection already holds a seat".to_owned(),
+                    player_id: 0,
+                }),
+            ));
+        }
+        let Some(index) = game
+            .seats
+            .iter()
+            .position(|seat| same_bytes(seat.token.as_bytes(), request.seat_token.as_bytes()))
+        else {
+            return Handled::Reply(self.reply(
+                id,
+                response::Response::JoinGame(proto::ResponseJoinGame {
+                    error: Error::InvalidSeatToken as i32,
+                    error_details: "no seat has this token".to_owned(),
+                    player_id: 0,
+                }),
+            ));
+        };
+        let (error, error_details) = if game.seats[index].connection.is_some() {
             (
                 Error::SeatTaken,
                 "another connection holds the seat".to_owned(),
             )
         } else {
-            seat.connection = Some(connection);
-            game.started = true;
+            game.seats[index].connection = Some(connection);
+            game.seats[index].detached = false;
             (Error::Unspecified, String::new())
         };
-        let player_id = if error == Error::Unspecified {
-            game.seat.player_id
+        if error != Error::Unspecified {
+            return Handled::Reply(self.reply(
+                id,
+                response::Response::JoinGame(proto::ResponseJoinGame {
+                    error: error as i32,
+                    error_details,
+                    player_id: 0,
+                }),
+            ));
+        }
+        // A lockstep match starts when every participant has joined; a join
+        // before that parks until the last one does. A Skirmish's one seat
+        // always starts it.
+        let all_joined = game.seats.iter().all(|seat| seat.connection.is_some());
+        game.started |= all_joined;
+        if game.started {
+            let response = game.join_response(index);
+            Handled::Reply(self.reply(id, response::Response::JoinGame(response)))
         } else {
-            0
-        };
-        self.reply(
-            id,
-            response::Response::JoinGame(proto::ResponseJoinGame {
-                error: error as i32,
-                error_details,
-                player_id,
-            }),
-        )
+            Handled::AwaitJoin {
+                id,
+                connection,
+                generation: self.generation,
+            }
+        }
     }
 
     fn restart_game(&mut self, id: u32, request: &proto::RequestRestartGame) -> proto::Response {
@@ -861,7 +1184,7 @@ impl Session {
             return self.refuse(id, "a replay is played again with start_replay");
         }
         let Some(Game {
-            mut setup, seat, ..
+            mut setup, seats, ..
         }) = self.game.take()
         else {
             return self.wrong_status(id, "restart_game");
@@ -870,10 +1193,12 @@ impl Session {
             setup.seed = seed;
         }
         let seed = setup.seed;
-        let response = match self.load_game(setup, seat.token, seat.connection) {
+        let tokens: Vec<_> = seats.iter().map(|seat| seat.token.clone()).collect();
+        let connections: Vec<_> = seats.iter().map(|seat| seat.connection).collect();
+        let response = match self.load_game(setup, tokens, connections, true) {
             Ok(mut game) => {
                 // The match is the same match again: it stays started even
-                // while its seat's connection is away.
+                // while a seat's connection is away.
                 game.started = true;
                 self.set_game(Some(game));
                 proto::ResponseRestartGame {
@@ -899,7 +1224,7 @@ impl Session {
         let Some(game) = &self.game else {
             return self.wrong_status(id, "leave_game");
         };
-        if !admin && game.seat.connection != Some(connection) {
+        if !admin && game.seat_index(connection).is_none() {
             return self.refuse(
                 id,
                 "leave_game needs a seat's connection or the administrator's",
@@ -926,7 +1251,7 @@ impl Session {
         let Some(game) = &self.game else {
             return Err(self.wrong_status(id, kind));
         };
-        if !admin && game.seat.connection != Some(connection) {
+        if !admin && game.seat_index(connection).is_none() {
             return Err(self.refuse(
                 id,
                 format!("{kind} needs a seat's connection or the administrator's"),
@@ -962,7 +1287,10 @@ impl Session {
                 "disable_fog needs a match created with allow_whole_map_view",
             ));
         }
-        let seat = game.seat.connection == Some(connection);
+        // An administrator without a seat reads the first seat's view
+        // without taking its reports, as a Skirmish's administrator always
+        // has; a seat reads its own and takes them.
+        let seat = game.seat_index(connection);
         let options = ObservationOptions {
             disable_fog: request.disable_fog,
             projectiles: request.projectiles,
@@ -992,36 +1320,37 @@ impl Session {
         if self.status() != proto::Status::InGame {
             return self.wrong_status(id, "action");
         }
+        let Some(index) = self.seat_of(connection) else {
+            return self.refuse(id, "action needs a seat's connection");
+        };
         let Some(game) = &mut self.game else {
             return self.wrong_status(id, "action");
         };
-        if game.seat.connection != Some(connection) {
-            return self.refuse(id, "action needs a seat's connection");
-        }
-        if game.observe_first {
+        if game.seats[index].book.observe_first {
             return self.refuse(
                 id,
                 "the match returned to its quick save: read an observation before acting",
             );
         }
-        let result =
-            match raw::act::check_actions(&game.scenario, game.seat.player_id, &request.actions) {
-                Ok(checked) => {
-                    let result = checked
-                        .iter()
-                        .map(|checked| proto::ActionResult {
-                            action_id: checked.action.action_id,
-                            code: proto::ActionResultCode::ActionResultSuccess as i32,
-                            details: String::new(),
-                        })
-                        .collect();
-                    let game_loop = game.game_loop();
-                    game.score.admitted(checked.len(), game_loop);
-                    game.ledger.stage(checked);
-                    result
-                }
-                Err(result) => result,
-            };
+        let player_id = game.seats[index].player_id;
+        let result = match raw::act::check_actions(&game.scenario, player_id, &request.actions) {
+            Ok(checked) => {
+                let result = checked
+                    .iter()
+                    .map(|checked| proto::ActionResult {
+                        action_id: checked.action.action_id,
+                        code: proto::ActionResultCode::ActionResultSuccess as i32,
+                        details: String::new(),
+                    })
+                    .collect();
+                let game_loop = game.game_loop();
+                let seat = &mut game.seats[index];
+                seat.book.score.admitted(checked.len(), game_loop);
+                seat.book.ledger.stage(checked);
+                result
+            }
+            Err(result) => result,
+        };
         self.reply(
             id,
             response::Response::Action(proto::ResponseAction { result }),
@@ -1054,53 +1383,180 @@ impl Session {
         if !game.started {
             return self.wrong_status(id, "query");
         }
-        if game.seat.connection != Some(connection) {
+        let Some(index) = self.seat_of(connection) else {
             return self.refuse(id, "query needs a seat's connection");
-        }
-        let answer = raw::query::query(&game.scenario, game.seat.player_id, request);
+        };
+        let answer = raw::query::query(&game.scenario, game.seats[index].player_id, request);
         self.reply(id, response::Response::Query(answer))
     }
 
-    fn step(
-        &mut self,
-        id: u32,
-        connection: ConnId,
-        request: &proto::RequestStep,
-    ) -> proto::Response {
+    fn step(&mut self, id: u32, connection: ConnId, request: &proto::RequestStep) -> Handled {
         if !matches!(
             self.status(),
             proto::Status::InGame | proto::Status::InReplay
         ) {
-            return self.wrong_status(id, "step");
+            return Handled::Reply(self.wrong_status(id, "step"));
         }
+        let Some(index) = self.seat_of(connection) else {
+            return Handled::Reply(self.refuse(id, "step needs a seat's connection"));
+        };
         let game = self.game.as_ref().expect("a match in this status");
-        if game.seat.connection != Some(connection) {
-            return self.refuse(id, "step needs a seat's connection");
-        }
         if game.setup.realtime {
-            return self.refuse(
+            return Handled::Reply(self.refuse(
                 id,
                 "a realtime match advances by itself; step is for a stepped one",
-            );
+            ));
         }
         if request.count > MAX_STEP_COUNT {
-            return self.refuse(
+            return Handled::Reply(self.refuse(
                 id,
                 format!("step runs at most {MAX_STEP_COUNT} frames a request"),
-            );
+            ));
         }
         let frames = u64::from(request.count.max(1));
-        let advanced = if game.playback.is_some() {
-            self.advance_replay(frames)
-        } else {
-            self.advance(frames)
-        };
-        match advanced {
-            Ok(game_loop) => self.reply(
+        if game.playback.is_some() {
+            return match self.advance_replay(frames) {
+                Ok(game_loop) => Handled::Reply(self.reply(
+                    id,
+                    response::Response::Step(proto::ResponseStep { game_loop }),
+                )),
+                Err(error) => Handled::Reply(self.refuse(id, error)),
+            };
+        }
+        if game.lockstep() {
+            return self.step_lockstep(id, connection, index, frames);
+        }
+        match self.advance(frames) {
+            Ok(game_loop) => Handled::Reply(self.reply(
                 id,
                 response::Response::Step(proto::ResponseStep { game_loop }),
-            ),
-            Err(error) => self.refuse(id, error),
+            )),
+            Err(error) => Handled::Reply(self.refuse(id, error)),
+        }
+    }
+
+    /// A lockstep seat's step: seal its staged actions into the exchange at
+    /// the committed frame, pledge frame `F + count`, and park until the
+    /// barrier lets it run (or the seat is defeated or the match stops).
+    fn step_lockstep(&mut self, id: u32, connection: ConnId, index: usize, frames: u64) -> Handled {
+        let Some(game) = &mut self.game else {
+            return Handled::Reply(self.wrong_status(id, "step"));
+        };
+        let frame = game.game_loop();
+        let (policy, max_ahead) = {
+            let exchange = game.exchange.as_ref().expect("a lockstep exchange");
+            (exchange.policy(), exchange.max_ahead_frames())
+        };
+        // The batch is transferred at the next frame the policy sends on, and
+        // its records are stamped `execute_frame(T) + 1` there: the ledger
+        // keeps the same tick so the outcome matches.
+        let binary = game.scenario.sim().session().binary_frame();
+        let transfer = next_send_frame(policy, binary);
+        let execute_tick = u64::from(policy.execute_frame(transfer, max_ahead)) + 1;
+        let house = game.seats[index].house;
+        let sealed = game.seats[index].book.ledger.seal(house, execute_tick);
+        game.exchange
+            .as_mut()
+            .expect("a lockstep exchange")
+            .stage(house, sealed);
+        game.seats[index].pledge = Some(frame.saturating_add(frames));
+        self.pump();
+        let Some(game) = &mut self.game else {
+            return Handled::Reply(self.refuse(
+                id,
+                "the step's frame could not be finished; the match was dropped",
+            ));
+        };
+        match game.seats[index].step_answer.take() {
+            Some(game_loop) => Handled::Reply(self.reply(
+                id,
+                response::Response::Step(proto::ResponseStep { game_loop }),
+            )),
+            None => Handled::AwaitStep {
+                id,
+                connection,
+                generation: self.generation,
+            },
+        }
+    }
+
+    /// Run the barrier forward: answer the seats whose pledged frame was
+    /// reached, whose house was defeated or whose match stopped, and advance
+    /// to the smallest pledge once every active seat has one.
+    fn pump(&mut self) {
+        let Some(game) = self.game.as_ref() else {
+            return;
+        };
+        if !game.lockstep() || !game.started || game.playback.is_some() {
+            return;
+        }
+        self.answer_settled_pledges();
+        let target = {
+            let Some(game) = &self.game else {
+                return;
+            };
+            if game.end.is_some() {
+                return;
+            }
+            let active = game.active_seats();
+            if active.is_empty() {
+                return;
+            }
+            if !active
+                .iter()
+                .all(|&index| game.seats[index].pledge.is_some())
+            {
+                return;
+            }
+            let target = active
+                .iter()
+                .filter_map(|&index| game.seats[index].pledge)
+                .min()
+                .unwrap_or_else(|| game.game_loop());
+            if target <= game.game_loop() {
+                Game::answer_pledges_reached(&mut self.game);
+                return;
+            }
+            target
+        };
+        let Some(game) = self.game.as_ref() else {
+            return;
+        };
+        let frames = target.saturating_sub(game.game_loop());
+        if let Err(error) = self.advance(frames) {
+            log::error!("{error}");
+            return;
+        }
+        self.answer_settled_pledges();
+        Game::answer_pledges_reached(&mut self.game);
+    }
+
+    /// Answer the pledges of seats that no longer wait: the match stopped,
+    /// the house was defeated, the seat detached, or the pledged frame was
+    /// reached.
+    fn answer_settled_pledges(&mut self) {
+        loop {
+            let Some(game) = &mut self.game else {
+                return;
+            };
+            let reached = game.game_loop();
+            let ended = game.end.is_some();
+            let mut answered = false;
+            for index in 0..game.seats.len() {
+                let defeated = game.house_defeated(index);
+                let seat = &mut game.seats[index];
+                if let Some(pledge) = seat.pledge
+                    && (pledge <= reached || ended || defeated || seat.detached)
+                {
+                    seat.step_answer.get_or_insert(reached);
+                    seat.pledge = None;
+                    answered = true;
+                }
+            }
+            game.refresh_barrier();
+            if !answered {
+                return;
+            }
         }
     }
 
@@ -1108,61 +1564,14 @@ impl Session {
     /// frame reached. A frame the simulation cannot finish ends the match
     /// for good: its state is no longer one the game would reach.
     fn advance(&mut self, frames: u64) -> Result<u64, String> {
-        let game = self.game.as_mut().expect("advance needs a match");
+        let lockstep = self.game.as_ref().is_some_and(Game::lockstep);
         let ran = catch_unwind(AssertUnwindSafe(|| {
-            for frame in 0..frames {
-                if game.end.is_some() {
-                    break;
-                }
-                let game_loop = game.game_loop();
-                // The first frame seals what the seat sent since its last
-                // step: due on the next frame, plus the match's delay.
-                let commands = if frame == 0 {
-                    let due = game_loop + 1 + u64::from(game.setup.action_delay_frames);
-                    game.ledger.seal(game.seat.house, due)
-                } else {
-                    Vec::new()
-                };
-                // The seat's sidebar strip, as one that lists every factory
-                // it runs: completion is announced and a finished unit leaves
-                // its factory as the window's strip makes it. The API keeps
-                // no cameo requests, so a cleared one needs no bookkeeping.
-                let strip = game
-                    .scenario
-                    .sim()
-                    .production()
-                    .factories()
-                    .strip_visits(game.seat.house);
-                let mut clear_request = |_: vera20k_core::sim::intern::InternedId| {};
-                let ledger = &mut game.ledger;
-                let mut observe_outcome =
-                    |command: &CommandEnvelope,
-                     from_player: bool,
-                     outcome: Result<(), CommandRefusal>| {
-                        ledger.outcome(command, from_player, outcome, game_loop + 1);
-                    };
-                let mut effects = FrameEffects::default()
-                    .with_production_strip(&strip)
-                    .with_production_request_cleared(&mut clear_request)
-                    .with_command_outcome(&mut observe_outcome);
-                let mut output = game
-                    .scenario
-                    .runtime
-                    .advance_frame(&commands, SIM_TICK_MS, TickLane::Ordinary, &mut effects)
-                    .map_err(|error| {
-                        format!(
-                            "frame {} could not be finished: {}",
-                            error.tick, error.cause
-                        )
-                    })?;
-                game.recording.frame(&mut output);
-                let reached = game.game_loop();
-                game.ledger.after_frame(reached);
-                let (actions, errors) = game.ledger.take_report();
-                game.keep_frame(&output, actions, errors);
-                game.end = game.ended();
+            let game = self.game.as_mut().expect("advance needs a match");
+            if lockstep {
+                advance_lockstep(game, frames)
+            } else {
+                advance_offline(game, frames)
             }
-            Ok::<u64, String>(game.game_loop())
         }));
         match ran {
             Ok(Ok(game_loop)) => Ok(game_loop),
@@ -1193,8 +1602,18 @@ impl Session {
         if game.playback.is_some() {
             return self.refuse(id, "a replay is not quick saved: start it again");
         }
-        if game.ledger.has_staged() {
+        if game.seats.iter().any(|seat| seat.book.ledger.has_staged()) {
             return self.refuse(id, "quick_save needs no action staged: step first");
+        }
+        // The exchange's queues are not part of a quick save: a save taken
+        // with sealed commands waiting would lose them.
+        if game.seats.iter().any(|seat| seat.pledge.is_some())
+            || game
+                .exchange
+                .as_ref()
+                .is_some_and(|exchange| exchange.pending() > 0)
+        {
+            return self.refuse(id, "quick_save needs no step waiting: let the barrier open");
         }
         let world = match game.scenario.sim().checkpoint() {
             Ok(world) => world,
@@ -1208,10 +1627,7 @@ impl Session {
             world,
             recording: game.recording.clone(),
             end: game.end.clone(),
-            ledger: game.ledger.clone(),
-            reports: game.reports.clone(),
-            events: game.events.clone(),
-            score: game.score.clone(),
+            books: game.seats.iter().map(|seat| seat.book.clone()).collect(),
         });
         self.reply(id, response::Response::QuickSave(saved))
     }
@@ -1233,11 +1649,25 @@ impl Session {
         game.scenario.runtime.simulation = world;
         game.recording = saved.recording.clone();
         game.end = saved.end.clone();
-        game.ledger = saved.ledger.clone();
-        game.reports = saved.reports.clone();
-        game.events = saved.events.clone();
-        game.score = saved.score.clone();
-        game.observe_first = true;
+        // The commands sealed into the exchange after the save belong to the
+        // match that was loaded away.
+        if let Some(exchange) = game.exchange.as_mut() {
+            exchange.clear();
+        }
+        for (seat, book) in game.seats.iter_mut().zip(&saved.books) {
+            seat.book = book.clone();
+        }
+        // A step parked before the load answers at the loaded frame: the
+        // connection waits for it, and the match it pledged into is gone.
+        let loaded_frame = game.game_loop();
+        for seat in &mut game.seats {
+            seat.book.observe_first = true;
+            if seat.pledge.is_some() {
+                seat.step_answer = Some(loaded_frame);
+            }
+            seat.pledge = None;
+        }
+        game.barrier_since = None;
         let loaded = proto::ResponseQuickLoad {
             game_loop: saved.world.tick(),
             state_hash: saved.world.state_hash(),
@@ -1302,12 +1732,15 @@ impl Session {
                     Err(why) => return self.refuse(id, format!("debug command {index}: {why}")),
                 },
             };
+            let Some(first) = game.seats.first() else {
+                return self.refuse(id, "this match has no seat to lend a strip to debug");
+            };
             let strip = game
                 .scenario
                 .sim()
                 .production()
                 .factories()
-                .strip_visits(game.seat.house);
+                .strip_visits(first.house);
             let mut clear_request = |_: vera20k_core::sim::intern::InternedId| {};
             let mut effects = FrameEffects::default()
                 .with_production_strip(&strip)
@@ -1447,25 +1880,144 @@ impl Game {
         self.scenario.sim().session().tick()
     }
 
+    /// Whether the match runs the network rules: the per-seat exchange is
+    /// installed only for a lockstep match, never for a replay.
+    fn lockstep(&self) -> bool {
+        self.exchange.is_some()
+    }
+
+    /// The seat `connection` holds, including a detached one still waiting
+    /// for the answer to a request it sent.
+    fn seat_index(&self, connection: ConnId) -> Option<usize> {
+        self.seats
+            .iter()
+            .position(|seat| seat.connection == Some(connection))
+    }
+
+    /// The seats the barrier waits for: joined, not detached, and their
+    /// house still playing.
+    fn active_seats(&self) -> Vec<usize> {
+        (0..self.seats.len())
+            .filter(|&index| self.active(index))
+            .collect()
+    }
+
+    fn active(&self, index: usize) -> bool {
+        let seat = &self.seats[index];
+        !seat.detached && seat.connection.is_some() && !self.house_defeated(index)
+    }
+
+    /// Whether the seat's house is out of the match (defeated, or gone).
+    fn house_defeated(&self, index: usize) -> bool {
+        self.scenario
+            .sim()
+            .houses()
+            .get(&self.seats[index].house)
+            .is_none_or(HouseState::is_defeated)
+    }
+
+    fn join_response(&self, index: usize) -> proto::ResponseJoinGame {
+        proto::ResponseJoinGame {
+            error: proto::response_join_game::Error::Unspecified as i32,
+            error_details: String::new(),
+            player_id: self.seats[index].player_id,
+        }
+    }
+
+    /// Answer every pledge whose frame the match has reached; the rest stay
+    /// pledged.
+    fn answer_pledges_reached(game: &mut Option<Game>) {
+        let Some(game) = game.as_mut() else {
+            return;
+        };
+        let reached = game.game_loop();
+        for seat in &mut game.seats {
+            if seat.pledge.is_some_and(|pledge| pledge <= reached) {
+                seat.step_answer.get_or_insert(reached);
+                seat.pledge = None;
+            }
+        }
+        game.refresh_barrier();
+    }
+
+    /// Say when the barrier began waiting for a step. It waits while at least
+    /// one active seat has pledged and another has not; the timeout measures
+    /// that wait.
+    fn refresh_barrier(&mut self) {
+        if !self.lockstep() || !self.started || self.end.is_some() {
+            self.barrier_since = None;
+            return;
+        }
+        let active = self.active_seats();
+        if active.is_empty() {
+            self.barrier_since = None;
+            return;
+        }
+        let pledged: Vec<bool> = active
+            .iter()
+            .map(|&index| self.seats[index].pledge.is_some())
+            .collect();
+        if pledged.iter().any(|&pledged| pledged) && !pledged.iter().all(|&pledged| pledged) {
+            self.barrier_since.get_or_insert_with(Instant::now);
+        } else {
+            self.barrier_since = None;
+        }
+    }
+
     /// Whether the match has stopped after the frame just run.
     ///
     /// A Skirmish is decided when the game decides the seat's house: it is
     /// defeated (`HouseClass::MPlayer_Defeated @ 0x004FC0B0`), or flagged to
     /// win or lose by the same function's completion or by a map's script,
     /// or the game has admitted the result for it (`HouseClass::AI
-    /// @ 0x004F8440`, after the announcement's wait). The seat is the
-    /// session's current house, so the admitted result is the seat's.
+    /// @ 0x004F8440`, after the announcement's wait). A lockstep match is
+    /// decided by the network completion
+    /// (`Simulation::network_match_winners`, `MPlayer_Defeated4FC3DE..6B7`):
+    /// each human house gets its win or lose flag, and only then is there a
+    /// winner.
     fn ended(&self) -> Option<End> {
-        self.decided().or_else(|| {
-            (self.setup.max_game_loops != 0 && self.game_loop() >= self.setup.max_game_loops)
-                .then(|| self.end_with(proto::EndReason::LoopLimit))
-        })
+        let decided = if self.lockstep() {
+            self.lockstep_decided().is_some()
+        } else {
+            self.decided().is_some()
+        };
+        decided
+            .then(|| self.end_with(proto::EndReason::Game))
+            .or_else(|| self.loop_limit())
     }
 
-    /// The end the game has decided for the seat's house, if it has.
+    /// The end a network match's completion gives
+    /// (`Simulation::network_match_winners`): the winners flagged and the
+    /// houses that lost defeated. A live match and a replay of one decide the
+    /// same way.
+    fn lockstep_decided(&self) -> Option<End> {
+        self.scenario
+            .sim()
+            .network_match_winners()
+            .is_some()
+            .then(|| self.end_with(proto::EndReason::Game))
+    }
+
+    /// The end a replay reaches: the network completion for a lockstep
+    /// replay, the observed house's result for a Skirmish's.
+    fn replay_decided(&self) -> Option<End> {
+        if self.setup.topology == proto::Topology::Lockstep {
+            self.lockstep_decided()
+        } else {
+            self.decided()
+        }
+    }
+
+    /// The end a loop limit gives, when the match reached it.
+    fn loop_limit(&self) -> Option<End> {
+        (self.setup.max_game_loops != 0 && self.game_loop() >= self.setup.max_game_loops)
+            .then(|| self.end_with(proto::EndReason::LoopLimit))
+    }
+
+    /// The end the game has decided for a Skirmish's or a replay's one seat.
     fn decided(&self) -> Option<End> {
         let sim = self.scenario.sim();
-        let seat = sim.houses().get(&self.seat.house)?;
+        let seat = sim.houses().get(&self.seats.first()?.house)?;
         (result_of(seat) != proto::Result::Undecided || sim.session().outcome_request().is_some())
             .then(|| self.end_with(proto::EndReason::Game))
     }
@@ -1482,46 +2034,41 @@ impl Game {
         End { reason, results }
     }
 
-    /// Keep one frame's reports for the seat: the actions that executed and
-    /// the refusals (in a replay, its labels), its events and alerts, and
+    /// Keep one frame's reports for seat `index`: the actions that executed
+    /// and the refusals (in a replay, its labels), its events and alerts, and
     /// its score bookkeeping.
     fn keep_frame(
         &mut self,
+        index: usize,
         output: &SimFrameOutput,
         actions: Vec<proto::ExecutedAction>,
         errors: Vec<proto::ActionError>,
     ) {
         let reached = self.game_loop();
         let outbox = self.scenario.runtime.simulation.take_client_outbox();
-        let seat = self.seat.player_id;
-        self.score.frame(
+        keep_seat_frame(
             &self.scenario,
-            seat,
+            &mut self.seats[index],
             &outbox,
-            &self.events,
-            actions.len(),
-            reached,
-        );
-        let events =
-            raw::events::frame_events(&mut self.events, &self.scenario, seat, &outbox, reached);
-        let alerts = raw::alerts::frame_alerts(&self.scenario, seat, output, reached);
-        self.reports.keep(FrameReports {
+            output,
             actions,
             errors,
-            events,
-            alerts,
-        });
+            reached,
+        );
     }
 
     /// The observation of the current frame: the seat's view, or the whole
-    /// map's. `seat` delivers the seat's reports into it; anyone else reads
-    /// the match without taking them.
+    /// map's. `seat` is the view's seat (an administrator without one reads
+    /// the first seat's), and `deliver` takes that seat's reports into the
+    /// answer.
     fn observation(
         &mut self,
         options: ObservationOptions,
-        seat: bool,
+        seat: Option<usize>,
+        deliver: bool,
     ) -> proto::ResponseObservation {
-        let (player_result, end_reason) = match &self.end {
+        let view = seat.or_else(|| (!self.seats.is_empty()).then_some(0));
+        let (mut player_result, end_reason) = match &self.end {
             Some(end) => (end.results.clone(), end.reason),
             None => (Vec::new(), proto::EndReason::Unspecified),
         };
@@ -1530,31 +2077,56 @@ impl Game {
             .playback
             .as_ref()
             .is_some_and(|playback| playback.observed.is_none());
-        let reader = if options.disable_fog || everyone {
-            Reader::WholeMap
-        } else {
-            Reader::Seat(self.seat.player_id)
+        let reader = match view {
+            Some(index) if !options.disable_fog && !everyone => {
+                Reader::Seat(self.seats[index].player_id)
+            }
+            _ => Reader::WholeMap,
         };
         let (mut player_common, mut raw_data) =
             raw::observe::observe(&self.scenario, reader, self.frame, options.projectiles);
+        let color = view.map(|index| self.seat_color(index)).unwrap_or_default();
         if let Some(common) = &mut player_common {
-            common.color = self.seat_color();
+            common.color = color;
         }
-        let delivery = if seat {
-            self.observe_first = false;
-            self.reports.deliver()
+        let score = view.and_then(|index| {
+            player_common.as_ref().map(|_| {
+                self.seats[index].book.score.score(
+                    &self.scenario,
+                    self.seats[index].player_id,
+                    self.game_loop(),
+                )
+            })
+        });
+        // A seat whose house is defeated while the match runs sees its own
+        // defeat; the other houses' results are not its business until the
+        // match stops.
+        if self.end.is_none()
+            && let Some(index) = view
+            && self.house_defeated(index)
+        {
+            player_result = vec![proto::PlayerResult {
+                player_id: self.seats[index].player_id,
+                result: proto::Result::Defeat as i32,
+            }];
+        }
+        let (delivery, detached) = if deliver {
+            let index = view.expect("delivering observation has a seat");
+            let book = &mut self.seats[index].book;
+            book.observe_first = false;
+            (
+                book.reports.deliver(),
+                std::mem::take(&mut book.detach_reports),
+            )
         } else {
-            Delivery::default()
+            (Delivery::default(), Vec::new())
         };
         raw_data.events = delivery.events;
         raw_data.alerts = delivery.alerts;
         proto::ResponseObservation {
             observation: Some(proto::Observation {
                 game_loop: self.game_loop(),
-                score: player_common.as_ref().map(|_| {
-                    self.score
-                        .score(&self.scenario, self.seat.player_id, self.game_loop())
-                }),
+                score,
                 player_common,
                 raw_data: Some(raw_data),
             }),
@@ -1562,20 +2134,24 @@ impl Game {
             end_reason: end_reason as i32,
             actions: delivery.actions,
             action_errors: delivery.errors,
-            report: seat.then_some(delivery.range),
+            report: deliver.then_some(delivery.range),
+            detached,
         }
     }
 
-    /// The seat's `[Colors]` scheme: its launch row's color priority, mapped
+    /// A seat's `[Colors]` scheme: its launch row's color priority, mapped
     /// as the launch maps it (`Game_GetLinkedColor @ 0x0069A310` through the
     /// build's `SkirmishColorMode`, `populate_launch_houses`). A replay
     /// keeps no row for an observed house: its color is empty.
-    fn seat_color(&self) -> String {
+    fn seat_color(&self, index: usize) -> String {
         let Some(launch) = &self.setup.launch else {
             return String::new();
         };
         let rules = &self.scenario.runtime.resources.rules;
-        let priority = i32::from(launch.local_slot().color_index);
+        let priority = i32::from(launch.humans.get(index).map_or_else(
+            || launch.local_slot().color_index,
+            |human| human.slot.color_index,
+        ));
         let entry = rules.skirmish_colors().entry_for_priority(priority);
         rules
             .color_schemes
@@ -1600,8 +2176,8 @@ impl Game {
             .in_order()
             .enumerate()
             .map(|(index, house)| {
-                let seat = house.name() == self.seat.house;
-                let kind = if seat || house.is_human() {
+                let seat = self.seats.iter().find(|seat| seat.house == house.name());
+                let kind = if seat.is_some() || house.is_human() {
                     proto::PlayerType::Participant
                 } else if house.multiplay_passive() {
                     proto::PlayerType::MapHouse
@@ -1627,6 +2203,7 @@ impl Game {
                     country: house.country().map(name_of).unwrap_or_default(),
                     difficulty: difficulty as i32,
                     passive: house.multiplay_passive(),
+                    detached: seat.is_some_and(|seat| seat.detached),
                 }
             })
             .collect();
@@ -1645,7 +2222,7 @@ impl Game {
                 local_height: header.local_height,
             }),
             game_mode: self.setup.mode_id,
-            topology: proto::Topology::Offline as i32,
+            topology: self.setup.topology as i32,
             realtime: self.setup.realtime,
             random_seed: self.setup.seed,
             player_info,
@@ -1682,6 +2259,209 @@ impl Game {
             action_delay_frames: self.setup.action_delay_frames,
         }
     }
+}
+
+/// The frame a send policy next transfers a seat's queue: the committed
+/// frame itself when it sends every frame, else the next boundary.
+fn next_send_frame(policy: NetworkSendPolicy, frame: u32) -> u32 {
+    match policy {
+        NetworkSendPolicy::Local | NetworkSendPolicy::EveryFrame => frame,
+        NetworkSendPolicy::FrameSendRate2 { frame_send_rate } => {
+            let rate = frame_send_rate.get();
+            frame + (rate - frame % rate) % rate
+        }
+    }
+}
+
+/// Keep one frame's events, alerts and score for `seat`, from the outbox the
+/// frame produced once for every seat.
+fn keep_seat_frame(
+    scenario: &HeadlessScenario,
+    seat: &mut Seat,
+    outbox: &vera20k_core::sim::ext_modules::ClientOutbox,
+    output: &SimFrameOutput,
+    actions: Vec<proto::ExecutedAction>,
+    errors: Vec<proto::ActionError>,
+    reached: u64,
+) {
+    let player_id = seat.player_id;
+    let book = &mut seat.book;
+    book.score.frame(
+        scenario,
+        player_id,
+        outbox,
+        &book.events,
+        actions.len(),
+        reached,
+    );
+    let events = raw::events::frame_events(&mut book.events, scenario, player_id, outbox, reached);
+    let alerts = raw::alerts::frame_alerts(scenario, player_id, output, reached);
+    book.reports.keep(FrameReports {
+        actions,
+        errors,
+        events,
+        alerts,
+    });
+}
+
+/// Run `frames` of a Skirmish (or a replay's live frames): one seat, whose
+/// staged actions the first frame seals, and whose strip the frame lends.
+fn advance_offline(game: &mut Game, frames: u64) -> Result<u64, String> {
+    for frame in 0..frames {
+        if game.end.is_some() {
+            break;
+        }
+        let game_loop = game.game_loop();
+        // The first frame seals what the seat sent since its last step: due
+        // on the next frame, plus the match's delay.
+        let commands = if frame == 0 {
+            let due = game_loop + 1 + u64::from(game.setup.action_delay_frames);
+            let house = game.seats[0].house;
+            game.seats[0].book.ledger.seal(house, due)
+        } else {
+            Vec::new()
+        };
+        // The seat's sidebar strip, as one that lists every factory it runs:
+        // completion is announced and a finished unit leaves its factory as
+        // the window's strip makes it. The API keeps no cameo requests, so a
+        // cleared one needs no bookkeeping.
+        let strip = game
+            .scenario
+            .sim()
+            .production()
+            .factories()
+            .strip_visits(game.seats[0].house);
+        let mut clear_request = |_: InternedId| {};
+        let seats = &mut game.seats;
+        let mut observe_outcome =
+            |command: &CommandEnvelope, from_player: bool, outcome: Result<(), CommandRefusal>| {
+                seats[0]
+                    .book
+                    .ledger
+                    .outcome(command, from_player, outcome, game_loop + 1);
+            };
+        let mut effects = FrameEffects::default()
+            .with_production_strip(&strip)
+            .with_production_request_cleared(&mut clear_request)
+            .with_command_outcome(&mut observe_outcome);
+        let mut output = game
+            .scenario
+            .runtime
+            .advance_frame(&commands, SIM_TICK_MS, TickLane::Ordinary, &mut effects)
+            .map_err(|error| {
+                format!(
+                    "frame {} could not be finished: {}",
+                    error.tick, error.cause
+                )
+            })?;
+        game.recording.frame(&mut output);
+        let reached = game.game_loop();
+        let outbox = game.scenario.runtime.simulation.take_client_outbox();
+        let seat = &mut game.seats[0];
+        seat.book.ledger.after_frame(reached);
+        let (actions, errors) = seat.book.ledger.take_report();
+        keep_seat_frame(
+            &game.scenario,
+            seat,
+            &outbox,
+            &output,
+            actions,
+            errors,
+            reached,
+        );
+        game.end = game.ended();
+    }
+    Ok(game.game_loop())
+}
+
+/// Run `frames` of a lockstep match: every seat's strip at the boundary,
+/// the exchange's transfer, then one frame whose refusals are routed to the
+/// seat that owns the command.
+fn advance_lockstep(game: &mut Game, frames: u64) -> Result<u64, String> {
+    for _ in 0..frames {
+        if game.end.is_some() {
+            break;
+        }
+        // Every connected seat's sidebar strip runs at this boundary, as
+        // each client's would; a mobile completion is sent by that seat's
+        // next transfer. A detached seat has no client and no strip: its
+        // house's production waits, as no one would take it.
+        let mut strips = Vec::with_capacity(game.seats.len());
+        for seat in &game.seats {
+            if seat.detached {
+                continue;
+            }
+            let visits = game
+                .scenario
+                .sim()
+                .production()
+                .factories()
+                .strip_visits(seat.house);
+            strips.push((seat.house, visits));
+        }
+        for (house, visits) in strips {
+            let mut clear_request = |_: InternedId| {};
+            let runtime = &mut game.scenario.runtime;
+            let rules = &runtime.resources.rules;
+            game.exchange
+                .as_mut()
+                .expect("a lockstep exchange")
+                .publish_strip(
+                    &mut runtime.simulation,
+                    rules,
+                    house,
+                    &visits,
+                    &mut clear_request,
+                );
+        }
+        let commands = game
+            .exchange
+            .as_mut()
+            .expect("a lockstep exchange")
+            .take_frame(game.scenario.sim());
+        let frame_loop = game.game_loop();
+        let seats = &mut game.seats;
+        let mut observe_outcome =
+            |command: &CommandEnvelope, from_player: bool, outcome: Result<(), CommandRefusal>| {
+                let Some(index) = seats.iter().position(|seat| seat.house == command.owner) else {
+                    return;
+                };
+                seats[index]
+                    .book
+                    .ledger
+                    .outcome(command, from_player, outcome, frame_loop + 1);
+            };
+        let mut effects = FrameEffects::default().with_command_outcome(&mut observe_outcome);
+        let mut output = game
+            .scenario
+            .runtime
+            .advance_frame(&commands, SIM_TICK_MS, TickLane::Ordinary, &mut effects)
+            .map_err(|error| {
+                format!(
+                    "frame {} could not be finished: {}",
+                    error.tick, error.cause
+                )
+            })?;
+        game.recording.frame(&mut output);
+        let reached = game.game_loop();
+        let outbox = game.scenario.runtime.simulation.take_client_outbox();
+        for index in 0..game.seats.len() {
+            let seat = &mut game.seats[index];
+            seat.book.ledger.after_frame(reached);
+            let (actions, errors) = seat.book.ledger.take_report();
+            keep_seat_frame(
+                &game.scenario,
+                seat,
+                &outbox,
+                &output,
+                actions,
+                errors,
+                reached,
+            );
+        }
+        game.end = game.ended();
+    }
+    Ok(game.game_loop())
 }
 
 /// A house's result as the game holds it: the win and lose flags
@@ -1764,6 +2544,9 @@ mod tests {
         match session.handle(ADMIN, admin, request) {
             Handled::Reply(response) => response,
             Handled::AwaitLoop { .. } => panic!("a stepped match parks no observation"),
+            Handled::AwaitJoin { .. } | Handled::AwaitStep { .. } => {
+                panic!("an offline match parks no join or step")
+            }
         }
     }
 
@@ -2130,7 +2913,7 @@ mod tests {
             let game = session.game.as_ref().expect("a match");
             let sim = game.scenario.sim();
             let mcv = sim.entities().owned_ids(
-                game.seat.house,
+                game.seats[0].house,
                 vera20k_core::map::entities::EntityCategory::Unit,
             )[0];
             let entity = sim.entities().get(mcv).expect("the seat's unit");
@@ -2140,7 +2923,7 @@ mod tests {
             };
             let credits = sim
                 .houses()
-                .get(&game.seat.house)
+                .get(&game.seats[0].house)
                 .expect("the seat")
                 .economy()
                 .credits();
@@ -2203,7 +2986,7 @@ mod tests {
             );
             let game = session.game.as_ref().expect("a match");
             let sim = game.scenario.sim();
-            let house = sim.houses().get(&game.seat.house).expect("the seat");
+            let house = sim.houses().get(&game.seats[0].house).expect("the seat");
             assert_eq!(
                 sim.entities()
                     .get(created[0])
@@ -2818,7 +3601,7 @@ mod tests {
                 let game = session.game.as_ref().expect("a match");
                 let sim = game.scenario.sim();
                 let yard = sim.entities().owned_ids(
-                    game.seat.house,
+                    game.seats[0].house,
                     vera20k_core::map::entities::EntityCategory::Structure,
                 )[0];
                 let entity = sim.entities().get(yard).expect("the seat's yard");
@@ -2897,7 +3680,7 @@ mod tests {
                 vera20k_core::sim::command::Command::SynchronizedRecord { .. }
             )));
             let game = session.game.as_ref().expect("a match");
-            let house = game.seat.house;
+            let house = game.seats[0].house;
             let labels = raw::labels::labels(&game.scenario, &[house], &commands);
             let rows: Vec<_> = labels
                 .iter()
@@ -2970,6 +3753,1022 @@ mod tests {
             assert!(
                 live_alerts.contains(&(proto::AlertKind::ConstructionComplete as i32)),
                 "{live_alerts:?}"
+            );
+        });
+    }
+
+    // --- lockstep seats (RFC 0002 E2 and the decision barrier) -------------
+
+    const SEAT_A: ConnId = 2;
+    const SEAT_B: ConnId = 3;
+
+    fn participant() -> PlayerSetup {
+        PlayerSetup {
+            r#type: PlayerType::Participant as i32,
+            ..Default::default()
+        }
+    }
+
+    /// A two-participant lockstep match on a stock map.
+    fn lockstep(seed: u32, delay: u32, timeout_ms: Option<u32>) -> request::Request {
+        request::Request::CreateGame(RequestCreateGame {
+            map: Some(request_create_game::Map::InstalledMap(
+                "XMP29U2.MAP".to_owned(),
+            )),
+            player_setup: vec![participant(), participant()],
+            random_seed: Some(seed),
+            allow_debug: true,
+            topology: proto::Topology::Lockstep as i32,
+            action_delay_frames: delay,
+            seat_timeout_ms: timeout_ms,
+            ..Default::default()
+        })
+    }
+
+    fn create_lockstep(
+        session: &mut Session,
+        seed: u32,
+        delay: u32,
+        timeout_ms: Option<u32>,
+    ) -> proto::ResponseCreateGame {
+        let Some(response::Response::CreateGame(created)) =
+            send(session, true, lockstep(seed, delay, timeout_ms)).response
+        else {
+            panic!("create_game was refused");
+        };
+        assert_eq!(created.error_details, "");
+        assert_eq!(created.topology(), proto::Topology::Lockstep);
+        assert_eq!(created.seat_tokens.len(), 2);
+        created
+    }
+
+    /// Join `connection`'s seat; a parked join is `None` here.
+    fn join_on(
+        session: &mut Session,
+        connection: ConnId,
+        token: &str,
+    ) -> Option<proto::ResponseJoinGame> {
+        let request = proto::Request {
+            id: 21,
+            request: Some(request::Request::JoinGame(proto::RequestJoinGame {
+                seat_token: token.to_owned(),
+            })),
+        };
+        match session.handle(connection, false, request) {
+            Handled::Reply(response) => match response.response {
+                Some(response::Response::JoinGame(joined)) => {
+                    assert_eq!(joined.error_details, "");
+                    Some(joined)
+                }
+                other => panic!("join_game was answered with {other:?}"),
+            },
+            Handled::AwaitJoin {
+                id,
+                connection,
+                generation,
+            } => {
+                assert!(session.parked_join(id, connection, generation).is_none());
+                None
+            }
+            other => panic!("join_game parked as {other:?}"),
+        }
+    }
+
+    /// Join both seats; returns their player ids in row order. The first
+    /// join parks until the second starts the match, and its answer is polled
+    /// there.
+    fn join_two(session: &mut Session, created: &proto::ResponseCreateGame) -> (u32, u32) {
+        let request = proto::Request {
+            id: 21,
+            request: Some(request::Request::JoinGame(proto::RequestJoinGame {
+                seat_token: created.seat_tokens[0].clone(),
+            })),
+        };
+        let Handled::AwaitJoin {
+            id,
+            connection,
+            generation,
+        } = session.handle(SEAT_A, false, request)
+        else {
+            panic!("the first join waits for the second participant");
+        };
+        assert!(session.parked_join(id, connection, generation).is_none());
+        assert_eq!(session.status(), proto::Status::InitGame);
+        let second = join_on(session, SEAT_B, &created.seat_tokens[1])
+            .expect("the last join starts the match");
+        let first = session
+            .parked_join(id, connection, generation)
+            .expect("the parked join is answered once the match starts");
+        let Some(response::Response::JoinGame(first)) = first.response else {
+            panic!("the parked join answered with {:?}", first.response);
+        };
+        assert_eq!(session.status(), proto::Status::InGame);
+        (first.player_id, second.player_id)
+    }
+
+    struct ParkedStep {
+        id: u32,
+        connection: ConnId,
+        generation: u64,
+    }
+
+    enum Stepped {
+        Answered(u64),
+        Parked(ParkedStep),
+    }
+
+    fn step_on(session: &mut Session, connection: ConnId, count: u32) -> Stepped {
+        let request = proto::Request {
+            id: 30,
+            request: Some(request::Request::Step(proto::RequestStep { count })),
+        };
+        match session.handle(connection, false, request) {
+            Handled::Reply(response) => match response.response {
+                Some(response::Response::Step(step)) => Stepped::Answered(step.game_loop),
+                other => panic!("step was answered with {other:?}"),
+            },
+            Handled::AwaitStep {
+                id,
+                connection,
+                generation,
+            } => Stepped::Parked(ParkedStep {
+                id,
+                connection,
+                generation,
+            }),
+            other => panic!("step parked as {other:?}"),
+        }
+    }
+
+    fn parked_step(session: &mut Session, parked: ParkedStep) -> Option<u64> {
+        match session
+            .parked_step(parked.id, parked.connection, parked.generation)?
+            .response
+        {
+            Some(response::Response::Step(step)) => Some(step.game_loop),
+            other => panic!("the parked step answered with {other:?}"),
+        }
+    }
+
+    fn observe_on(session: &mut Session, connection: ConnId) -> proto::ResponseObservation {
+        let request = proto::Request {
+            id: 22,
+            request: Some(request::Request::Observation(Default::default())),
+        };
+        match session.handle(connection, false, request) {
+            Handled::Reply(response) => match response.response {
+                Some(response::Response::Observation(observation)) => observation,
+                other => panic!("observation was answered with {other:?}"),
+            },
+            other => panic!("observation parked as {other:?}"),
+        }
+    }
+
+    /// The seat's own MCV tag, from its observation.
+    fn seat_mcv(observation: &proto::ResponseObservation, player_id: u32) -> u64 {
+        observation
+            .observation
+            .as_ref()
+            .unwrap()
+            .raw_data
+            .as_ref()
+            .unwrap()
+            .units
+            .iter()
+            .find(|unit| unit.owner == player_id && unit.unit_type.ends_with("MCV"))
+            .unwrap_or_else(|| panic!("player {player_id} starts with its MCV"))
+            .tag
+    }
+
+    fn deploy_on(session: &mut Session, connection: ConnId, player_id: u32, action_id: u32) {
+        let mcv = seat_mcv(&observe_on(session, connection), player_id);
+        let request = proto::Request {
+            id: 23,
+            request: Some(request::Request::Action(proto::RequestAction {
+                actions: vec![proto::Action {
+                    action_id,
+                    action: Some(proto::action::Action::Order(proto::ActionRawOrder {
+                        command: 6,
+                        unit_tags: vec![mcv],
+                        ..Default::default()
+                    })),
+                }],
+            })),
+        };
+        match session.handle(connection, false, request) {
+            Handled::Reply(response) => assert_eq!(
+                response
+                    .response
+                    .and_then(|response| match response {
+                        response::Response::Action(answer) => Some(answer),
+                        _ => None,
+                    })
+                    .expect("action was answered")
+                    .result[0]
+                    .code(),
+                proto::ActionResultCode::ActionResultSuccess
+            ),
+            other => panic!("action parked as {other:?}"),
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the retail install: joins two seats of a stock map"]
+    fn a_lockstep_match_starts_when_the_last_participant_joins() {
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            let created = create_lockstep(&mut session, 7, 0, None);
+            assert_eq!(session.status(), proto::Status::InitGame);
+            let (first, second) = join_two(&mut session, &created);
+            assert_ne!(first, second);
+            let request = proto::Request {
+                id: 24,
+                request: Some(request::Request::GameInfo(proto::RequestGameInfo {})),
+            };
+            let Handled::Reply(response) = session.handle(SEAT_A, false, request) else {
+                panic!("game_info parked");
+            };
+            let Some(response::Response::GameInfo(info)) = response.response else {
+                panic!("game_info was refused");
+            };
+            assert_eq!(info.topology(), proto::Topology::Lockstep);
+            assert_eq!(
+                info.player_info
+                    .iter()
+                    .filter(|player| player.r#type() == PlayerType::Participant)
+                    .count(),
+                2
+            );
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the retail install: steps two seats of a stock map"]
+    fn a_lockstep_step_runs_when_every_seat_pledges_and_answers_at_its_pledge() {
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            let created = create_lockstep(&mut session, 9, 0, None);
+            join_two(&mut session, &created);
+            // A asks for 5 frames first; nothing runs until B asks too.
+            let Stepped::Parked(a) = step_on(&mut session, SEAT_A, 5) else {
+                panic!("the barrier let A run before B stepped");
+            };
+            assert_eq!(session.game_loop(), Some(0));
+            // B asks for 3: the match runs to 3 and answers B, which asked
+            // for the smallest frame; A stays pledged for 5.
+            assert!(matches!(
+                step_on(&mut session, SEAT_B, 3),
+                Stepped::Answered(3)
+            ));
+            assert!(parked_step(&mut session, a).is_none());
+            assert_eq!(session.game_loop(), Some(3));
+            // B asks for 2 more, so both have pledged 5: both are answered.
+            assert!(matches!(
+                step_on(&mut session, SEAT_B, 2),
+                Stepped::Answered(5)
+            ));
+            assert_eq!(session.game_loop(), Some(5));
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the retail install: deploys two seats' MCVs on a stock map"]
+    fn a_lockstep_action_executes_at_the_send_policy_frame_and_is_reported_to_its_seat() {
+        on_game_stack(|| {
+            const DELAY: u32 = 3;
+            let mut session = session(&retail_dir());
+            let created = create_lockstep(&mut session, 11, DELAY, None);
+            let (first, second) = join_two(&mut session, &created);
+            deploy_on(&mut session, SEAT_A, first, 41);
+            deploy_on(&mut session, SEAT_B, second, 42);
+            // Both pledge 4: native frame 3's tail (tick 4) runs the deploys.
+            let Stepped::Parked(a) = step_on(&mut session, SEAT_A, 4) else {
+                panic!("the barrier let A run before B stepped");
+            };
+            assert!(matches!(
+                step_on(&mut session, SEAT_B, 4),
+                Stepped::Answered(4)
+            ));
+            let observed_a = observe_on(&mut session, SEAT_A);
+            let observed_b = observe_on(&mut session, SEAT_B);
+            assert_eq!(observed_a.actions.len(), 1, "{:?}", observed_a.actions);
+            assert_eq!(observed_b.actions.len(), 1, "{:?}", observed_b.actions);
+            // Each seat reads its own action, on the frame the policy stamped
+            // it for (the transfer's MaxAhead frame, executed in its tail).
+            assert_eq!(observed_a.actions[0].action_id, 41);
+            assert_eq!(observed_b.actions[0].action_id, 42);
+            assert_eq!(observed_a.actions[0].game_loop, u64::from(DELAY) + 1);
+            assert_eq!(observed_b.actions[0].game_loop, u64::from(DELAY) + 1);
+            assert!(observed_a.action_errors.is_empty());
+            assert!(observed_b.action_errors.is_empty());
+            assert_eq!(parked_step(&mut session, a), Some(4));
+        });
+    }
+
+    /// The same two commands, staged and stepped in either arrival order,
+    /// reach one state: the exchange orders a frame's records by sender.
+    #[test]
+    #[ignore = "requires the retail install: plays two seats of a stock map"]
+    fn lockstep_seats_permuted_arrival_order_reach_the_same_state() {
+        on_game_stack(|| {
+            fn play(swap: bool) -> u64 {
+                let mut session = session(&retail_dir());
+                let created = create_lockstep(&mut session, 13, 3, None);
+                let (first, second) = join_two(&mut session, &created);
+                deploy_on(&mut session, SEAT_A, first, 41);
+                deploy_on(&mut session, SEAT_B, second, 42);
+                let parked = if swap {
+                    let parked = step_on(&mut session, SEAT_A, 20);
+                    let Stepped::Parked(a) = parked else {
+                        panic!("A ran before B stepped");
+                    };
+                    assert!(matches!(
+                        step_on(&mut session, SEAT_B, 20),
+                        Stepped::Answered(20)
+                    ));
+                    a
+                } else {
+                    let parked = step_on(&mut session, SEAT_B, 20);
+                    let Stepped::Parked(b) = parked else {
+                        panic!("B ran before A stepped");
+                    };
+                    assert!(matches!(
+                        step_on(&mut session, SEAT_A, 20),
+                        Stepped::Answered(20)
+                    ));
+                    b
+                };
+                assert!(parked_step(&mut session, parked).is_some());
+                assert_eq!(session.game_loop(), Some(20));
+                state_hash(&mut session)
+            }
+            assert_eq!(play(false), play(true));
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the retail install: steps two seats of a stock map"]
+    fn a_seat_that_disconnects_is_detached_and_the_other_seat_keeps_stepping() {
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            let created = create_lockstep(&mut session, 15, 0, None);
+            let (first, second) = join_two(&mut session, &created);
+            let Stepped::Parked(a) = step_on(&mut session, SEAT_A, 1) else {
+                panic!("A ran before B stepped");
+            };
+            assert!(matches!(
+                step_on(&mut session, SEAT_B, 1),
+                Stepped::Answered(1)
+            ));
+            assert_eq!(parked_step(&mut session, a), Some(1));
+            session.connection_closed(SEAT_B);
+            // A alone is answered at once, and reads the detachment.
+            assert!(matches!(
+                step_on(&mut session, SEAT_A, 5),
+                Stepped::Answered(6)
+            ));
+            let observation = observe_on(&mut session, SEAT_A);
+            assert_eq!(observation.detached.len(), 1);
+            assert_eq!(observation.detached[0].player_id, second);
+            assert!(observation.detached[0].reason.contains("closed"));
+            assert_eq!(observation.detached[0].game_loop, 1);
+            // The house is still in the match, marked detached.
+            let request = proto::Request {
+                id: 25,
+                request: Some(request::Request::GameInfo(proto::RequestGameInfo {})),
+            };
+            let Handled::Reply(response) = session.handle(SEAT_A, false, request) else {
+                panic!("game_info parked");
+            };
+            let Some(response::Response::GameInfo(info)) = response.response else {
+                panic!("game_info was refused");
+            };
+            let detached: Vec<_> = info
+                .player_info
+                .iter()
+                .filter(|player| player.detached)
+                .map(|player| player.player_id)
+                .collect();
+            assert_eq!(detached, [second]);
+            assert!(
+                info.player_info
+                    .iter()
+                    .any(|player| player.player_id == first)
+            );
+            // The detached seat takes no more requests.
+            let refused = session.handle(
+                SEAT_B,
+                false,
+                proto::Request {
+                    id: 26,
+                    request: Some(request::Request::Step(proto::RequestStep { count: 1 })),
+                },
+            );
+            assert!(matches!(refused, Handled::Reply(response) if !response.error.is_empty()));
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the retail install: steps two seats of a stock map"]
+    fn a_seat_that_does_not_step_within_the_timeout_is_detached() {
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            let created = create_lockstep(&mut session, 17, 0, Some(1_000));
+            let (_first, second) = join_two(&mut session, &created);
+            let Stepped::Parked(a) = step_on(&mut session, SEAT_A, 10) else {
+                panic!("A ran before B stepped");
+            };
+            assert!(session.seat_deadline().is_some());
+            let due = session.seat_deadline().unwrap() + Duration::from_millis(1);
+            assert!(!session.detach_due_seats(Instant::now()));
+            assert!(session.detach_due_seats(due));
+            // B is gone; A's pledge runs to 10 and is answered.
+            assert_eq!(parked_step(&mut session, a), Some(10));
+            assert_eq!(session.game_loop(), Some(10));
+            let request = proto::Request {
+                id: 27,
+                request: Some(request::Request::GameInfo(proto::RequestGameInfo {})),
+            };
+            let Handled::Reply(response) = session.handle(SEAT_A, false, request) else {
+                panic!("game_info parked");
+            };
+            let Some(response::Response::GameInfo(info)) = response.response else {
+                panic!("game_info was refused");
+            };
+            assert!(
+                info.player_info
+                    .iter()
+                    .find(|player| player.player_id == second)
+                    .is_some_and(|player| player.detached)
+            );
+            assert!(session.seat_deadline().is_none());
+        });
+    }
+
+    /// Step both seats by the same count; every seat is answered.
+    fn step_both(session: &mut Session, count: u32) -> u64 {
+        let Stepped::Parked(a) = step_on(session, SEAT_A, count) else {
+            panic!("A ran before B stepped");
+        };
+        let Stepped::Answered(reached) = step_on(session, SEAT_B, count) else {
+            panic!("B was not answered when A pledged too");
+        };
+        assert_eq!(parked_step(session, a), Some(reached));
+        reached
+    }
+
+    fn action_on(
+        session: &mut Session,
+        connection: ConnId,
+        action: proto::Action,
+    ) -> proto::ResponseAction {
+        let request = proto::Request {
+            id: 31,
+            request: Some(request::Request::Action(proto::RequestAction {
+                actions: vec![action],
+            })),
+        };
+        match session.handle(connection, false, request) {
+            Handled::Reply(response) => match response.response {
+                Some(response::Response::Action(answer)) => answer,
+                other => panic!("action was answered with {other:?}"),
+            },
+            other => panic!("action parked as {other:?}"),
+        }
+    }
+
+    fn debug_batch(session: &mut Session, commands: Vec<proto::DebugCommand>) {
+        let response = send(
+            session,
+            true,
+            request::Request::Debug(proto::RequestDebug { debug: commands }),
+        );
+        let Some(response::Response::Debug(debug)) = response.response else {
+            panic!("debug was refused: {:?}", response.error);
+        };
+        for (index, result) in debug.result.iter().enumerate() {
+            match &result.result {
+                Some(proto::debug_result::Result::Applied(applied)) => {
+                    assert_eq!(applied.refused, 0, "debug command {index} was refused")
+                }
+                other => panic!("debug command {index}: {other:?}"),
+            }
+        }
+    }
+
+    /// The second seat's barracks trains an infantryman. Its completion is
+    /// published by that seat's own sidebar strip at the frame boundary, sent
+    /// through its own exchange lane and journaled as one PLACE: the unit
+    /// appears on the map owned by the second seat, and the match's replay
+    /// still reaches its recorded hashes.
+    #[test]
+    #[ignore = "requires the retail install: trains a unit for the second seat of a stock map"]
+    fn a_second_seats_trained_unit_leaves_its_barracks_through_its_own_strip() {
+        use proto::debug_command::Command;
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            // America's barracks (GAPILE) trains the GI (E1); explicit
+            // countries keep the test from drawing another side.
+            let row = |name: &str, color: u32| PlayerSetup {
+                r#type: PlayerType::Participant as i32,
+                name: name.to_owned(),
+                country: Some(0),
+                color: Some(color),
+                ..Default::default()
+            };
+            let created = match send(
+                &mut session,
+                true,
+                request::Request::CreateGame(RequestCreateGame {
+                    map: Some(request_create_game::Map::InstalledMap(
+                        "XMP29U2.MAP".to_owned(),
+                    )),
+                    player_setup: vec![row("Host", 0), row("Guest", 1)],
+                    random_seed: Some(23),
+                    allow_debug: true,
+                    topology: proto::Topology::Lockstep as i32,
+                    action_delay_frames: 3,
+                    // No starting force: the only GI is the one the barracks
+                    // trains.
+                    options: Some(proto::GameOptions {
+                        starting_credits: Some(0),
+                        unit_count: Some(0),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+            )
+            .response
+            {
+                Some(response::Response::CreateGame(created)) => created,
+                other => panic!("create_game was refused: {other:?}"),
+            };
+            assert_eq!(created.error_details, "");
+            let (_first, second) = join_two(&mut session, &created);
+            // The map hands each player its starting force in the opening
+            // frames: let all of it land before the barracks trains anything,
+            // so a new GI is the trained one.
+            step_both(&mut session, 60);
+
+            /// The second seat's GI tags it can read now.
+            fn gis(session: &mut Session, second: u32) -> std::collections::BTreeSet<u64> {
+                observe_on(session, SEAT_B)
+                    .observation
+                    .and_then(|observation| observation.raw_data)
+                    .map(|raw| {
+                        raw.units
+                            .iter()
+                            .filter(|unit| {
+                                unit.owner == second
+                                    && unit.unit_type == "E1"
+                                    // The product waits in its factory at the
+                                    // unplaced origin until the strip sends
+                                    // its PLACE.
+                                    && unit
+                                        .pos
+                                        .is_some_and(|pos| pos.x != 0 || pos.y != 0)
+                            })
+                            .map(|unit| unit.tag)
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            }
+            let before = gis(&mut session, second);
+            let observed = observe_on(&mut session, SEAT_B);
+            let cell = observed
+                .observation
+                .as_ref()
+                .unwrap()
+                .raw_data
+                .as_ref()
+                .unwrap()
+                .units
+                .iter()
+                .find(|unit| unit.owner == second && unit.unit_type.ends_with("MCV"))
+                .and_then(|unit| unit.cell)
+                .expect("the second seat's MCV has a cell");
+            debug_batch(
+                &mut session,
+                vec![
+                    proto::DebugCommand {
+                        command: Some(Command::CreateUnit(proto::DebugCreateUnit {
+                            r#type: "GAPILE".to_owned(),
+                            player_id: second,
+                            cell: Some(proto::CellPoint {
+                                x: cell.x + 5,
+                                y: cell.y,
+                            }),
+                            count: 1,
+                        })),
+                    },
+                    proto::DebugCommand {
+                        command: Some(Command::AddCredits(proto::DebugAddCredits {
+                            player_id: second,
+                            amount: 5_000,
+                        })),
+                    },
+                ],
+            );
+            // A frame for the barracks to be registered and its factory
+            // listed in the seat's sidebar.
+            step_both(&mut session, 1);
+
+            let queue = action_on(
+                &mut session,
+                SEAT_B,
+                proto::Action {
+                    action_id: 7,
+                    action: Some(proto::action::Action::Order(proto::ActionRawOrder {
+                        command: 9,
+                        value: Some(proto::action_raw_order::Value::Type("E1".to_owned())),
+                        ..Default::default()
+                    })),
+                },
+            );
+            assert_eq!(
+                queue.result[0].code(),
+                proto::ActionResultCode::ActionResultSuccess,
+                "{:?}",
+                queue.result
+            );
+            // Step until the trained GI appears, in chunks shorter than the
+            // barracks' build time so a second one cannot complete unseen.
+            let mut trained = Vec::new();
+            let mut game_loop = 1;
+            while game_loop < 2_500 && trained.is_empty() {
+                game_loop = step_both(&mut session, 20);
+                let now = gis(&mut session, second);
+                trained = now.difference(&before).copied().collect();
+            }
+            assert_eq!(trained.len(), 1, "one GI left the barracks");
+            let trained = trained[0];
+            let observed = observe_on(&mut session, SEAT_B);
+            let raw = observed
+                .observation
+                .as_ref()
+                .unwrap()
+                .raw_data
+                .as_ref()
+                .unwrap();
+            assert!(
+                raw.units.iter().any(|unit| unit.tag == trained
+                    && unit.owner == second
+                    && unit.unit_type == "E1"),
+                "the trained GI is on the map, owned by the second seat"
+            );
+
+            // The recording journaled exactly one native record: the strip's
+            // PLACE of the GI, sent as the second seat's own command.
+            let saved = save_replay(&mut session, true);
+            assert_eq!(saved.error_details, "");
+            let log = vera20k_core::sim::replay::ReplayLog::decode_json(&saved.data)
+                .expect("the replay reads back");
+            let records: Vec<_> = log
+                .ticks
+                .iter()
+                .flat_map(|tick| tick.commands.iter())
+                .filter_map(|command| match &command.payload {
+                    vera20k_core::sim::command::Command::SynchronizedRecord { record } => {
+                        Some(record.clone())
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(records.len(), 1, "one PLACE for the one trained unit");
+            let place = vera20k_core::sim::command::PlaceRecord::decode(&records[0])
+                .expect("the strip's record is a PLACE");
+            assert_eq!(place.house_id, second as i8);
+            assert!(place.rtti > 0, "a mobile PLACE names its RTTI");
+            assert_eq!(
+                place.type_index, -1,
+                "the strip's mobile PLACE, not a building"
+            );
+            assert!(place.frame > 0);
+
+            // The unit's send is the seat's own: the replay reaches every
+            // recorded hash, the PLACE included.
+            let verified =
+                vera20k_core::sim::replay::ReplayRunner::verify(&retail_dir(), &log, None)
+                    .expect("the replay with the strip's PLACE verifies");
+            assert_eq!(verified.final_tick, saved.game_loop);
+            assert!(verified.checked_hashes > 0);
+        });
+    }
+
+    /// A connection holds one seat: a second join on it is refused even when
+    /// the other seat's token is free.
+    #[test]
+    #[ignore = "requires the retail install: joins two seats of a stock map"]
+    fn a_connection_holds_one_seat_and_restart_waits_for_the_match_to_start() {
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            let created = create_lockstep(&mut session, 31, 0, None);
+            // A match still waiting for its seats cannot be restarted.
+            let restart = send(
+                &mut session,
+                true,
+                request::Request::RestartGame(proto::RequestRestartGame::default()),
+            );
+            assert!(
+                restart.response.is_none() && !restart.error.is_empty(),
+                "{:?}",
+                restart.error
+            );
+            let join = |token: &str| proto::Request {
+                id: 40,
+                request: Some(request::Request::JoinGame(proto::RequestJoinGame {
+                    seat_token: token.to_owned(),
+                })),
+            };
+            let Handled::AwaitJoin {
+                id,
+                connection,
+                generation,
+            } = session.handle(SEAT_A, false, join(&created.seat_tokens[0]))
+            else {
+                panic!("the first join waits for the second participant");
+            };
+            // The same connection may not take the second seat.
+            let Handled::Reply(response) =
+                session.handle(SEAT_A, false, join(&created.seat_tokens[1]))
+            else {
+                panic!("the second join on one connection parked");
+            };
+            let Some(response::Response::JoinGame(joined)) = response.response else {
+                panic!("the second join was refused as a request");
+            };
+            assert_eq!(
+                joined.error(),
+                proto::response_join_game::Error::AlreadyJoined,
+                "{}",
+                joined.error_details
+            );
+            let second = join_on(&mut session, SEAT_B, &created.seat_tokens[1])
+                .expect("the last join starts the match");
+            let first = session
+                .parked_join(id, connection, generation)
+                .expect("the parked join is answered once the match starts");
+            let Some(response::Response::JoinGame(first)) = first.response else {
+                panic!("the parked join answered with {:?}", first.response);
+            };
+            assert_ne!(first.player_id, second.player_id);
+            assert_eq!(session.status(), proto::Status::InGame);
+        });
+    }
+
+    /// A parked join whose connection closes frees its seat at once: the
+    /// parked answer is refused and the token can be joined again.
+    #[test]
+    #[ignore = "requires the retail install: joins two seats of a stock map"]
+    fn a_parked_join_whose_connection_closes_frees_its_seat() {
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            let created = create_lockstep(&mut session, 33, 0, None);
+            let join = |token: &str| proto::Request {
+                id: 41,
+                request: Some(request::Request::JoinGame(proto::RequestJoinGame {
+                    seat_token: token.to_owned(),
+                })),
+            };
+            let Handled::AwaitJoin {
+                id,
+                connection,
+                generation,
+            } = session.handle(SEAT_A, false, join(&created.seat_tokens[0]))
+            else {
+                panic!("the first join waits for the second participant");
+            };
+            session.connection_closed(SEAT_A);
+            let refused = session
+                .parked_join(id, connection, generation)
+                .expect("the closed join is answered, not left parked");
+            assert!(!refused.error.is_empty(), "{:?}", refused.error);
+            // The seat is free: the next connection takes it, and parks
+            // until the other participant joins.
+            const OTHER: ConnId = 4;
+            let Handled::AwaitJoin {
+                id,
+                connection,
+                generation,
+            } = session.handle(SEAT_B, false, join(&created.seat_tokens[0]))
+            else {
+                panic!("the freed seat did not park");
+            };
+            assert!(session.parked_join(id, connection, generation).is_none());
+            let second = join_on(&mut session, OTHER, &created.seat_tokens[1])
+                .expect("the last join starts the match");
+            let first = session
+                .parked_join(id, connection, generation)
+                .expect("the freed seat's parked join is answered");
+            let Some(response::Response::JoinGame(first)) = first.response else {
+                panic!("the parked join answered with {:?}", first.response);
+            };
+            assert_ne!(first.player_id, second.player_id);
+            assert_eq!(session.status(), proto::Status::InGame);
+        });
+    }
+
+    /// A quick save cannot hold the exchange's sealed commands, and a quick
+    /// load answers a step parked before it at the loaded frame instead of
+    /// leaving the connection waiting.
+    #[test]
+    #[ignore = "requires the retail install: steps two seats of a stock map"]
+    fn a_quick_load_answers_a_parked_lockstep_step() {
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            let created = create_lockstep(&mut session, 35, 0, None);
+            let (first, _second) = join_two(&mut session, &created);
+            let Some(response::Response::QuickSave(saved)) = send(
+                &mut session,
+                true,
+                request::Request::QuickSave(proto::RequestQuickSave {}),
+            )
+            .response
+            else {
+                panic!("quick_save was refused");
+            };
+            assert_eq!(saved.game_loop, 0);
+            // A stages a deploy, then parks for frame 5 with it sealed into
+            // the exchange; B is answered at 1.
+            deploy_on(&mut session, SEAT_A, first, 41);
+            let Stepped::Parked(a) = step_on(&mut session, SEAT_A, 5) else {
+                panic!("A ran before B stepped");
+            };
+            assert!(matches!(
+                step_on(&mut session, SEAT_B, 1),
+                Stepped::Answered(1)
+            ));
+            // The exchange holds A's sealed batch: a save would lose it.
+            let refused = send(
+                &mut session,
+                true,
+                request::Request::QuickSave(proto::RequestQuickSave {}),
+            );
+            assert!(
+                refused.response.is_none() && !refused.error.is_empty(),
+                "{:?}",
+                refused.error
+            );
+            let Some(response::Response::QuickLoad(loaded)) = send(
+                &mut session,
+                true,
+                request::Request::QuickLoad(proto::RequestQuickLoad {}),
+            )
+            .response
+            else {
+                panic!("quick_load was refused");
+            };
+            assert_eq!(loaded.game_loop, 0);
+            // A's parked step is answered at the loaded frame; the match
+            // goes on from there.
+            assert_eq!(parked_step(&mut session, a), Some(0));
+            assert_eq!(session.game_loop(), Some(0));
+            let exchange = session.game.as_ref().unwrap().exchange.as_ref().unwrap();
+            assert_eq!(exchange.pending(), 0, "the loaded-away send is forgotten");
+            assert_eq!(step_both(&mut session, 3), 3);
+        });
+    }
+
+    /// A lockstep replay decides as the live match did: the network
+    /// completion, not the observed seat's own defeat. The first seat is
+    /// flagged defeated while the second still plays, so the match is not
+    /// decided and the replay runs to its last frame.
+    #[test]
+    #[ignore = "requires the retail install: plays a two-seat lockstep replay"]
+    fn a_lockstep_replay_ends_on_the_network_decision_not_one_seats_defeat() {
+        use proto::debug_command::Command;
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            // Two humans and a computer on a map that seats three: with the
+            // first human out, the second and the computer still play, so the
+            // network completion has not decided the match.
+            let request = request::Request::CreateGame(RequestCreateGame {
+                map: Some(request_create_game::Map::InstalledMap(
+                    "XMP03T4.MAP".to_owned(),
+                )),
+                player_setup: vec![
+                    participant(),
+                    participant(),
+                    PlayerSetup {
+                        r#type: PlayerType::Computer as i32,
+                        difficulty: proto::Difficulty::Easy as i32,
+                        ..Default::default()
+                    },
+                ],
+                random_seed: Some(37),
+                allow_debug: true,
+                topology: proto::Topology::Lockstep as i32,
+                ..Default::default()
+            });
+            let Some(response::Response::CreateGame(created)) =
+                send(&mut session, true, request).response
+            else {
+                panic!("create_game was refused");
+            };
+            assert_eq!(created.error_details, "");
+            let (first, _second) = join_two(&mut session, &created);
+            step_both(&mut session, 1);
+            debug_batch(
+                &mut session,
+                vec![proto::DebugCommand {
+                    command: Some(Command::EndGame(proto::DebugEndGame {
+                        player_id: first,
+                        result: proto::Result::Defeat as i32,
+                    })),
+                }],
+            );
+            step_both(&mut session, 10);
+            assert_eq!(session.status(), proto::Status::InGame);
+            let saved = save_replay(&mut session, true);
+            assert_eq!(saved.error_details, "");
+            assert!(saved.game_loop >= 11);
+            send(
+                &mut session,
+                true,
+                request::Request::LeaveGame(proto::RequestLeaveGame {}),
+            );
+            // Observed as the defeated seat: the old rule would stop the
+            // replay on its defeat.
+            start_replay(&mut session, saved.data, Some(first));
+            step(&mut session, 1_000);
+            assert_eq!(
+                observe(&mut session).end_reason(),
+                proto::EndReason::ReplayEnd
+            );
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the retail install: plays and verifies a two-seat lockstep match"]
+    fn a_lockstep_matches_replay_passes_the_games_verifier_and_plays_back() {
+        on_game_stack(|| {
+            fn play(session: &mut Session) -> proto::ResponseCreateGame {
+                let mut request = lockstep(19, 3, None);
+                if let request::Request::CreateGame(create) = &mut request {
+                    create.max_game_loops = 320;
+                }
+                let Some(response::Response::CreateGame(created)) =
+                    send(session, true, request).response
+                else {
+                    panic!("create_game was refused");
+                };
+                assert_eq!(created.error_details, "");
+                let (first, second) = join_two(session, &created);
+                deploy_on(session, SEAT_A, first, 41);
+                deploy_on(session, SEAT_B, second, 42);
+                let Stepped::Parked(a) = step_on(session, SEAT_A, 320) else {
+                    panic!("A ran before B stepped");
+                };
+                assert!(matches!(
+                    step_on(session, SEAT_B, 320),
+                    Stepped::Answered(320)
+                ));
+                assert_eq!(parked_step(session, a), Some(320));
+                assert_eq!(session.status(), proto::Status::Ended);
+                created
+            }
+            let mut session = session(&retail_dir());
+            play(&mut session);
+            let saved = save_replay(&mut session, true);
+            assert_eq!(saved.error_details, "", "{:?}", saved.error);
+            assert_eq!(saved.game_loop, 320);
+            let log = vera20k_core::sim::replay::ReplayLog::decode_json(&saved.data)
+                .expect("the replay reads back");
+            let verified =
+                vera20k_core::sim::replay::ReplayRunner::verify(&retail_dir(), &log, None)
+                    .expect("the lockstep replay verifies");
+            assert_eq!(verified.final_tick, 320);
+            assert!(verified.checked_hashes > 0);
+
+            let info = request::Request::ReplayInfo(proto::RequestReplayInfo {
+                replay: Some(proto::ReplaySource {
+                    replay: Some(proto::replay_source::Replay::ReplayData(saved.data.clone())),
+                }),
+            });
+            let Some(response::Response::ReplayInfo(info)) =
+                send(&mut session, false, info).response
+            else {
+                panic!("replay_info was refused");
+            };
+            assert_eq!(info.topology(), proto::Topology::Lockstep);
+            assert_eq!(
+                info.players
+                    .iter()
+                    .filter(|player| player.r#type() == PlayerType::Participant)
+                    .count(),
+                2
+            );
+
+            send(
+                &mut session,
+                true,
+                request::Request::LeaveGame(proto::RequestLeaveGame {}),
+            );
+            start_replay(&mut session, saved.data, None);
+            step(&mut session, 1_000);
+            assert_eq!(
+                observe(&mut session).end_reason(),
+                proto::EndReason::ReplayEnd
             );
         });
     }

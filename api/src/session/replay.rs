@@ -25,10 +25,7 @@ use vera20k_core::sim::world::{FrameEffects, SimFrameOutput, Simulation};
 use vera20k_core::skirmish_launch::{AiDifficulty, SkirmishLaunchSession};
 use vera20k_core::util::fixed_math::RA2_LOGIC_FRAMES_PER_SECOND;
 
-use super::{
-    ActionLedger, ConnId, EventState, Game, MAX_MAP_BYTES, Reports, ScoreBook, Seat, Session,
-    Setup, StoreError, panic_text,
-};
+use super::{ConnId, Game, MAX_MAP_BYTES, Seat, SeatBook, Session, Setup, StoreError, panic_text};
 use crate::proto::{self, response};
 use crate::raw;
 
@@ -180,7 +177,7 @@ impl Session {
         };
         let sim = game.scenario.sim();
         let saved = if let Some(playback) = &game.playback {
-            if !admin && game.seat.connection != Some(connection) {
+            if !admin && game.seat_index(connection).is_none() {
                 return self.refuse(id, "save_replay needs the administrator's connection");
             }
             match &playback.log {
@@ -196,7 +193,7 @@ impl Session {
                     "the replay was started without record_replay".to_owned(),
                 )),
             }
-        } else if !admin && game.seat.connection != Some(connection) {
+        } else if !admin && game.seat_index(connection).is_none() {
             return self.refuse(
                 id,
                 "save_replay needs a seat's connection or the administrator's",
@@ -467,26 +464,28 @@ impl Session {
             allow_whole_map_view: request.whole_map_view || observed.is_none(),
             action_delay_frames: 0,
             record_replay: request.record_replay,
+            topology: topology(startup),
+            lockstep_timing: None,
+            seat_timeout: None,
         };
         Ok(Game {
             scenario,
             setup,
-            seat: Seat {
+            seats: vec![Seat {
                 token: String::new(),
                 house,
                 player_id: seat_index as u32,
                 connection: Some(connection),
-            },
+                detached: false,
+                pledge: None,
+                step_answer: None,
+                book: SeatBook::default(),
+            }],
             started: true,
             end: None,
             frame,
             start_raw,
-            ledger: ActionLedger::default(),
-            reports: Reports::default(),
-            events: EventState::default(),
-            score: ScoreBook::default(),
             quick_save: None,
-            observe_first: false,
             recording: Recording::Off,
             playback: Some(Playback {
                 cursor,
@@ -494,6 +493,8 @@ impl Session {
                 observed,
                 pending: Vec::new(),
             }),
+            exchange: None,
+            barrier_since: None,
         })
     }
 
@@ -512,7 +513,7 @@ impl Session {
                 // The labels of the commands this frame admits, read while
                 // the objects they name stand.
                 let houses = match observed {
-                    Some(_) => vec![game.seat.house],
+                    Some(_) => vec![game.seats[0].house],
                     // Everyone's view: every house's labels.
                     None => game
                         .scenario
@@ -533,8 +534,9 @@ impl Session {
                 // drops the ones it issues again (`take_due_replay_commands`).
                 // Another observed house has no strip.
                 let sim = game.scenario.sim();
-                let strip = (sim.session().current_house() == Some(game.seat.house))
-                    .then(|| sim.production().factories().strip_visits(game.seat.house))
+                let seat_house = game.seats[0].house;
+                let strip = (sim.session().current_house() == Some(seat_house))
+                    .then(|| sim.production().factories().strip_visits(seat_house))
                     .unwrap_or_default();
                 let mut clear_request = |_: vera20k_core::sim::intern::InternedId| {};
                 let mut effects = FrameEffects::default()
@@ -564,17 +566,23 @@ impl Session {
                     .partition(|label| label.game_loop <= reached);
                 playback.pending = later;
                 if observed.is_some() {
-                    game.keep_frame(&output, labels, Vec::new());
+                    game.keep_frame(0, &output, labels, Vec::new());
                 } else {
                     // Events, alerts and score are a seat's; everyone's view
                     // reports the labels alone.
                     let _ = game.scenario.runtime.simulation.take_client_outbox();
-                    game.reports.keep(crate::raw::reports::FrameReports {
-                        actions: labels,
-                        ..Default::default()
-                    });
+                    game.seats[0]
+                        .book
+                        .reports
+                        .keep(crate::raw::reports::FrameReports {
+                            actions: labels,
+                            ..Default::default()
+                        });
                 }
-                game.end = game.decided();
+                // A lockstep replay ends when the network completion decides
+                // it, as the live match did; a Skirmish's when its observed
+                // house is decided.
+                game.end = game.replay_decided();
                 let playback = game.playback.as_ref().expect("a replay");
                 if game.end.is_none() && !playback.cursor.can_advance() {
                     game.end = Some(game.end_with(proto::EndReason::ReplayEnd));

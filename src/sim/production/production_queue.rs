@@ -154,7 +154,46 @@ pub fn publish_production_changes(
     let Some(owner) = control_projection(&sim.session, &sim.houses).local_command_house() else {
         return;
     };
-    for &visit in effects.production_factories() {
+    let visits = effects.production_factories();
+    let mut clear_request = |type_id| effects.clear_production_request(type_id);
+    let mut place = |sim: &mut Simulation, _owner: InternedId, record| {
+        let _ = sim.issue_local_command(crate::sim::command::CommandEnvelope::synchronized(
+            record,
+            sim.session.tick(),
+        ));
+    };
+    publish_strip(sim, rules, owner, visits, &mut clear_request, &mut place);
+}
+
+/// One seat's sidebar strip at a frame boundary (RFC 0002 E2).
+///
+/// A LAN client runs [`publish_production_changes`] for its own House and
+/// sends the mobile PLACE records through the network. With several API seats
+/// in one process, every seat's client is this one: the caller runs each
+/// seat's strip here, and `place` hands the records to the per-seat lockstep
+/// exchange instead of the local OutList, so they are stamped and admitted as
+/// that seat's own send. Completion accounting, EVA, sound and the
+/// building-ready output stay the single owner's.
+pub fn publish_seat_strip(
+    sim: &mut Simulation,
+    rules: &RuleSet,
+    owner: InternedId,
+    visits: &[crate::sim::production::ProductionFactoryVisit],
+    clear_request: &mut dyn FnMut(InternedId),
+    place: &mut dyn FnMut(&mut Simulation, InternedId, crate::sim::command::CommandRecord),
+) {
+    publish_strip(sim, rules, owner, visits, clear_request, place);
+}
+
+fn publish_strip(
+    sim: &mut Simulation,
+    rules: &RuleSet,
+    owner: InternedId,
+    visits: &[crate::sim::production::ProductionFactoryVisit],
+    clear_request: &mut dyn FnMut(InternedId),
+    place: &mut dyn FnMut(&mut Simulation, InternedId, crate::sim::command::CommandRecord),
+) {
+    for &visit in visits {
         if !sim
             .production
             .edit_factories()
@@ -204,11 +243,8 @@ pub fn publish_production_changes(
         ) else {
             continue;
         };
-        let _ = sim.issue_local_command(crate::sim::command::CommandEnvelope::synchronized(
-            record,
-            sim.session.tick(),
-        ));
-        effects.clear_production_request(visit.type_id);
+        place(sim, owner, record);
+        clear_request(visit.type_id);
     }
 }
 

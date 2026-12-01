@@ -91,8 +91,24 @@ struct Waiter {
     game_loop: u64,
     generation: u64,
     options: ObservationOptions,
-    seat: bool,
+    /// The seat that asked, whose reports the answer takes.
+    seat: Option<usize>,
     reply: Sender<proto::Response>,
+}
+
+/// A lockstep join or step the session parked until the match settled it.
+struct Parked {
+    kind: ParkKind,
+    id: u32,
+    connection: ConnId,
+    generation: u64,
+    reply: Sender<proto::Response>,
+}
+
+#[derive(Clone, Copy)]
+enum ParkKind {
+    Join,
+    Step,
 }
 
 impl Server {
@@ -151,20 +167,33 @@ impl Server {
     }
 }
 
-/// The session thread: answer requests in arrival order, and run a realtime
-/// match's frames between them. Returns true once a `quit` was answered.
+/// The session thread: answer requests in arrival order, run a realtime
+/// match's frames between them, and settle the requests a lockstep match
+/// parked. Returns true once a `quit` was answered.
 fn serve_session(mut session: Session, inbox: Receiver<Event>) -> bool {
     let mut waiters: Vec<Waiter> = Vec::new();
+    let mut parked: Vec<Parked> = Vec::new();
     let mut next_frame: Option<Instant> = None;
     loop {
-        // A realtime match owes a frame at `next_frame`; until then, and
-        // always in a stepped match, the thread sleeps on the inbox.
+        // A realtime match owes a frame at `next_frame`, and a lockstep
+        // barrier owes a seat its step timeout; until the first of them, the
+        // thread sleeps on the inbox.
         let event = match session.realtime_frame() {
             None => {
                 next_frame = None;
-                match inbox.recv() {
-                    Ok(event) => Some(event),
-                    Err(_) => return false,
+                match session.seat_deadline() {
+                    Some(deadline) => {
+                        let wait = deadline.saturating_duration_since(Instant::now());
+                        match inbox.recv_timeout(wait) {
+                            Ok(event) => Some(event),
+                            Err(RecvTimeoutError::Timeout) => None,
+                            Err(RecvTimeoutError::Disconnected) => return false,
+                        }
+                    }
+                    None => match inbox.recv() {
+                        Ok(event) => Some(event),
+                        Err(_) => return false,
+                    },
                 }
             }
             Some(frame) => {
@@ -186,6 +215,7 @@ fn serve_session(mut session: Session, inbox: Receiver<Event>) -> bool {
                 }
             }
         };
+        let mut closed: Option<ConnId> = None;
         match event {
             Some(Event::Request {
                 connection,
@@ -210,12 +240,41 @@ fn serve_session(mut session: Session, inbox: Receiver<Event>) -> bool {
                     seat,
                     reply,
                 }),
+                Handled::AwaitJoin {
+                    id,
+                    connection,
+                    generation,
+                } => parked.push(Parked {
+                    kind: ParkKind::Join,
+                    id,
+                    connection,
+                    generation,
+                    reply,
+                }),
+                Handled::AwaitStep {
+                    id,
+                    connection,
+                    generation,
+                } => parked.push(Parked {
+                    kind: ParkKind::Step,
+                    id,
+                    connection,
+                    generation,
+                    reply,
+                }),
             },
             Some(Event::Unreadable { reason, reply }) => {
                 let _ = reply.send(session.unreadable(reason));
             }
-            Some(Event::Closed(connection)) => session.connection_closed(connection),
+            Some(Event::Closed(connection)) => {
+                session.connection_closed(connection);
+                closed = Some(connection);
+            }
             None => {}
+        }
+        // A connection that closed takes its parked answer with it.
+        if let Some(connection) = closed {
+            parked.retain(|parked| parked.connection != connection);
         }
         if let (Some(frame), Some(due)) = (session.realtime_frame(), next_frame)
             && Instant::now() >= due
@@ -227,6 +286,26 @@ fn serve_session(mut session: Session, inbox: Receiver<Event>) -> bool {
             // next frame is one frame from now at the earliest.
             next_frame = Some((due + frame).max(Instant::now()));
         }
+        // A lockstep seat that owed its step for too long is detached; the
+        // seats that wait for it go on without it.
+        session.detach_due_seats(Instant::now());
+        // Answer the parked joins and steps the match settled.
+        parked.retain(|parked| {
+            let answer = match parked.kind {
+                ParkKind::Join => {
+                    session.parked_join(parked.id, parked.connection, parked.generation)
+                }
+                ParkKind::Step => {
+                    session.parked_step(parked.id, parked.connection, parked.generation)
+                }
+            };
+            if let Some(response) = answer {
+                let _ = parked.reply.send(response);
+                false
+            } else {
+                true
+            }
+        });
         // Answer the observations whose frame has come, and all of them once
         // nothing advances any more (the match stopped, or is gone) or the
         // match is no longer the one they wait for.
