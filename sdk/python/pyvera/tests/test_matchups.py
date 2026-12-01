@@ -66,3 +66,18 @@ def test_a_mixed_force_splits_its_fire_and_no_dog_is_sent_at_a_tank(skirmish):
     # target is one of the enemies asked about.
     assert all(enemies[by_shooter[dog]] == 'E1' for dog in dogs)
     assert set(groups) <= set(enemies)
+
+
+def test_a_never_use_weapon_counts_in_neither_secondary_slot():
+    from vera20k_api import raw_pb2
+    data = raw_pb2.ResponseData(
+        names=[raw_pb2.NameTable(table='armors', names=['none'])],
+        unit_types=[raw_pb2.UnitTypeData(
+            name='SPY', primary_weapon='Gun', secondary_weapon='Scan',
+            elite_primary_weapon='Gun', elite_secondary_weapon='EliteScan')],
+        weapons=[raw_pb2.WeaponData(name='Gun'),
+                 raw_pb2.WeaponData(name='Scan', never_use=True),
+                 raw_pb2.WeaponData(name='EliteScan', never_use=True)])
+    # What_Weapon_Should_I_Use @ 0x006F33BF reads the slot's own weapon,
+    # the elite one for a veteran: neither scanner is ever fired.
+    assert [weapon.name for weapon in matchups.Matchups(data).weapons('SPY')] == ['Gun', 'Gun']

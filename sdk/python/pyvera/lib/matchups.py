@@ -108,12 +108,15 @@ class Matchups:
         unit = self.types.get(type_name)
         if unit is None:
             return []
-        names = (unit.primary_weapon, unit.secondary_weapon,
-                 unit.elite_primary_weapon, unit.elite_secondary_weapon)
+        # (name, slot): the elite weapons replace the same slots.
+        slots = ((unit.primary_weapon, 0), (unit.secondary_weapon, 1),
+                 (unit.elite_primary_weapon, 0), (unit.elite_secondary_weapon, 1))
         found = []
-        for name in names:
+        for name, slot in slots:
             weapon = self._weapons.get(name)
-            if weapon is not None and not (weapon.never_use and name == unit.secondary_weapon):
+            # A `NeverUse=yes` weapon in the slot it resolves to leaves the
+            # unit on its primary (What_Weapon_Should_I_Use @ 0x006F33BF).
+            if weapon is not None and not (slot == 1 and weapon.never_use):
                 found.append(weapon)
         return found
 

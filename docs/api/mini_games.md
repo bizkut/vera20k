@@ -35,7 +35,7 @@ A match is a Skirmish of the agent (America) against one Easy computer, Short Ga
 | `FindAndDefeatDogs` | Three GIs on the near side; 25 sleeping attack dogs; shroud on | +1 per dog killed, −1 per GI lost | 180 s, or no GI left |
 | `DefeatRhinos` | Nine GIs against four Rhino tanks | +10 per tank, −1 per GI lost. When all tanks die: five more GIs, the survivors back to the near side unhealed, and four new tanks | 120 s, or no GI left |
 | `DefeatConscriptsAndTerrorists` | Nine GIs against six conscripts and four terrorists | +5 per kill, −1 per GI lost. When all die: four more GIs, survivors back, a new wave | 120 s, or no GI left |
-| `CollectOre` | A construction yard, a refinery and a chrono miner beside an ore field | The ore's value as the miners unload it: bales × `[Riparius] Value=` (25). Selling, refunds and production do not move it | 300 s |
+| `CollectOre` | A construction yard, a refinery and a chrono miner beside an ore field | The ore's value as the miners unload it: the bales each miner's own cargo loses × `[Riparius] Value=` (25). Selling, refunds and production do not move it | 300 s |
 | `BuildGIs` | A construction yard, a power plant, a barracks and the starting credits | GIs owned | 900 s |
 
 Times are game seconds of 15 frames. Every game but `FindAndDefeatDogs` starts with the map
@@ -59,7 +59,7 @@ raw interface. The scripted agents are `pyvera.agents.scripted_agent`:
 | `FindAndDefeatDogs` | −0.90 (3) | 9.40 (13) | `FocusFire` |
 | `DefeatRhinos` | −3.30 (5) | 4.40 (23) | `FocusFire` |
 | `DefeatConscriptsAndTerrorists` | 34.50 (83) | 91.80 (237) | `FocusFire` |
-| `CollectOre` | 2777.50 (5000) | 5142.50 (5500) | `CollectOre` |
+| `CollectOre` | 3012.50 (5000) | 5150.00 (5500) | `CollectOre` |
 | `BuildGIs` | 2.90 (6) | 51.00 (51) | `BuildGIs` |
 
 `DefeatRhinos` is the hard one: a GI does a fraction of its damage to a Rhino's `heavy` armor,

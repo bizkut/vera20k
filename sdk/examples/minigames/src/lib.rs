@@ -63,7 +63,10 @@ static OWN: AtomicI64 = AtomicI64::new(0);
 static FOES: AtomicI64 = AtomicI64::new(0);
 /// CollectOre: the bales the miners carried at the previous frame, and the
 /// credits a bale of the field's ore is worth.
-static CARGO: AtomicI64 = AtomicI64::new(0);
+/// Each agent miner's cargo on the last frame, as (handle, bales) pairs,
+/// for up to `MINERS` miners.
+const MINERS: usize = 16;
+static MINER_CARGO: [AtomicI64; 2 * MINERS] = [const { AtomicI64::new(0) }; 2 * MINERS];
 static BALE_VALUE: AtomicI64 = AtomicI64::new(0);
 /// The last frame the counters are set rather than scored: the start frame
 /// and the next.
@@ -364,13 +367,29 @@ fn bale_value() -> i64 {
     }
 }
 
-/// The bales the agent's miners carry (`Storage`).
-fn cargo() -> i64 {
-    let mut total = 0;
+/// The bales the agent's miners unloaded since the last call: what each
+/// miner's own cargo (`Storage`) lost, so one miner digging cannot hide
+/// another's unloading. Records each miner's cargo for the next call.
+fn unloaded() -> i64 {
+    let mut seen = [(NO_HANDLE, 0i64); MINERS];
+    let mut tracked = 0;
+    let mut unloaded = 0;
     each(seat(), Some(techno("CMIN")), |miner| {
-        total += vera20k_sdk::get(miner, Prop::Storage).unwrap_or(0);
+        if tracked == MINERS {
+            return;
+        }
+        let bales = vera20k_sdk::get(miner, Prop::Storage).unwrap_or(0);
+        if let Some(slot) = (0..MINERS).find(|&slot| ld(&MINER_CARGO[2 * slot]) == miner.0) {
+            unloaded += (ld(&MINER_CARGO[2 * slot + 1]) - bales).max(0);
+        }
+        seen[tracked] = (miner.0, bales);
+        tracked += 1;
     });
-    total
+    for (slot, (handle, bales)) in seen.into_iter().enumerate() {
+        st(&MINER_CARGO[2 * slot], handle);
+        st(&MINER_CARGO[2 * slot + 1], bales);
+    }
+    unloaded
 }
 
 /// The agent's combat units: its GIs.
@@ -482,7 +501,7 @@ fn tick() {
         st(&OWN, own_units());
         st(&FOES, foes());
         st(&BALE_VALUE, bale_value());
-        st(&CARGO, cargo());
+        unloaded();
         let _ = Action::set_score(seat(), 0);
         return;
     }
@@ -524,10 +543,8 @@ fn tick() {
             // loses is worth the ore's `Value=`. Selling, refunds and what
             // production spends move the money but unload nothing, so the
             // money itself is not the tally. No miner dies in this game, so
-            // cargo falls only by unloading.
-            let cargo = cargo();
-            score += (ld(&CARGO) - cargo).max(0) * ld(&BALE_VALUE);
-            st(&CARGO, cargo);
+            // a miner's cargo falls only by unloading.
+            score += unloaded() * ld(&BALE_VALUE);
         }
         Game::BuildGIs => {
             score = own_units();

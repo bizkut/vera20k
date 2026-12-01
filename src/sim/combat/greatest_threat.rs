@@ -3871,7 +3871,11 @@ mod tests {
             .iter()
             .zip(&verdicts)
             .filter_map(|(&id, verdict)| Some((verdict.as_ref()?.score?, id)))
-            .max_by_key(|&(score, _)| score)
+            // The scan keeps the first of equal scores (strict `>`).
+            .fold(None, |best: Option<(i32, _)>, (score, id)| match best {
+                Some((top, _)) if top >= score => best,
+                _ => Some((score, id)),
+            })
             .map(|(_, id)| id);
         let pick = sim
             .greatest_threat_represented(

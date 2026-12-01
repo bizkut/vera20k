@@ -139,6 +139,9 @@ class SubprocVecEnv:
 
     def step(self, actions: Any) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray,
                                          list[dict[str, Any]]]:
+        actions = list(actions)
+        if len(actions) != len(self._workers):
+            raise ValueError(f'{len(actions)} actions for {len(self._workers)} environments')
         sent = []
         for worker, action in zip(self._workers, actions):
             try:
