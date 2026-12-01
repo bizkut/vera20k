@@ -33,7 +33,7 @@ pub(crate) struct Delivery {
     pub range: proto::ReportRange,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(crate) struct Reports {
     /// The number the next report takes.
     next: u64,

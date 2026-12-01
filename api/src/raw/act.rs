@@ -28,7 +28,7 @@ use super::{Reader, seat_view};
 use crate::proto;
 
 /// An action admitted at issue: the commands it becomes for the seat's house.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct CheckedAction {
     /// The action as sent, echoed in every result and the executed list.
     pub action: proto::Action,

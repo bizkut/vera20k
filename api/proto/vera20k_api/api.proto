@@ -30,6 +30,8 @@ message Request {
     RequestJoinGame join_game = 2;
     RequestRestartGame restart_game = 3;
     RequestLeaveGame leave_game = 5;
+    RequestQuickSave quick_save = 6;
+    RequestQuickLoad quick_load = 7;
     RequestQuit quit = 8;
 
     // During a match
@@ -46,10 +48,9 @@ message Request {
     RequestPing ping = 19;
     RequestDebug debug = 20;
   }
-  // start_replay 4, quick_save 6, quick_load 7, save_replay 15,
-  // replay_info 16, obs_action 21, map_command 22, save_state 23,
-  // load_state 24, generate_map 25.
-  reserved 4, 6, 7, 15, 16, 21, 22, 23, 24, 25;
+  // start_replay 4, save_replay 15, replay_info 16, obs_action 21,
+  // map_command 22, save_state 23, load_state 24, generate_map 25.
+  reserved 4, 15, 16, 21, 22, 23, 24, 25;
 
   // Echoed in the Response, so a client can check which request it answers.
   uint32 id = 97;
@@ -61,6 +62,8 @@ message Response {
     ResponseJoinGame join_game = 2;
     ResponseRestartGame restart_game = 3;
     ResponseLeaveGame leave_game = 5;
+    ResponseQuickSave quick_save = 6;
+    ResponseQuickLoad quick_load = 7;
     ResponseQuit quit = 8;
     ResponseGameInfo game_info = 9;
     ResponseObservation observation = 10;
@@ -73,7 +76,7 @@ message Response {
     ResponsePing ping = 19;
     ResponseDebug debug = 20;
   }
-  reserved 4, 6, 7, 15, 16, 21, 22, 23, 24, 25;
+  reserved 4, 15, 16, 21, 22, 23, 24, 25;
 
   uint32 id = 97;
   // Why the request has no response: it could not be read, it is not allowed
@@ -581,6 +584,28 @@ message ResponsePing {
   BuildInfo build = 1;
   // True when this connection is the administrator's.
   bool admin = 2;
+}
+
+// Administrator only, in a stepped match: keep the match as it stands now in
+// memory (RFC 0002 section 18), replacing an earlier quick save. Taken
+// between frames with no action staged. `quick_load` returns to it, and from
+// there the match continues exactly: the same actions reach the same state
+// hash at every frame.
+message RequestQuickSave {}
+
+message ResponseQuickSave {
+  uint64 game_loop = 1;
+  uint64 state_hash = 2;
+}
+
+// Administrator only: return to the quick save, which stays for another
+// load. The seat's actions and reports return to where they were; the seat
+// reads an observation before it may act again.
+message RequestQuickLoad {}
+
+message ResponseQuickLoad {
+  uint64 game_loop = 1;
+  uint64 state_hash = 2;
 }
 
 // Administrator only, and only in a match created with `allow_debug`. The

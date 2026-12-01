@@ -88,11 +88,13 @@ SCORE_TYPE_ECONOMY: ScoreType
 SCORE_TYPE_CURRICULUM: ScoreType
 
 class Request(_message.Message):
-    __slots__ = ("create_game", "join_game", "restart_game", "leave_game", "quit", "game_info", "observation", "action", "step", "data", "query", "available_maps", "save_map", "ping", "debug", "id")
+    __slots__ = ("create_game", "join_game", "restart_game", "leave_game", "quick_save", "quick_load", "quit", "game_info", "observation", "action", "step", "data", "query", "available_maps", "save_map", "ping", "debug", "id")
     CREATE_GAME_FIELD_NUMBER: _ClassVar[int]
     JOIN_GAME_FIELD_NUMBER: _ClassVar[int]
     RESTART_GAME_FIELD_NUMBER: _ClassVar[int]
     LEAVE_GAME_FIELD_NUMBER: _ClassVar[int]
+    QUICK_SAVE_FIELD_NUMBER: _ClassVar[int]
+    QUICK_LOAD_FIELD_NUMBER: _ClassVar[int]
     QUIT_FIELD_NUMBER: _ClassVar[int]
     GAME_INFO_FIELD_NUMBER: _ClassVar[int]
     OBSERVATION_FIELD_NUMBER: _ClassVar[int]
@@ -109,6 +111,8 @@ class Request(_message.Message):
     join_game: RequestJoinGame
     restart_game: RequestRestartGame
     leave_game: RequestLeaveGame
+    quick_save: RequestQuickSave
+    quick_load: RequestQuickLoad
     quit: RequestQuit
     game_info: RequestGameInfo
     observation: RequestObservation
@@ -121,14 +125,16 @@ class Request(_message.Message):
     ping: RequestPing
     debug: RequestDebug
     id: int
-    def __init__(self, create_game: _Optional[_Union[RequestCreateGame, _Mapping]] = ..., join_game: _Optional[_Union[RequestJoinGame, _Mapping]] = ..., restart_game: _Optional[_Union[RequestRestartGame, _Mapping]] = ..., leave_game: _Optional[_Union[RequestLeaveGame, _Mapping]] = ..., quit: _Optional[_Union[RequestQuit, _Mapping]] = ..., game_info: _Optional[_Union[RequestGameInfo, _Mapping]] = ..., observation: _Optional[_Union[RequestObservation, _Mapping]] = ..., action: _Optional[_Union[_raw_pb2.RequestAction, _Mapping]] = ..., step: _Optional[_Union[RequestStep, _Mapping]] = ..., data: _Optional[_Union[_raw_pb2.RequestData, _Mapping]] = ..., query: _Optional[_Union[_raw_pb2.RequestQuery, _Mapping]] = ..., available_maps: _Optional[_Union[RequestAvailableMaps, _Mapping]] = ..., save_map: _Optional[_Union[RequestSaveMap, _Mapping]] = ..., ping: _Optional[_Union[RequestPing, _Mapping]] = ..., debug: _Optional[_Union[RequestDebug, _Mapping]] = ..., id: _Optional[int] = ...) -> None: ...
+    def __init__(self, create_game: _Optional[_Union[RequestCreateGame, _Mapping]] = ..., join_game: _Optional[_Union[RequestJoinGame, _Mapping]] = ..., restart_game: _Optional[_Union[RequestRestartGame, _Mapping]] = ..., leave_game: _Optional[_Union[RequestLeaveGame, _Mapping]] = ..., quick_save: _Optional[_Union[RequestQuickSave, _Mapping]] = ..., quick_load: _Optional[_Union[RequestQuickLoad, _Mapping]] = ..., quit: _Optional[_Union[RequestQuit, _Mapping]] = ..., game_info: _Optional[_Union[RequestGameInfo, _Mapping]] = ..., observation: _Optional[_Union[RequestObservation, _Mapping]] = ..., action: _Optional[_Union[_raw_pb2.RequestAction, _Mapping]] = ..., step: _Optional[_Union[RequestStep, _Mapping]] = ..., data: _Optional[_Union[_raw_pb2.RequestData, _Mapping]] = ..., query: _Optional[_Union[_raw_pb2.RequestQuery, _Mapping]] = ..., available_maps: _Optional[_Union[RequestAvailableMaps, _Mapping]] = ..., save_map: _Optional[_Union[RequestSaveMap, _Mapping]] = ..., ping: _Optional[_Union[RequestPing, _Mapping]] = ..., debug: _Optional[_Union[RequestDebug, _Mapping]] = ..., id: _Optional[int] = ...) -> None: ...
 
 class Response(_message.Message):
-    __slots__ = ("create_game", "join_game", "restart_game", "leave_game", "quit", "game_info", "observation", "action", "step", "data", "query", "available_maps", "save_map", "ping", "debug", "id", "error", "status")
+    __slots__ = ("create_game", "join_game", "restart_game", "leave_game", "quick_save", "quick_load", "quit", "game_info", "observation", "action", "step", "data", "query", "available_maps", "save_map", "ping", "debug", "id", "error", "status")
     CREATE_GAME_FIELD_NUMBER: _ClassVar[int]
     JOIN_GAME_FIELD_NUMBER: _ClassVar[int]
     RESTART_GAME_FIELD_NUMBER: _ClassVar[int]
     LEAVE_GAME_FIELD_NUMBER: _ClassVar[int]
+    QUICK_SAVE_FIELD_NUMBER: _ClassVar[int]
+    QUICK_LOAD_FIELD_NUMBER: _ClassVar[int]
     QUIT_FIELD_NUMBER: _ClassVar[int]
     GAME_INFO_FIELD_NUMBER: _ClassVar[int]
     OBSERVATION_FIELD_NUMBER: _ClassVar[int]
@@ -147,6 +153,8 @@ class Response(_message.Message):
     join_game: ResponseJoinGame
     restart_game: ResponseRestartGame
     leave_game: ResponseLeaveGame
+    quick_save: ResponseQuickSave
+    quick_load: ResponseQuickLoad
     quit: ResponseQuit
     game_info: ResponseGameInfo
     observation: ResponseObservation
@@ -161,7 +169,7 @@ class Response(_message.Message):
     id: int
     error: _containers.RepeatedScalarFieldContainer[str]
     status: Status
-    def __init__(self, create_game: _Optional[_Union[ResponseCreateGame, _Mapping]] = ..., join_game: _Optional[_Union[ResponseJoinGame, _Mapping]] = ..., restart_game: _Optional[_Union[ResponseRestartGame, _Mapping]] = ..., leave_game: _Optional[_Union[ResponseLeaveGame, _Mapping]] = ..., quit: _Optional[_Union[ResponseQuit, _Mapping]] = ..., game_info: _Optional[_Union[ResponseGameInfo, _Mapping]] = ..., observation: _Optional[_Union[ResponseObservation, _Mapping]] = ..., action: _Optional[_Union[_raw_pb2.ResponseAction, _Mapping]] = ..., step: _Optional[_Union[ResponseStep, _Mapping]] = ..., data: _Optional[_Union[_raw_pb2.ResponseData, _Mapping]] = ..., query: _Optional[_Union[_raw_pb2.ResponseQuery, _Mapping]] = ..., available_maps: _Optional[_Union[ResponseAvailableMaps, _Mapping]] = ..., save_map: _Optional[_Union[ResponseSaveMap, _Mapping]] = ..., ping: _Optional[_Union[ResponsePing, _Mapping]] = ..., debug: _Optional[_Union[ResponseDebug, _Mapping]] = ..., id: _Optional[int] = ..., error: _Optional[_Iterable[str]] = ..., status: _Optional[_Union[Status, str]] = ...) -> None: ...
+    def __init__(self, create_game: _Optional[_Union[ResponseCreateGame, _Mapping]] = ..., join_game: _Optional[_Union[ResponseJoinGame, _Mapping]] = ..., restart_game: _Optional[_Union[ResponseRestartGame, _Mapping]] = ..., leave_game: _Optional[_Union[ResponseLeaveGame, _Mapping]] = ..., quick_save: _Optional[_Union[ResponseQuickSave, _Mapping]] = ..., quick_load: _Optional[_Union[ResponseQuickLoad, _Mapping]] = ..., quit: _Optional[_Union[ResponseQuit, _Mapping]] = ..., game_info: _Optional[_Union[ResponseGameInfo, _Mapping]] = ..., observation: _Optional[_Union[ResponseObservation, _Mapping]] = ..., action: _Optional[_Union[_raw_pb2.ResponseAction, _Mapping]] = ..., step: _Optional[_Union[ResponseStep, _Mapping]] = ..., data: _Optional[_Union[_raw_pb2.ResponseData, _Mapping]] = ..., query: _Optional[_Union[_raw_pb2.ResponseQuery, _Mapping]] = ..., available_maps: _Optional[_Union[ResponseAvailableMaps, _Mapping]] = ..., save_map: _Optional[_Union[ResponseSaveMap, _Mapping]] = ..., ping: _Optional[_Union[ResponsePing, _Mapping]] = ..., debug: _Optional[_Union[ResponseDebug, _Mapping]] = ..., id: _Optional[int] = ..., error: _Optional[_Iterable[str]] = ..., status: _Optional[_Union[Status, str]] = ...) -> None: ...
 
 class PlayerSetup(_message.Message):
     __slots__ = ("type", "name", "country", "color", "start_position", "team", "difficulty")
@@ -628,6 +636,30 @@ class ResponsePing(_message.Message):
     build: BuildInfo
     admin: bool
     def __init__(self, build: _Optional[_Union[BuildInfo, _Mapping]] = ..., admin: _Optional[bool] = ...) -> None: ...
+
+class RequestQuickSave(_message.Message):
+    __slots__ = ()
+    def __init__(self) -> None: ...
+
+class ResponseQuickSave(_message.Message):
+    __slots__ = ("game_loop", "state_hash")
+    GAME_LOOP_FIELD_NUMBER: _ClassVar[int]
+    STATE_HASH_FIELD_NUMBER: _ClassVar[int]
+    game_loop: int
+    state_hash: int
+    def __init__(self, game_loop: _Optional[int] = ..., state_hash: _Optional[int] = ...) -> None: ...
+
+class RequestQuickLoad(_message.Message):
+    __slots__ = ()
+    def __init__(self) -> None: ...
+
+class ResponseQuickLoad(_message.Message):
+    __slots__ = ("game_loop", "state_hash")
+    GAME_LOOP_FIELD_NUMBER: _ClassVar[int]
+    STATE_HASH_FIELD_NUMBER: _ClassVar[int]
+    game_loop: int
+    state_hash: int
+    def __init__(self, game_loop: _Optional[int] = ..., state_hash: _Optional[int] = ...) -> None: ...
 
 class RequestDebug(_message.Message):
     __slots__ = ("debug",)

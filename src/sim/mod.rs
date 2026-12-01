@@ -243,6 +243,7 @@ pub mod ai_buildable;
 pub(crate) mod ai_team_creation;
 pub(crate) mod ai_unit_choice;
 pub(crate) mod naval_base_placement;
+pub mod checkpoint; // in-memory match checkpoints that continue exactly (RFC 0002 section 18)
 pub mod debug_service; // host debug commands as recorded service inputs (RFC 0002 section 16)
 pub mod replay;
 #[cfg(all(test, tests_sim_p_s))]

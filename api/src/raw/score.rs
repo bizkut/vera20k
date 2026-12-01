@@ -37,7 +37,7 @@ use crate::proto;
 const GAME_MINUTE_FRAMES: u64 = 900;
 
 /// The server's score bookkeeping for one seat since its match started.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(crate) struct ScoreBook {
     killed_value_units: i64,
     killed_value_structures: i64,

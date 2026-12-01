@@ -599,6 +599,14 @@ impl<'de> serde::Deserialize<'de> for ExtModules {
     }
 }
 
+/// What [`ExtModules::checkpoint`] keeps.
+pub(crate) struct ModuleCheckpoint {
+    saved: Vec<u8>,
+    controller: bool,
+    log: Vec<String>,
+    outbox: ClientOutbox,
+}
+
 /// The presentation copy excludes module state (RFC 15.1, item 8).
 /// A copy holds no module, only the variable declarations: the world copy
 /// drawing reads while the simulation ticks elsewhere
@@ -614,6 +622,39 @@ impl Clone for ExtModules {
 }
 
 impl ExtModules {
+    /// The modules as an in-memory checkpoint keeps them
+    /// (`sim::checkpoint`, RFC 0002 section 18): their save form, the one a
+    /// save game writes (each module's bytes, memory, globals and RNG), plus
+    /// what a running match holds that a save leaves to the load: the
+    /// controller switch, the log, and the client outbox not yet taken (a
+    /// debug `CreateObject` between frames leaves its `Birth` there). Taken
+    /// between frames, when the per-frame counters a save leaves out are at
+    /// rest.
+    pub(crate) fn checkpoint(&self) -> Result<ModuleCheckpoint, String> {
+        if !self.pending.is_empty() {
+            return Err("modules read from a save are not instantiated yet".into());
+        }
+        let saved = crate::util::save_codec::serialize(self)
+            .map_err(|error| format!("the modules could not be saved: {error}"))?;
+        Ok(ModuleCheckpoint {
+            saved,
+            controller: self.controller,
+            log: self.log.clone(),
+            outbox: self.client_outbox.clone(),
+        })
+    }
+
+    /// The modules of `checkpoint`, waiting for [`restore_ext_modules`] to
+    /// instantiate them, as a save's are.
+    pub(crate) fn from_checkpoint(checkpoint: &ModuleCheckpoint) -> Result<Self, String> {
+        let mut modules: Self = crate::util::save_codec::deserialize(&checkpoint.saved)
+            .map_err(|error| format!("the saved modules could not be read: {error}"))?;
+        modules.controller = checkpoint.controller;
+        modules.log = checkpoint.log.clone();
+        modules.client_outbox = checkpoint.outbox.clone();
+        Ok(modules)
+    }
+
     /// What a fork of the world holds (`world::fork`): no module. A live
     /// instance cannot be copied, so a turn on a fork must not call one; the
     /// forked object pass runs only while no module is loaded.

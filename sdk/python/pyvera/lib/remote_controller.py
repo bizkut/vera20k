@@ -307,6 +307,17 @@ class RemoteController:
         request = raw_pb2.RequestQuery(queries=list(queries))
         return self._client.send(query=request)
 
+    @valid_status(pb.STATUS_IN_GAME, pb.STATUS_ENDED)
+    def quick_save(self) -> pb.ResponseQuickSave:
+        """Keep the match as it stands in the server's memory (administrator,
+        stepped match, no action staged)."""
+        return self._client.send(quick_save=pb.RequestQuickSave())
+
+    @valid_status(pb.STATUS_IN_GAME, pb.STATUS_ENDED)
+    def quick_load(self) -> pb.ResponseQuickLoad:
+        """Return to the quick save; the seat observes before it acts."""
+        return self._client.send(quick_load=pb.RequestQuickLoad())
+
     def debug(self, commands: Iterable[pb.DebugCommand]) -> pb.ResponseDebug:
         return self._client.send(debug=pb.RequestDebug(debug=list(commands)))
 

@@ -14,6 +14,7 @@ use super::act::{CheckedAction, command_unit, refusal_code};
 use crate::proto;
 
 /// One sealed action whose commands are not all executed yet.
+#[derive(Clone)]
 struct InFlight {
     action: proto::Action,
     /// The seat's objects the order named, as checked at issue.
@@ -26,12 +27,13 @@ struct InFlight {
 }
 
 /// One command sent to the game, waiting for its verdict.
+#[derive(Clone)]
 struct SentCommand {
     envelope: CommandEnvelope,
     action: usize,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(crate) struct ActionLedger {
     staged: Vec<CheckedAction>,
     in_flight: Vec<Option<InFlight>>,
@@ -41,6 +43,11 @@ pub(crate) struct ActionLedger {
 }
 
 impl ActionLedger {
+    /// Whether actions wait for the seat's next step.
+    pub(crate) fn has_staged(&self) -> bool {
+        !self.staged.is_empty()
+    }
+
     /// Keep a batch checked at issue until the seat's next step.
     pub(crate) fn stage(&mut self, actions: Vec<CheckedAction>) {
         self.staged.extend(actions);

@@ -106,7 +106,7 @@ fn gated_record(view: &ClientView<'_>, record: [u8; EventRecord::SIZE]) -> [u8; 
 }
 
 /// The frame output for client modules, oldest first.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct ClientOutbox {
     pub notifies: Vec<ClientNotify>,
     pub sim_events: Vec<ClientSimEvent>,

@@ -52,6 +52,7 @@ const RECORD_X: usize = 96;
 const RECORD_Y: usize = 100;
 
 /// One object the seat could read at the previous call.
+#[derive(Clone)]
 struct SeenObject {
     /// The object's tag; entries are ascending by it.
     tag: u64,
@@ -62,7 +63,7 @@ struct SeenObject {
 }
 
 /// What the seat's events need from one frame to the next.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(crate) struct EventState {
     /// The objects the seat could read at the previous call, ascending by
     /// tag. An object that leaves the seat's sight is forgotten, as the

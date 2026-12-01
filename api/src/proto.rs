@@ -1605,7 +1605,7 @@ pub struct Request {
     pub id: u32,
     #[prost(
         oneof = "request::Request",
-        tags = "1, 2, 3, 5, 8, 9, 10, 11, 12, 13, 14, 17, 18, 19, 20"
+        tags = "1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 17, 18, 19, 20"
     )]
     pub request: ::core::option::Option<request::Request>,
 }
@@ -1622,6 +1622,10 @@ pub mod request {
         RestartGame(super::RequestRestartGame),
         #[prost(message, tag = "5")]
         LeaveGame(super::RequestLeaveGame),
+        #[prost(message, tag = "6")]
+        QuickSave(super::RequestQuickSave),
+        #[prost(message, tag = "7")]
+        QuickLoad(super::RequestQuickLoad),
         #[prost(message, tag = "8")]
         Quit(super::RequestQuit),
         /// During a match
@@ -1666,7 +1670,7 @@ pub struct Response {
     pub status: i32,
     #[prost(
         oneof = "response::Response",
-        tags = "1, 2, 3, 5, 8, 9, 10, 11, 12, 13, 14, 17, 18, 19, 20"
+        tags = "1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 17, 18, 19, 20"
     )]
     pub response: ::core::option::Option<response::Response>,
 }
@@ -1682,6 +1686,10 @@ pub mod response {
         RestartGame(super::ResponseRestartGame),
         #[prost(message, tag = "5")]
         LeaveGame(super::ResponseLeaveGame),
+        #[prost(message, tag = "6")]
+        QuickSave(super::ResponseQuickSave),
+        #[prost(message, tag = "7")]
+        QuickLoad(super::ResponseQuickLoad),
         #[prost(message, tag = "8")]
         Quit(super::ResponseQuit),
         #[prost(message, tag = "9")]
@@ -2407,6 +2415,32 @@ pub struct ResponsePing {
     /// True when this connection is the administrator's.
     #[prost(bool, tag = "2")]
     pub admin: bool,
+}
+/// Administrator only, in a stepped match: keep the match as it stands now in
+/// memory (RFC 0002 section 18), replacing an earlier quick save. Taken
+/// between frames with no action staged. `quick_load` returns to it, and from
+/// there the match continues exactly: the same actions reach the same state
+/// hash at every frame.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct RequestQuickSave {}
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ResponseQuickSave {
+    #[prost(uint64, tag = "1")]
+    pub game_loop: u64,
+    #[prost(uint64, tag = "2")]
+    pub state_hash: u64,
+}
+/// Administrator only: return to the quick save, which stays for another
+/// load. The seat's actions and reports return to where they were; the seat
+/// reads an observation before it may act again.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct RequestQuickLoad {}
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ResponseQuickLoad {
+    #[prost(uint64, tag = "1")]
+    pub game_loop: u64,
+    #[prost(uint64, tag = "2")]
+    pub state_hash: u64,
 }
 /// Administrator only, and only in a match created with `allow_debug`. The
 /// commands apply in order, between frames, each as a recorded service input

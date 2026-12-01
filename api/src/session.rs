@@ -128,6 +128,7 @@ struct Seat {
 }
 
 /// Why and how a match stopped.
+#[derive(Clone)]
 struct End {
     reason: proto::EndReason,
     results: Vec<proto::PlayerResult>,
@@ -170,6 +171,20 @@ struct Game {
     /// What the seat's event stream remembers between frames.
     events: EventState,
     /// The seat's score bookkeeping (RFC 0002 section 13).
+    score: ScoreBook,
+    /// The quick save (RFC 0002 section 18).
+    quick_save: Option<QuickSave>,
+    /// Set by `quick_load`: the seat reads an observation before it acts.
+    observe_first: bool,
+}
+
+/// The match and the seat's bookkeeping as they stood at a quick save.
+struct QuickSave {
+    world: vera20k_core::sim::checkpoint::SimCheckpoint,
+    end: Option<End>,
+    ledger: ActionLedger,
+    reports: Reports,
+    events: EventState,
     score: ScoreBook,
 }
 
@@ -333,6 +348,18 @@ impl Session {
                     return Handled::Reply(self.needs_admin(id, "debug"));
                 }
                 self.debug(id, &request)
+            }
+            request::Request::QuickSave(_) => {
+                if !admin {
+                    return Handled::Reply(self.needs_admin(id, "quick_save"));
+                }
+                self.quick_save(id)
+            }
+            request::Request::QuickLoad(_) => {
+                if !admin {
+                    return Handled::Reply(self.needs_admin(id, "quick_load"));
+                }
+                self.quick_load(id)
             }
         };
         Handled::Reply(reply)
@@ -717,6 +744,8 @@ impl Session {
             reports: Reports::default(),
             events: EventState::default(),
             score: ScoreBook::default(),
+            quick_save: None,
+            observe_first: false,
         })
     }
 
@@ -906,6 +935,12 @@ impl Session {
         if game.seat.connection != Some(connection) {
             return self.refuse(id, "action needs a seat's connection");
         }
+        if game.observe_first {
+            return self.refuse(
+                id,
+                "the match returned to its quick save: read an observation before acting",
+            );
+        }
         let result =
             match raw::act::check_actions(&game.scenario, game.seat.player_id, &request.actions) {
                 Ok(checked) => {
@@ -1094,6 +1129,65 @@ impl Session {
                 ))
             }
         }
+    }
+
+    /// `quick_save` (RFC 0002 section 18): the match between frames, with no
+    /// action staged, kept in memory with the seat's bookkeeping.
+    fn quick_save(&mut self, id: u32) -> proto::Response {
+        let Some(game) = &mut self.game else {
+            return self.wrong_status(id, "quick_save");
+        };
+        if game.setup.realtime {
+            return self.refuse(id, "a realtime match cannot be quick saved");
+        }
+        if game.ledger.has_staged() {
+            return self.refuse(id, "quick_save needs no action staged: step first");
+        }
+        let world = match game.scenario.sim().checkpoint() {
+            Ok(world) => world,
+            Err(why) => return self.refuse(id, format!("the match cannot be saved: {why}")),
+        };
+        let saved = proto::ResponseQuickSave {
+            game_loop: world.tick(),
+            state_hash: world.state_hash(),
+        };
+        game.quick_save = Some(QuickSave {
+            world,
+            end: game.end.clone(),
+            ledger: game.ledger.clone(),
+            reports: game.reports.clone(),
+            events: game.events.clone(),
+            score: game.score.clone(),
+        });
+        self.reply(id, response::Response::QuickSave(saved))
+    }
+
+    /// `quick_load`: back to the quick save, which stays for another load.
+    fn quick_load(&mut self, id: u32) -> proto::Response {
+        let Some(game) = &mut self.game else {
+            return self.wrong_status(id, "quick_load");
+        };
+        let Some(saved) = &game.quick_save else {
+            return self.refuse(id, "this match has no quick save");
+        };
+        let world = match saved.world.restore() {
+            Ok(world) => world,
+            Err(why) => {
+                return self.refuse(id, format!("the quick save cannot be restored: {why}"));
+            }
+        };
+        game.scenario.runtime.simulation = world;
+        game.end = saved.end.clone();
+        game.ledger = saved.ledger.clone();
+        game.reports = saved.reports.clone();
+        game.events = saved.events.clone();
+        game.score = saved.score.clone();
+        game.observe_first = true;
+        let loaded = proto::ResponseQuickLoad {
+            game_loop: saved.world.tick(),
+            state_hash: saved.world.state_hash(),
+        };
+        self.reply(id, response::Response::QuickLoad(loaded))
     }
 
     /// `RequestDebug` (RFC 0002 section 16): each command in order, between
@@ -1365,6 +1459,7 @@ impl Game {
             common.color = self.seat_color();
         }
         let delivery = if seat {
+            self.observe_first = false;
             self.reports.deliver()
         } else {
             Delivery::default()
@@ -2054,6 +2149,129 @@ mod tests {
                 "{:?}",
                 refused.error
             );
+        });
+    }
+
+    /// `checkpoint_test` (RFC 0002 QA plan): a quick save taken with a
+    /// delayed order in flight and a debug-created unit's events not yet
+    /// delivered continues exactly: after `quick_load`, the same steps reach
+    /// the same state hash at every frame and the same observations, and
+    /// the seat must observe before it acts.
+    #[test]
+    #[ignore = "requires the retail install: plays the first frames of a stock map"]
+    fn a_quick_load_continues_to_the_same_hash_at_every_frame() {
+        use proto::debug_command::Command;
+        on_game_stack(|| {
+            const DELAY: u32 = 6;
+            const FRAMES: usize = 90;
+            let mut session = session(&retail_dir());
+            let request::Request::CreateGame(mut create) = skirmish(11) else {
+                unreachable!()
+            };
+            create.action_delay_frames = DELAY;
+            let Some(response::Response::CreateGame(created)) =
+                send(&mut session, true, request::Request::CreateGame(create)).response
+            else {
+                panic!("create_game was refused");
+            };
+            let join = request::Request::JoinGame(proto::RequestJoinGame {
+                seat_token: created.seat_tokens[0].clone(),
+            });
+            let Some(response::Response::JoinGame(joined)) =
+                send(&mut session, false, join).response
+            else {
+                panic!("join_game was refused");
+            };
+            step(&mut session, 20);
+            let raw = observe(&mut session).observation.unwrap().raw_data.unwrap();
+            let mcv = raw
+                .units
+                .iter()
+                .find(|unit| matches!(unit.unit_type.as_str(), "AMCV" | "SMCV" | "PCV"))
+                .expect("the seat's MCV");
+            let deploy = proto::Action {
+                action_id: 5,
+                action: Some(proto::action::Action::Order(proto::ActionRawOrder {
+                    command: 6,
+                    unit_tags: vec![mcv.tag],
+                    ..Default::default()
+                })),
+            };
+            send(
+                &mut session,
+                false,
+                request::Request::Action(proto::RequestAction {
+                    actions: vec![deploy],
+                }),
+            );
+            // Seals the order for a frame after the quick save.
+            step(&mut session, 1);
+            let create_unit = request::Request::Debug(proto::RequestDebug {
+                debug: vec![proto::DebugCommand {
+                    command: Some(Command::CreateUnit(proto::DebugCreateUnit {
+                        r#type: "E1".into(),
+                        player_id: joined.player_id,
+                        cell: mcv.cell,
+                        count: 3,
+                    })),
+                }],
+            });
+            send(&mut session, true, create_unit);
+            let Some(response::Response::QuickSave(saved)) = send(
+                &mut session,
+                true,
+                request::Request::QuickSave(proto::RequestQuickSave {}),
+            )
+            .response
+            else {
+                panic!("quick_save was refused");
+            };
+
+            let mut play = |session: &mut Session| {
+                let mut hashes = Vec::with_capacity(FRAMES);
+                let mut observations = Vec::with_capacity(FRAMES);
+                for _ in 0..FRAMES {
+                    step(session, 1);
+                    hashes.push(state_hash(session));
+                    observations.push(observe(session));
+                }
+                (hashes, observations)
+            };
+            let (hashes, observations) = play(&mut session);
+            assert!(
+                observations
+                    .iter()
+                    .any(|observation| !observation.actions.is_empty()),
+                "the order in flight executes after the save"
+            );
+
+            let Some(response::Response::QuickLoad(loaded)) = send(
+                &mut session,
+                true,
+                request::Request::QuickLoad(proto::RequestQuickLoad {}),
+            )
+            .response
+            else {
+                panic!("quick_load was refused");
+            };
+            assert_eq!(
+                (loaded.game_loop, loaded.state_hash),
+                (saved.game_loop, saved.state_hash)
+            );
+            let refused = send(
+                &mut session,
+                false,
+                request::Request::Action(proto::RequestAction { actions: vec![] }),
+            );
+            assert!(
+                refused.error[0].contains("observation"),
+                "{:?}",
+                refused.error
+            );
+            assert_eq!(state_hash(&mut session), saved.state_hash);
+            let (again, again_observations) = play(&mut session);
+            assert_eq!(again, hashes, "every frame hashes as before the load");
+            assert_eq!(again_observations, observations);
         });
     }
 }
