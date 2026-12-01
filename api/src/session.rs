@@ -6327,6 +6327,10 @@ mod tests {
                 request::Request::LeaveGame(proto::RequestLeaveGame {}),
             );
             start_replay(&mut session, saved.data, Some(first));
+            // Both deploys are admitted on the first frame and execute
+            // MaxAhead frames later: switch while they are pending.
+            step(&mut session, 1);
+            assert!(observe_on(&mut session, ADMIN).actions.is_empty());
             let result = obs_action_on(&mut session, ADMIN, vec![perspective(second)]);
             assert_eq!(
                 code(&result[0]),

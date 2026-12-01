@@ -525,20 +525,17 @@ impl Session {
                     break;
                 }
                 let playback = game.playback.as_mut().expect("a replay");
-                let observed = playback.observed;
                 // The labels of the commands this frame admits, read while
-                // the objects they name stand.
-                let houses = match observed {
-                    Some(_) => vec![game.seats[0].house],
-                    // Everyone's view: every house's labels.
-                    None => game
-                        .scenario
-                        .sim()
-                        .houses()
-                        .in_order()
-                        .map(|house| house.name())
-                        .collect(),
-                };
+                // the objects they name stand: every house's, so a later
+                // perspective switch finds the chosen house's admitted ones.
+                // Delivery keeps the observed house's.
+                let houses: Vec<_> = game
+                    .scenario
+                    .sim()
+                    .houses()
+                    .in_order()
+                    .map(|house| house.name())
+                    .collect();
                 playback.pending.extend(raw::labels::labels(
                     &game.scenario,
                     &houses,
@@ -584,6 +581,14 @@ impl Session {
                     .into_iter()
                     .partition(|label| label.game_loop <= reached);
                 playback.pending = later;
+                // The observed house's labels, as the perspective stands now.
+                let observed = playback.observed;
+                let labels: Vec<_> = labels
+                    .into_iter()
+                    .filter(|label: &proto::ExecutedAction| {
+                        observed.is_none() || label.player_id == observed
+                    })
+                    .collect();
                 if observed.is_some() {
                     game.keep_frame(0, &output, labels, Vec::new());
                 } else {
