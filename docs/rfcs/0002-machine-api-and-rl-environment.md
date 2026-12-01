@@ -1272,7 +1272,7 @@ and E8 for the topology that exists (one seat against computers); the exchange f
 | Playback | `headless_scenario::load_replay_start`, `ReplayPlayback` | The loader and cursor of `vera20k --replay-verify`; observations are built for the observed house as in a live match, or everyone's whole map |
 | Labels | `Simulation::command_label` (`ext_modules::orders`), `api/src/raw/labels.rs` | A command as the order table reads it for `Commanded`, now also with the row's plain value (factory kind, on-line switch); a windowed player's native record read by its header first (`decode_native_command_record`); labelled with the frame it executes, read before the frame that admits it; one label per click; cheer, resign and diplomacy as their actions; the strip's own mobile PLACE left out; the rest named `unrepresentable` |
 | Tools | `pyvera.bin.replay_info`, `pyvera.bin.replay_actions` | Replays to raw samples: a player's observation at a frame and the labels executed until the next |
-| LAN comparison | `vera20k --replay-verify-exchange <replay.json> --ra2-dir <retail-directory>` | Reconstructs LAN timing, stages recorded native commands by source with `SeatExchange::stage_record`, checks the policy's stamps and dispatch order, and compares recorded hashes |
+| LAN comparison | `vera20k --replay-verify-exchange <replay.json> --ra2-dir <retail-directory>` | Reconstructs transfer boundaries using the timing active at each boundary, stages native commands by source through `SeatExchange`, checks stamps and dispatch order, and compares recorded hashes |
 
 Tests: `an_api_match_replay_with_its_debug_commands_passes_the_games_verifier` (the API's replay,
 with a debug command, verified by `ReplayRunner::verify`, the code of `vera20k --replay-verify`;

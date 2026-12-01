@@ -1545,6 +1545,65 @@ impl crate::sim::world::NetworkCommandBoundary for ReplayNetworkBoundary {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ReplayExchangeTiming {
+    policy: crate::sim::command_queue::NetworkSendPolicy,
+    max_ahead: u32,
+}
+
+impl ReplayExchangeTiming {
+    fn from_session(session: &crate::sim::scenario_session::ScenarioSession) -> Result<Self> {
+        let ahead = session
+            .network_max_ahead_frames()
+            .context("replay has no recorded network timing")?;
+        let max_ahead = u32::try_from(ahead).context("replay has invalid network MaxAhead")?;
+        let policy = match session.network_command_timing() {
+            Some(timing) if timing.frame_send_rate().get() > 1 => {
+                crate::sim::command_queue::NetworkSendPolicy::FrameSendRate2 {
+                    frame_send_rate: std::num::NonZeroU32::from(timing.frame_send_rate()),
+                }
+            }
+            _ => crate::sim::command_queue::NetworkSendPolicy::EveryFrame,
+        };
+        Ok(Self { policy, max_ahead })
+    }
+
+    fn transfer_frame(self, execution: u32) -> Option<u32> {
+        let latest = execution.checked_sub(self.max_ahead)?;
+        let frame = match self.policy {
+            crate::sim::command_queue::NetworkSendPolicy::FrameSendRate2 { frame_send_rate } => {
+                latest / frame_send_rate.get() * frame_send_rate.get()
+            }
+            _ => latest,
+        };
+        (self.policy.should_send(frame)
+            && self.policy.execute_frame(frame, self.max_ahead) == execution)
+            .then_some(frame)
+    }
+}
+
+/// Timing changes take effect after the frame that dispatched the admitted
+/// TIMING record (EventClass::Execute4C800C), not when that record arrived.
+/// If MaxAhead drops, multiple boundaries can stamp the same record. The
+/// newest is chosen; their identical stamps do not distinguish them or change
+/// the replay hashes.
+fn exchange_transfer_frame(
+    timeline: &[(u32, ReplayExchangeTiming)],
+    execution: u32,
+) -> Result<u32> {
+    for (index, &(start, timing)) in timeline.iter().enumerate().rev() {
+        if let Some(frame) = timing.transfer_frame(execution) {
+            let end = timeline.get(index + 1).map(|row| row.0);
+            if frame >= start && end.is_none_or(|end| frame < end) {
+                return Ok(frame);
+            }
+        }
+    }
+    anyhow::bail!(
+        "recorded command execution frame {execution} cannot be stamped by the recorded send policy"
+    )
+}
+
 /// One playback cursor shared by headless verification and the normal client.
 /// Recorded admissions enter the sole SimRuntime transaction; rendering uses
 /// that transaction's output, without another Logic or command queue.
@@ -1781,6 +1840,8 @@ impl ReplayPlayback {
             entry.tick
         );
         let commands = if let Some((exchange, scheduled)) = &mut self.exchange {
+            let timing = ReplayExchangeTiming::from_session(runtime.simulation.session())?;
+            exchange.update_policy(timing.policy, timing.max_ahead);
             let frame = runtime.simulation.session().binary_frame();
             let mut expected = scheduled.remove(&frame).unwrap_or_default();
             for command in &expected {
@@ -1799,7 +1860,7 @@ impl ReplayPlayback {
                     .order()
                     .get(index)
                     .context("replay record source names an unknown house")?;
-                exchange.stage_record(house, record.clone(), command.execute_tick);
+                exchange.stage_source_record(house, source, record.clone(), command.execute_tick);
             }
             let transferred = exchange.take_frame(&runtime.simulation);
             // Execute_DoList (0x0064C380) scans one source at a time,
@@ -1955,20 +2016,32 @@ impl ReplayRunner {
             loaded.map.ini.content_hash(),
         )?;
         if through_exchange {
-            let session = loaded.runtime.simulation.session();
-            let max_ahead = session
-                .network_max_ahead_frames()
-                .context("replay has no recorded network timing")?;
-            let max_ahead =
-                u32::try_from(max_ahead).context("replay has invalid network MaxAhead")?;
-            let policy = match session.network_command_timing() {
-                Some(timing) if timing.frame_send_rate().get() > 1 => {
-                    crate::sim::command_queue::NetworkSendPolicy::FrameSendRate2 {
-                        frame_send_rate: std::num::NonZeroU32::from(timing.frame_send_rate()),
-                    }
+            // Replay once through the ordinary dispatcher to obtain the actual
+            // admitted timing at every boundary, including rejected updates and
+            // DoList retiming. Then reconstruct transfers against that history.
+            let mut timeline = Vec::new();
+            while playback.can_advance() {
+                let session = loaded.runtime.simulation.session();
+                let timing = ReplayExchangeTiming::from_session(session)?;
+                if timeline
+                    .last()
+                    .is_none_or(|&(_, previous)| previous != timing)
+                {
+                    timeline.push((session.binary_frame(), timing));
                 }
-                _ => crate::sim::command_queue::NetworkSendPolicy::EveryFrame,
-            };
+                playback.advance(
+                    &mut loaded.runtime,
+                    &mut crate::sim::world::FrameEffects::empty(),
+                )?;
+            }
+            playback.verification(&loaded.runtime)?;
+            if timeline.is_empty() {
+                timeline.push((
+                    loaded.runtime.simulation.session().binary_frame(),
+                    ReplayExchangeTiming::from_session(loaded.runtime.simulation.session())?,
+                ));
+            }
+            let initial = timeline[0].1;
             let mut scheduled = std::collections::BTreeMap::<u32, Vec<CommandEnvelope>>::new();
             for entry in &replay.ticks {
                 for command in &entry.commands {
@@ -1977,25 +2050,20 @@ impl ReplayRunner {
                     };
                     let execution = u32::try_from(record.frame_stamp())
                         .context("negative recorded command frame")?;
-                    let latest = execution
-                        .checked_sub(max_ahead)
-                        .context("recorded command precedes MaxAhead")?;
-                    let frame = match policy {
-                        crate::sim::command_queue::NetworkSendPolicy::FrameSendRate2 {
-                            frame_send_rate,
-                        } => latest / frame_send_rate.get() * frame_send_rate.get(),
-                        _ => latest,
-                    };
-                    anyhow::ensure!(
-                        policy.should_send(frame)
-                            && policy.execute_frame(frame, max_ahead) == execution,
-                        "recorded command execution frame {execution} cannot be stamped by the recorded send policy"
-                    );
+                    let frame = exchange_transfer_frame(&timeline, execution)?;
                     scheduled.entry(frame).or_default().push(command.clone());
                 }
             }
+            loaded = crate::headless_scenario::load_replay_start(retail_dir, map_file, startup)?;
+            loaded.runtime.simulation.prepare_for_play();
+            playback = ReplayPlayback::prepare(
+                &mut loaded.runtime,
+                std::sync::Arc::new(replay.clone()),
+                &loaded.source,
+                loaded.map.ini.content_hash(),
+            )?;
             playback.exchange = Some((
-                crate::sim::seat_exchange::SeatExchange::new(policy, max_ahead),
+                crate::sim::seat_exchange::SeatExchange::new(initial.policy, initial.max_ahead),
                 scheduled,
             ));
         }
@@ -2236,6 +2304,136 @@ mod authored_lockstep_tests;
 #[cfg(all(test, tests_sim_p_s))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exchange_playback_follows_active_session_timing() {
+        let mut sim = Simulation::with_seed(73);
+        let old = ReplayExchangeTiming {
+            policy: crate::sim::command_queue::NetworkSendPolicy::EveryFrame,
+            max_ahead: 10,
+        };
+        let new = ReplayExchangeTiming {
+            policy: crate::sim::command_queue::NetworkSendPolicy::FrameSendRate2 {
+                frame_send_rate: std::num::NonZeroU32::new(5).unwrap(),
+            },
+            max_ahead: 20,
+        };
+        assert_eq!(
+            exchange_transfer_frame(&[(0, old), (11, new)], 35).unwrap(),
+            15
+        );
+        let house = sim.interner.intern("Human");
+        sim.houses
+            .register(crate::sim::house_state::HouseState::new(
+                house, 0, None, true, 0, 10,
+            ));
+        sim.session
+            .set_game_mode(crate::sim::scenario_session::ScenarioGameMode::Lan);
+        sim.session.install_network_timing(10);
+        sim.session
+            .install_network_command_timing(0, std::num::NonZeroU8::new(1).unwrap(), [0]);
+        let update = crate::sim::command::TimingRecord {
+            house_id: 0,
+            frame: 0,
+            frames_per_second: 45,
+            max_ahead: 20,
+            frame_send_rate: std::num::NonZeroU8::new(5).unwrap(),
+        }
+        .encode()
+        .unwrap();
+        assert!(
+            sim.session
+                .apply_network_timing_record(&update, &mut Default::default(), Some(0),)
+        );
+        let record = CommandRecord::encode(0, 0, 20, &[]).unwrap();
+        let command = CommandEnvelope::synchronized(record, 0);
+        let mut log = ReplayLog::new(ReplayHeader {
+            version: REPLAY_VERSION,
+            tick_hz: 45,
+            seed: 73,
+            map_name: sim.session().map_name().to_owned(),
+            rules_hash: 0,
+            pixel_conversion_bounds: sim.session().pixel_conversion_bounds(),
+        });
+        log.record_tick(1, Vec::new(), None);
+        let mut runtime = crate::sim::runtime::SimRuntime::from_simulation(sim);
+        let mut playback =
+            ReplayPlayback::from_runtime(&mut runtime, std::sync::Arc::new(log), 22).unwrap();
+        playback.exchange = Some((
+            crate::sim::seat_exchange::SeatExchange::new(
+                crate::sim::command_queue::NetworkSendPolicy::EveryFrame,
+                10,
+            ),
+            [(0, vec![command])].into_iter().collect(),
+        ));
+        playback
+            .advance(&mut runtime, &mut crate::sim::world::FrameEffects::empty())
+            .unwrap();
+    }
+
+    #[test]
+    fn exchange_playback_preserves_shared_house_sources() {
+        let mut sim = Simulation::with_seed(73);
+        let house = sim.interner.intern("Human");
+        sim.houses
+            .register(crate::sim::house_state::HouseState::new(
+                house, 0, None, true, 0, 10,
+            ));
+        sim.session
+            .set_game_mode(crate::sim::scenario_session::ScenarioGameMode::Lan);
+        sim.session.install_network_timing(10);
+        sim.session
+            .install_shared_house_sources(vec![0, 0], Some(0));
+        let mut exchange = crate::sim::seat_exchange::SeatExchange::new(
+            crate::sim::command_queue::NetworkSendPolicy::EveryFrame,
+            10,
+        );
+        for source in [1, 0] {
+            exchange.stage_source_record(
+                house,
+                source,
+                CommandRecord::encode(0, i32::from(source), 0, &[]).unwrap(),
+                0,
+            );
+        }
+        let sources: Vec<_> = exchange
+            .take_frame(&sim)
+            .into_iter()
+            .map(|command| match command.payload {
+                Command::SynchronizedRecord { record } => record.house_id(),
+                _ => unreachable!(),
+            })
+            .collect();
+        assert_eq!(sources, [0, 1]);
+        let commands = [0, 1]
+            .into_iter()
+            .map(|source| {
+                CommandEnvelope::synchronized(CommandRecord::encode(0, source, 10, &[]).unwrap(), 0)
+            })
+            .collect();
+        let mut log = ReplayLog::new(ReplayHeader {
+            version: REPLAY_VERSION,
+            tick_hz: 45,
+            seed: 73,
+            map_name: sim.session().map_name().to_owned(),
+            rules_hash: 0,
+            pixel_conversion_bounds: sim.session().pixel_conversion_bounds(),
+        });
+        log.record_tick(1, Vec::new(), None);
+        let mut runtime = crate::sim::runtime::SimRuntime::from_simulation(sim);
+        let mut playback =
+            ReplayPlayback::from_runtime(&mut runtime, std::sync::Arc::new(log), 22).unwrap();
+        playback.exchange = Some((
+            crate::sim::seat_exchange::SeatExchange::new(
+                crate::sim::command_queue::NetworkSendPolicy::EveryFrame,
+                10,
+            ),
+            [(0, commands)].into_iter().collect(),
+        ));
+        playback
+            .advance(&mut runtime, &mut crate::sim::world::FrameEffects::empty())
+            .unwrap();
+    }
 
     #[test]
     fn interface_track_is_optional_versioned_and_rejects_malformed_data() {
