@@ -100,7 +100,7 @@ pub enum InfiltrationEffect {
 }
 
 /// The arms `BuildingExt::ExtData::InfiltratedBy @ 10012000` took, which
-/// pick its EVA lines (`eva_producers::infiltration_eva_events`).
+/// pick its EVA lines (`crate::sim::announcements::infiltration_eva_events`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct AresInfiltrationArms {
     /// `SpyEffect.ResetRadar`; the owner's Spy Satellite (`+0x577A`) after

@@ -134,7 +134,7 @@ fn two_paid_rocketeers(rally: Option<(u16, u16)>) {
 
     for _ in 0..3_000 {
         let due = take_due_commands(&sim.session, &mut sim.pending_commands);
-        let visits = sim.production.factories().strip_visits_for_test(owner);
+        let visits = sim.production.factories().strip_visits(owner);
         let mut effects = super::FrameEffects::default().with_production_strip(&visits);
         let output = sim
             .advance_app_frame(

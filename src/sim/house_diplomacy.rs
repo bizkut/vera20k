@@ -99,6 +99,74 @@ use crate::sim::world::open_alliance_walks;
 use crate::sim::world::release_alliance_sight;
 use crate::sim::world::{FrameEffects, ParanoidMaps, Simulation};
 
+/// `Ally 0x00731840`'s admission gates (`0x00731840..0x00731877`): a
+/// nonzero GameMode, the Scenario's FixedAlliance bit (`0x400`) clear,
+/// AlliesAllowed and AllyChangeAllowed. VERA's room adds its In-game
+/// Allying checkbox (`GameOptions::ally_change_allowed`) beside the rules'
+/// AllyChangeAllowed. FixedAlliance is set only by a WOL clan game's
+/// Apply_Squad_Alliances (`0x0069B170`); `SpecialClass::Init 0x006B8AE0`
+/// clears it.
+///
+/// Native `Ally` has no gate of its own: its receiver toggles whatever the
+/// event names (`EventClass::Execute 0x004C6DEE`, RFC 0002 section 8, open
+/// question 4). The client's Allies box (`app::input::diplomacy`) and the
+/// machine API's `ActionDiplomacy` ask this one check before queueing
+/// `Command::Ally`.
+pub fn alliance_change_allowed(session: &ScenarioSession, rules: &RuleSet) -> bool {
+    session.rule_policy().allows_manual_alliances()
+        && !session.fixed_alliance()
+        && rules.general.allies_allowed
+        && rules.general.ally_change_allowed
+        && session.game_options().ally_change_allowed
+}
+
+/// The match facts the Diplomacy dialog's Allies boxes read besides the
+/// houses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AlliesBoxSwitches {
+    /// `Rules+0x14B5` AlliesAllowed, layered through the mode INI.
+    pub allies_allowed: bool,
+    /// `[0xA8B244] == 2`: WOL Quick Co-op.
+    pub quick_coop: bool,
+    /// `[0xA8B538]`: the viewer is defeated (or observing).
+    pub viewer_inactive: bool,
+}
+
+/// The Diplomacy dialog's Allies box on `target`'s row as `viewer` sees it:
+/// `None` when the row has none, else whether it is enabled. Init
+/// (`0x00657E8B`) gives a box to every row but the viewer's own when
+/// AlliesAllowed holds, the viewer is no observer and the session is no WOL
+/// Quick Co-op, and it hides the rows of a House type without Multiplay; the
+/// box is enabled for a human-controlled House while the viewer is still
+/// playing. The update (`0x00658330`) hides a defeated House's box besides;
+/// the dialog applies that where it updates a row. The windowed dialog
+/// (`app::input::diplomacy`) and the machine API's `ActionDiplomacy` read
+/// this one answer.
+pub fn allies_box(
+    session: &ScenarioSession,
+    houses: &Houses,
+    interner: &StringInterner,
+    rules: &RuleSet,
+    viewer: InternedId,
+    target: InternedId,
+    switches: AlliesBoxSwitches,
+) -> Option<bool> {
+    if viewer == target
+        || !switches.allies_allowed
+        || session.is_observer_house(viewer)
+        || switches.quick_coop
+    {
+        return None;
+    }
+    let state = houses.get(&target)?;
+    let multiplay = state
+        .country()
+        .is_some_and(|country| rules.country_multiplay(interner.resolve(country)));
+    multiplay.then(|| {
+        !switches.viewer_inactive && state.is_controlled_by_human(session.rule_policy())
+    })
+}
+
 /// The native ScenarioInit counter is nonzero during ReadScenarioINI's House
 /// pass (ordinary campaign prior2). CanAlly501540 then bypasses live-world
 /// defeated/count gates; MakeAlly4F9B70 writes only the sender's ally mask.
@@ -1228,41 +1296,29 @@ fn announce_alliance(
         .is_some_and(|house| house.multiplay_passive());
     let line = uses_match_diplomacy && human && (!formed || !passive_target);
     let local = session.current_house();
-    let allied = |asker, house| is_ally_by_object(Some(alliances), interner, asker, house);
     // Every voice sits inside the line's gate (0x004F9D72..0x004F9D8D and
-    // 0x004FA0EB..0x004FA106 jump past both).
-    let eva = match (voice && line, formed, local) {
-        (false, _, _) | (_, _, None) => None,
-        // 0x004F9E01..0x004F9E85: the alliance is now mutual.
-        (true, true, Some(local)) if allied(other, owner) => {
-            if local_player_defeated(session, houses) {
-                None
-            } else if allied(local, other) && allied(local, owner) {
-                Some(crate::sim::world::AllianceEva::Formed)
-            } else {
-                Some(crate::sim::world::AllianceEva::EnemyFormed)
-            }
-        }
-        // 0x004F9E8A..0x004F9F35: one way, only the two Houses hear it.
-        (true, true, Some(local)) if local == owner => {
-            Some(crate::sim::world::AllianceEva::Requesting)
-        }
-        (true, true, Some(local)) if local == other => {
-            Some(crate::sim::world::AllianceEva::Requested)
-        }
-        (true, true, _) => None,
-        // 0x004FA186..0x004FA1D5.
-        (true, false, Some(local)) if local == owner || local == other => {
-            Some(crate::sim::world::AllianceEva::Broken)
-        }
-        (true, false, _) => None,
-    };
+    // 0x004FA0EB..0x004FA106 jump past both). The line itself is chosen for
+    // this process's one local House by the per-viewer filter.
+    let eva = (voice && line)
+        .then(|| {
+            crate::sim::announcements::alliance_eva(
+                interner,
+                alliances,
+                local,
+                local_player_defeated(session, houses),
+                owner,
+                other,
+                formed,
+            )
+        })
+        .flatten();
     if line || eva.is_some() {
         sounds.emit(crate::sim::world::SimSoundEvent::AllianceChanged {
             owner,
             other,
             formed,
             line,
+            voice,
             eva,
         });
     }

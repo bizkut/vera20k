@@ -25,6 +25,7 @@ use crate::app::renderer_state::RendererState;
 use crate::audio::sfx::SfxPlayer;
 use crate::rules::rule_policy::RulePolicy;
 use crate::rules::ruleset::RuleSet;
+use crate::sim::house_diplomacy::alliance_change_allowed;
 use crate::sim::intern::InternedId;
 use crate::sim::scenario_session::ExecutionTopology;
 use crate::sim::world::Simulation;
@@ -206,8 +207,11 @@ pub(crate) fn resolve_rows(
             .is_some_and(|country| rules.country_multiplay(sim.interner().resolve(country)))
     };
     let house_for_row = |row| house_for_row(row, player_index);
-    let allies_shown =
-        switches.allies_allowed && !sim.session().is_observer_house(local) && !switches.quick_coop;
+    let allies_switches = crate::sim::house_diplomacy::AlliesBoxSwitches {
+        allies_allowed: switches.allies_allowed,
+        quick_coop: switches.quick_coop,
+        viewer_inactive: switches.local_inactive,
+    };
     let mut allies_header = false;
     let mut chat_header = false;
     // VERA extends the native eight rows using the same House-order swap.
@@ -221,12 +225,21 @@ pub(crate) fn resolve_rows(
                 return None;
             }
             let human = state.is_controlled_by_human(rule_policy);
-            let allies = (row > 0 && allies_shown).then(|| {
+            let allies = crate::sim::house_diplomacy::allies_box(
+                sim.session(),
+                sim.houses(),
+                sim.interner(),
+                rules,
+                local,
+                house,
+                allies_switches,
+            )
+            .map(|enabled| {
                 allies_header = true;
                 DiplomacyAlliesBox {
                     checked: allied(local, house),
                     partner: allied(house, local),
-                    enabled: !switches.local_inactive && human,
+                    enabled,
                 }
             });
             if row > 0 && human {
@@ -573,13 +586,8 @@ fn play_checkbox_sound(
 }
 
 /// `Ally 0x00731840`: queue EVENT_ALLY toward `house` for the player's
-/// House. Gates (`0x00731840..0x00731877`): a nonzero GameMode, the
-/// Scenario's FixedAlliance bit (`0x400`) clear, AlliesAllowed and
-/// AllyChangeAllowed. VERA's room adds its In-game Allying checkbox
-/// (`GameOptions::ally_change_allowed`) beside the rules' AllyChangeAllowed.
-/// FixedAlliance is set only by a WOL clan game's
-/// Apply_Squad_Alliances (`0x0069B170`); `SpecialClass::Init 0x006B8AE0`
-/// clears it.
+/// House, where the game's own Diplomacy input admits the change
+/// ([`alliance_change_allowed`]).
 /// Sim-scale deviation: a full OutList (128 records, `[0xA802C8]`) drops the
 /// event natively; VERA's far larger queue refuses the click instead.
 pub(crate) fn ally(sim_runtime: &mut SimHost, house: InternedId) {
@@ -604,17 +612,6 @@ pub(crate) fn ally(sim_runtime: &mut SimHost, house: InternedId) {
             house_index: index as i32,
         },
     );
-}
-
-fn alliance_change_allowed(
-    session: &crate::sim::scenario_session::ScenarioSession,
-    rules: &RuleSet,
-) -> bool {
-    session.rule_policy().allows_manual_alliances()
-        && !session.fixed_alliance()
-        && rules.general.allies_allowed
-        && rules.general.ally_change_allowed
-        && session.game_options().ally_change_allowed
 }
 
 /// `AllianceCommandClass::Execute 0x00536F20` → `0x007318F0`: toggle the

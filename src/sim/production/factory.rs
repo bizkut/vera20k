@@ -574,7 +574,14 @@ pub fn type_build_time(
 /// `Factory.<Kind>` order of [`vera20k_wasm_ext::FACTORY_KINDS`] (Building,
 /// Defense, Infantry, Vehicle, Naval, Aircraft).
 pub(crate) const fn factory_kind_bit(category: ProductionCategory) -> u8 {
-    1 << match category {
+    1 << factory_kind_index(category)
+}
+
+/// A production category's index in [`vera20k_wasm_ext::FACTORY_KINDS`]
+/// (Building, Defense, Infantry, Vehicle, Naval, Aircraft), the plain value
+/// the order table's `CycleProducer` row takes.
+pub(crate) const fn factory_kind_index(category: ProductionCategory) -> u8 {
+    match category {
         ProductionCategory::Building => 0,
         ProductionCategory::Defense => 1,
         ProductionCategory::Infantry => 2,
@@ -582,6 +589,20 @@ pub(crate) const fn factory_kind_bit(category: ProductionCategory) -> u8 {
         ProductionCategory::Ship => 4,
         ProductionCategory::Aircraft => 5,
     }
+}
+
+/// The production category of a [`vera20k_wasm_ext::FACTORY_KINDS`] index,
+/// the inverse of [`factory_kind_index`]; `None` past the six kinds.
+pub(crate) const fn category_for_factory_kind(kind: u8) -> Option<ProductionCategory> {
+    Some(match kind {
+        0 => ProductionCategory::Building,
+        1 => ProductionCategory::Defense,
+        2 => ProductionCategory::Infantry,
+        3 => ProductionCategory::Vehicle,
+        4 => ProductionCategory::Ship,
+        5 => ProductionCategory::Aircraft,
+        _ => return None,
+    })
 }
 
 /// Every factory kind: [`FactoryEdit::complete_now`] for all of a house's
@@ -1127,7 +1148,7 @@ impl FactoryRegistry {
     /// player's production), else the first factory a building of that
     /// owner holds for the category in construction order (a computer
     /// house's, `BuildingClass+0x524`).
-    pub(crate) fn owner_view(
+    pub fn owner_view(
         &self,
         owner: InternedId,
         category: ProductionCategory,
@@ -1141,6 +1162,30 @@ impl FactoryRegistry {
                 })
                 .map(|(_, factory)| factory.view())
         })
+    }
+
+    /// The building that holds `owner`'s factory for `category`, when a
+    /// building does: the House slot a player's production fills
+    /// (`HouseClass::Begin_Production @ 0x004FA350`) has no building, and a
+    /// computer's `BuildingClass+0x524` holder names it
+    /// (`BuildingClass::Factory_AI @ 0x004500F0`). The id is the object's
+    /// stable id, which is the protocol's tag.
+    pub fn building_holder(&self, owner: InternedId, category: ProductionCategory) -> Option<u64> {
+        if self
+            .factories
+            .contains_key(&FactoryHolder::House(owner, category))
+        {
+            return None;
+        }
+        self.holders_insertion_ordered()
+            .find_map(|(holder, factory)| match holder {
+                FactoryHolder::Building(id)
+                    if factory.owner() == owner && factory.category() == category =>
+                {
+                    Some(id)
+                }
+                _ => None,
+            })
     }
 
     /// FactoryClass::PointerExpired4CA580, called by Dispatch725957 for
@@ -1493,10 +1538,16 @@ impl FactoryRegistry {
         Some((object.type_id, f.suspended))
     }
 
-    /// Headless fixtures explicitly supply a strip; ordinary frame effects
-    /// never infer one from Factory state. Fixture ordering is category order.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn strip_visits_for_test(&self, owner: InternedId) -> Vec<super::ProductionFactoryVisit> {
+    /// The visits of a sidebar that lists a cameo for every factory `owner`
+    /// runs, in category (tab) order: what `Sidebar::Action @ 0x006A7780`'s
+    /// four strips visit when every product in production has its cameo
+    /// (`StripClass::AI @ 0x006A8DC6`). Ordinary frame effects never infer a
+    /// strip from Factory state; a caller that plays as a seat without the
+    /// window's sidebar (the machine API, headless fixtures) lends this one,
+    /// so completion is announced and a finished unit leaves its factory as
+    /// the windowed game's strip makes it. Within a tab the window orders
+    /// entries by cameo; this orders them by category only.
+    pub fn strip_visits(&self, owner: InternedId) -> Vec<super::ProductionFactoryVisit> {
         let mut visits: Vec<_> = self
             .factories
             .iter()

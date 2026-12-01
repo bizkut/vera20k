@@ -1355,6 +1355,97 @@ impl RuleSet {
         self.object_list.iter()
     }
 
+    /// Country identities in native `[Countries]` registration order: the
+    /// `HouseTypeClass` array `HouseTypeClass::FindIndexByName @ 0x005117D0`
+    /// scans.
+    pub fn country_names(&self) -> &[String] {
+        &self.country_ids
+    }
+
+    /// Side identities in native `[Sides]` registration order, including the
+    /// sides an Ares per-country `Side=` allocated.
+    pub fn side_names(&self) -> &[String] {
+        &self.side_ids
+    }
+
+    /// The scenario's armor names in `ArmorId` order: retail's eleven
+    /// (`ObjectTypeClass` armor-name lookup `0x00772A50`), extended by an
+    /// Ares `[ArmorTypes]` catalog when the game reads rules the Ares way.
+    pub fn armor_names(&self) -> Vec<String> {
+        match &self.ares_armors {
+            Some(catalog) => catalog.names().map(str::to_owned).collect(),
+            None => crate::rules::armor::RETAIL_ARMOR_NAMES
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect(),
+        }
+    }
+
+    /// The armor name at `id` in `ArmorId` order, the `name_of(Armor, id)`
+    /// answer: the same table [`Self::armor_names`] reads, without the
+    /// allocation.
+    pub fn armor_name(&self, id: usize) -> Option<&str> {
+        match &self.ares_armors {
+            Some(catalog) => catalog.name(id),
+            None => crate::rules::armor::RETAIL_ARMOR_NAMES.get(id).copied(),
+        }
+    }
+
+    /// The `ArmorId` a name resolves to, the `lookup(Armor, name)` answer:
+    /// the catalog's case-insensitive find (Ares `[ArmorTypes]` appends), or
+    /// retail's eleven. `None` for a name the scenario holds no armor of;
+    /// [`crate::rules::armor::armor_index`]'s None0 fallback belongs to INI
+    /// reads, not to a lookup.
+    pub fn armor_id(&self, name: &str) -> Option<usize> {
+        match &self.ares_armors {
+            Some(catalog) => catalog.index_of(name),
+            None => crate::rules::armor::RETAIL_ARMOR_NAMES
+                .iter()
+                .position(|retail| retail.eq_ignore_ascii_case(name)),
+        }
+    }
+
+    /// The BuildingType rules IDs `entry` admits, as `Prerequisite_INI_Parser
+    /// @ 0x004770E0` and `HouseClass::CanBuild` (`0x004F7BF1`) read one
+    /// `Prerequisite=` entry: a BuildingType names itself; one of the six
+    /// `[General] Prerequisite*` groups or an Ares custom group names its
+    /// members. Unknown slots contribute nothing. A nested group is expanded
+    /// a bounded number of levels; no retail list nests one.
+    pub fn prerequisite_names(&self, entry: Prerequisite) -> Vec<String> {
+        let mut names = Vec::new();
+        self.collect_prerequisite_names(entry, 0, &mut names);
+        names
+    }
+
+    fn collect_prerequisite_names(&self, entry: Prerequisite, depth: u8, names: &mut Vec<String>) {
+        if depth > 4 {
+            return;
+        }
+        match entry {
+            Prerequisite::Building(index) => {
+                if let Some(object) = self.building_type_at(index) {
+                    names.push(object.id.clone());
+                }
+            }
+            Prerequisite::Group(group) => {
+                for &member in self.prerequisite_list(group) {
+                    self.collect_prerequisite_names(member, depth + 1, names);
+                }
+            }
+            Prerequisite::GenericGroup(index) => {
+                if let Some(group) = self.ares_prerequisite_group(entry) {
+                    for &member in group.members() {
+                        self.collect_prerequisite_names(member, depth + 1, names);
+                    }
+                } else if let Some(members) = self.prerequisite_lists.get(index as usize) {
+                    for &member in members {
+                        self.collect_prerequisite_names(member, depth + 1, names);
+                    }
+                }
+            }
+        }
+    }
+
     /// Visit AlphaImage names only for typed families whose native
     /// ObjectTypeClass reader has an allocated Rust owner. AnimType names are
     /// restricted to ART bodies admitted by the Rules processor.

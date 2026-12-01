@@ -336,7 +336,7 @@ fn paid_destroyer_runs_shipyard_production_animation_through_idle_recovery() {
             .simulation
             .production
             .factories()
-            .strip_visits_for_test(owner);
+            .strip_visits(owner);
         runtime
             .advance_frame(
                 &commands,
@@ -1792,7 +1792,7 @@ fn paid_boris_delivery_requests_its_creation_cue_once_at_the_delivered_location(
             .simulation
             .production
             .factories()
-            .strip_visits_for_test(owner);
+            .strip_visits(owner);
         let output = runtime
             .advance_frame(
                 &commands,

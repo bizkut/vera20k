@@ -72,7 +72,7 @@ fn advance(scene: &mut HeadlessScenario, command: Option<Command>) {
     let visits = sim
         .production()
         .factories()
-        .strip_visits_for_test(sim.interner.get(OWNER).unwrap());
+        .strip_visits(sim.interner.get(OWNER).unwrap());
     scene
         .runtime
         .advance_frame(

@@ -241,7 +241,7 @@ pub(super) fn launch(
         return false;
     }
     sounds.emit(SimSoundEvent::RadarEvent {
-        radar: RadarEventRequest::new(RadarEventType::ImpactSilent, rx, ry),
+        radar: RadarEventRequest::for_house(RadarEventType::ImpactSilent, owner, rx, ry),
     });
     start(
         object_placement_scope_depth,
@@ -664,20 +664,26 @@ impl PsychicDominatorState {
         }
     }
 
-    /// The status as native numbers it (`0x00A9FAC0`).
-    pub(crate) fn status_number(&self) -> u8 {
-        self.status as u8
-    }
-
-    pub(crate) fn cell(&self) -> (i16, i16) {
-        self.cell
-    }
-
     pub(crate) fn anim(&self) -> Option<AnimId> {
         self.anim
     }
+}
 
-    pub(crate) fn owner(&self) -> Option<InternedId> {
+impl PsychicDominatorState {
+    /// The status as native numbers it (`0x00A9FAC0`): 0 idle, 1 started,
+    /// 2 rising, 3 struck, 4 ending, 5 fading back. RFC 0002 section 7 lists
+    /// every nonzero status as a Psychic Dominator effect.
+    pub fn status_number(&self) -> u8 {
+        self.status as u8
+    }
+
+    /// The target cell (`0x00A9FA48`), `(0, 0)` once the strike clears it.
+    pub fn cell(&self) -> (i16, i16) {
+        self.cell
+    }
+
+    /// The launching house (`0x00A9FAC8`), written by Start only.
+    pub fn owner(&self) -> Option<InternedId> {
         self.owner
     }
 }
@@ -988,11 +994,14 @@ fn ares_fire(
     }
     if launch.radar_event() {
         sim.sound_events.emit(SimSoundEvent::RadarEvent {
-            radar: RadarEventRequest::new(
-                RadarEventType::ImpactSilent,
-                centre.0 as u16,
-                centre.1 as u16,
-            ),
+            radar: RadarEventRequest {
+                house: owner,
+                ..RadarEventRequest::new(
+                    RadarEventType::ImpactSilent,
+                    centre.0 as u16,
+                    centre.1 as u16,
+                )
+            },
         });
     }
     sim.psychic_dominator.anim = None;

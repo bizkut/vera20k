@@ -1385,6 +1385,69 @@ pub(super) fn foot_core_search(
     (searched, entry.read_own_cell.get())
 }
 
+/// RFC 0002 section 15's path length: the directions `FootClass::Find_Path`'s
+/// core search (`0x004D3920` -> `Run_AStar @ 0x004CBBA0` ->
+/// `AStar_pathfind_search @ 0x0042C900`) would return for `id` toward `goal`
+/// now, with the mover treated as Mark(0) has already lifted it
+/// ([`MoverLift::Emulated`]), so the query changes no simulation state.
+/// `None` when there is no route within the pathfinder's own limits or a
+/// required input is unavailable.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn preview_foot_path(
+    playfield_bounds: Option<PlayfieldBounds>,
+    object_placement_scope_depth: u32,
+    occupancy: &OccupancyGrid,
+    raw_occupation: &RawCellOccupationGrid,
+    entities: &EntityStore,
+    interner: &StringInterner,
+    terrain_objects: &TerrainObjectStore,
+    session: &ScenarioSession,
+    debug_tools: &DebugTools,
+    fog: &FogState,
+    alliances: &HouseAlliances,
+    teams: &TeamScriptVm,
+    houses: &Houses,
+    zone_grid: Option<&ZoneGrid>,
+    terrain: Option<&crate::map::resolved_terrain::ResolvedTerrainGrid>,
+    overlays: Option<&OverlayGrid>,
+    ares_firestorm: &FirestormHouses,
+    id: u64,
+    goal: DriveCoord,
+    rules: &RuleSet,
+    grid: &crate::sim::pathfinding::PathGrid,
+    counts: &crate::sim::pathfinding::BlockerNeighborCounts,
+) -> Option<Vec<i32>> {
+    let request = FootPathRequest::track(entities, id, goal, 0, playfield_bounds)?;
+    let (searched, _) = foot_core_search(
+        playfield_bounds,
+        object_placement_scope_depth,
+        occupancy,
+        raw_occupation,
+        entities,
+        interner,
+        terrain_objects,
+        session,
+        debug_tools,
+        fog,
+        alliances,
+        teams,
+        houses,
+        zone_grid,
+        terrain,
+        overlays,
+        ares_firestorm,
+        &request,
+        goal,
+        rules,
+        grid,
+        counts,
+        MoverLift::Emulated,
+        None,
+        None,
+    );
+    searched.ok()
+}
+
 /// The mover's terms of AStar's allowHS (`0x0042CACC..0x0042CAEC`): the
 /// snapshot's TechnoClass+0x3D5 byte, then Foot+0x320
 /// ([`Self::foot_allows_outside_playfield`]). A mover allowed to leave the

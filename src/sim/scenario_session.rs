@@ -2181,9 +2181,10 @@ impl ScenarioSession {
         self.view.current_house
     }
 
-    pub(crate) const fn outcome_request(
-        &self,
-    ) -> Option<crate::sim::house_state::HouseOutcomeKind> {
+    /// The current house's result once admitted (see [`Self::admit_outcome`]),
+    /// which ends the match; `None` before. Read by the machine API server
+    /// (`vera20k-api`), whose seat is the current house.
+    pub const fn outcome_request(&self) -> Option<crate::sim::house_state::HouseOutcomeKind> {
         use crate::sim::house_state::HouseOutcomeKind;
         if self.victory_requested {
             Some(HouseOutcomeKind::Victory)

@@ -126,11 +126,11 @@
 //!   `on_decide` call (`count` 1), not one batch per module; the step asks
 //!   every house that is not defeated, the Neutral and Special houses too.
 //! - `CommandAllowed`: commands with no 8.3 number (Select, control groups,
-//!   ArchiveObject, Online toggles, MegaMissions other than Enter/Eaten/Harvest,
-//!   Ares trench clicks) and commands without an actor (production,
-//!   placement, superweapons, wall sales) ask nothing; the computer's own
-//!   AI gives missions directly, not through commands, so only module
-//!   orders reach it for computer houses.
+//!   MegaMissions other than Enter/Eaten/Harvest, Ares trench clicks) and
+//!   commands without an actor (production, placement, superweapons, wall
+//!   sales, `CancelAllProduction`, `CycleProducer`) ask nothing; the
+//!   computer's own AI gives missions directly, not through commands, so
+//!   only module orders reach it for computer houses.
 //! - A decision nested in another module's call gets no merged rules text
 //!   (`rules_get` answers `Unsupported`): the outer call holds it.
 

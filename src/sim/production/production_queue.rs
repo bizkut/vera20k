@@ -221,7 +221,7 @@ pub fn publish_production_changes_for_tests(
 ) {
     let previous = sim.session.current_house();
     sim.session.set_current_house_for_test(Some(owner));
-    let visits = sim.production.factories().strip_visits_for_test(owner);
+    let visits = sim.production.factories().strip_visits(owner);
     publish_production_changes(
         sim,
         rules,

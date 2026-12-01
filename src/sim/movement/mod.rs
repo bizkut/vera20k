@@ -69,6 +69,7 @@ pub(crate) use foot_path::Code2Chain;
 pub(crate) use foot_path::FindPathResult;
 pub(crate) use foot_path::FootPathOutcome;
 pub(crate) use foot_path::coord_cell;
+pub(crate) use foot_path::preview_foot_path;
 pub(crate) use track_fresh::{BlockingObject, ProcessMovementArgs};
 mod foot_range_stop;
 mod foot_speed;

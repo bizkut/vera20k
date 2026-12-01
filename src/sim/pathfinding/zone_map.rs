@@ -198,6 +198,18 @@ pub struct ZoneGrid {
     /// hierarchy snapshot; record-only changes invalidate cached connectivity.
     bridge_records: Vec<crate::sim::bridge_state::BridgeEndpointRecord>,
     native_bridge_source_size: Option<(i32, i32)>,
+    /// The topology of the map as a match starts it, kept for readers that
+    /// compare the live map against frame 0 (RFC 0002 section 7,
+    /// `StartRaw.zones` against the current cell). A build publishes its own
+    /// (`MapClass::Resize @ 0x00565C10`); a headless load retakes it after
+    /// its post-map step (crates, bridge restamping,
+    /// [`Self::capture_frame_zero`]). The incremental rebuilds leave it
+    /// alone, and a full rebuild carries the replaced grid's value over,
+    /// absent included ([`Self::replacing`]), so it stays the frame-0 map the
+    /// match plays. A grid restored from a save has none (see
+    /// `Deserialize`), and the rebuilds after the restore keep none: the
+    /// frame-0 comparison then reports no zone change.
+    frame_zero: Option<zone_build::BaseZoneTopology>,
     /// `Some(signed_levels)` while `base_topology` and `maps` are exactly what
     /// [`Self::rebuild_base_connectivity_preserving_hierarchy`] last produced
     /// with that terrain-deformation flag: no write has touched them since.
@@ -288,6 +300,8 @@ impl<'de> serde::Deserialize<'de> for ZoneGrid {
             navigation_history_hash: crate::util::sync::OnceLock::new(),
             pending_native_load: true,
             base_topology: base,
+            // A restored world has no load-time build to copy.
+            frame_zero: None,
             bridge_records: Vec::new(),
             native_bridge_source_size,
             rebuilt_unchanged: None,
@@ -295,6 +309,39 @@ impl<'de> serde::Deserialize<'de> for ZoneGrid {
             height: retained.height,
         })
     }
+}
+
+/// Exact non-bridge `MapClass::GetZoneID` raw-row lookup over one retained
+/// topology. `MapClass::GetZoneID @ 0x0056D230` packs both coordinates to
+/// signed 16 bits and projects the cell's base cluster through the requested
+/// raw movement-zone row; native clamps only the resulting signed linear
+/// index. A compatibility-only or malformed topology answers `None` rather
+/// than an undefined native read.
+fn zone_id_nonbridge_in(
+    base: &zone_build::BaseZoneTopology,
+    width: u16,
+    height: u16,
+    coord: (i32, i32),
+    movement_zone: MovementZone,
+) -> Option<ZoneId> {
+    let cell_count = usize::from(width) * usize::from(height);
+    if base.zone_ids.len() != cell_count || base.movement_classes.len() != cell_count {
+        return None;
+    }
+    let row = movement_zone.matrix_row()?;
+    let raw_row = base.raw_zone_ids_by_row.get(row)?;
+    // Same signed native node projection as56D430/56C510; source Size
+    // travels with the derived record set, not the materialized rectangle.
+    let source_size = base
+        .native_bridge_source_size
+        .or_else(|| (width == height).then_some((i32::from(width), 0)))?;
+    let cluster = zone_build::bridge_endpoint_base_zone(
+        &base.zone_ids,
+        width,
+        Some(source_size),
+        (coord.0 as u16, coord.1 as u16),
+    )?;
+    raw_row.get(cluster as usize).copied()
 }
 
 impl ZoneGrid {
@@ -560,6 +607,8 @@ impl ZoneGrid {
             hierarchy,
             navigation_history_hash: crate::util::sync::OnceLock::new(),
             pending_native_load: false,
+            // `MapClass::Resize @ 0x00565C10` publishes these rows once.
+            frame_zero: Some(base_topology.clone()),
             base_topology,
             bridge_records: bridge_records.to_vec(),
             native_bridge_source_size,
@@ -642,25 +691,68 @@ impl ZoneGrid {
         coord: (i32, i32),
         movement_zone: MovementZone,
     ) -> Option<ZoneId> {
-        let base = &self.base_topology;
-        let cell_count = usize::from(self.width) * usize::from(self.height);
-        if base.zone_ids.len() != cell_count || base.movement_classes.len() != cell_count {
-            return None;
-        }
-        let row = movement_zone.matrix_row()?;
-        let raw_row = base.raw_zone_ids_by_row.get(row)?;
-        // Same signed native node projection as56D430/56C510; source Size
-        // travels with the derived record set, not the materialized rectangle.
-        let source_size = base
-            .native_bridge_source_size
-            .or_else(|| (self.width == self.height).then_some((i32::from(self.width), 0)))?;
-        let cluster = zone_build::bridge_endpoint_base_zone(
-            &base.zone_ids,
+        zone_id_nonbridge_in(
+            &self.base_topology,
             self.width,
-            Some(source_size),
-            (coord.0 as u16, coord.1 as u16),
-        )?;
-        raw_row.get(cluster as usize).copied()
+            self.height,
+            coord,
+            movement_zone,
+        )
+    }
+
+    /// Keep the current topology as the frame-0 baseline
+    /// [`Self::frame_zero_zone_id_native`] compares against. The loader calls
+    /// it once, after the scenario's post-map step, when the map's starting
+    /// state (starting objects, crates) is complete; every later rebuild then
+    /// reads as a change from frame 0.
+    pub fn capture_frame_zero(&mut self) {
+        self.frame_zero = Some(self.base_topology.clone());
+    }
+
+    /// This newly built grid in place of `previous`, the grid a full rebuild
+    /// replaces: its zones are the live map's, its frame-0 baseline is
+    /// exactly the replaced grid's, absent included. Only with no previous
+    /// grid (the load's first build) is the build's own publication the
+    /// baseline.
+    pub(crate) fn replacing(mut self, previous: Option<ZoneGrid>) -> Self {
+        if let Some(previous) = previous {
+            self.frame_zero = previous.frame_zero;
+        }
+        self
+    }
+
+    /// Whether the live base topology still equals the one the load published,
+    /// so no `Zone.<MovementZone>` number changed anywhere. One linear pass
+    /// over the retained planes; a reader can skip its per-cell zone work when
+    /// this is true.
+    pub fn frame_zero_zones_unchanged(&self) -> bool {
+        let Some(frame_zero) = self.frame_zero.as_ref() else {
+            return true;
+        };
+        frame_zero.zone_ids == self.base_topology.zone_ids
+            && frame_zero.raw_zone_ids_by_row == self.base_topology.raw_zone_ids_by_row
+            && frame_zero.movement_classes == self.base_topology.movement_classes
+    }
+
+    /// The frame-0 zone number of `coord` for `movement_zone`: the same raw-row
+    /// projection [`Self::get_zone_id_nonbridge_native`] makes, over the
+    /// frame-0 baseline (see the field). RFC 0002 section 7 compares a cell's
+    /// current `Zone.<MovementZone>` with this to report `TerrainChange`s.
+    /// `None` only for a grid with no baseline.
+    pub fn frame_zero_zone_id_native(
+        &self,
+        coord: (u16, u16),
+        movement_zone: MovementZone,
+    ) -> Option<u32> {
+        let base = self.frame_zero.as_ref()?;
+        zone_id_nonbridge_in(
+            base,
+            self.width,
+            self.height,
+            (i32::from(coord.0), i32::from(coord.1)),
+            movement_zone,
+        )
+        .map(u32::from)
     }
 
     /// `MapClass::GetZoneID @ 0x0056D230(cell, movementZone, checkBridge)`,

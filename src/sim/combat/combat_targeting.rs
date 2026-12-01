@@ -161,11 +161,7 @@ pub(crate) fn greatest_threat_for_entity(
     let Some(obj) = interner.object_type(entity.type_ref(), rules) else {
         return super::greatest_threat::ThreatScanOutcome::default();
     };
-    // Dummy target: no current target when acquiring fresh.
-    let snapshot = AttackerSnapshot {
-        scan_mission: mask,
-        ..build_attacker_snapshot(entity, TargetKind::Entity(0), None)
-    };
+    let snapshot = scanner_snapshot(entity, mask);
     super::greatest_threat::greatest_threat(
         entities,
         occupancy,
@@ -180,6 +176,60 @@ pub(crate) fn greatest_threat_for_entity(
         los,
         fire_world,
         scan_coord,
+    )
+}
+
+/// The scanner as a fresh acquisition sees it: no current target (a dummy),
+/// scanning with `mask`.
+fn scanner_snapshot(
+    entity: &crate::sim::game_entity::GameEntity,
+    mask: ScanMission,
+) -> AttackerSnapshot {
+    AttackerSnapshot {
+        scan_mission: mask,
+        ..build_attacker_snapshot(entity, TargetKind::Entity(0), None)
+    }
+}
+
+/// `attacker_id`'s own Hunt scan's verdict on each of `candidates`
+/// ([`super::greatest_threat::hunt_threats`]), read-only; empty answers
+/// when the attacker or its type is gone.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn hunt_threats_for_entity(
+    entities: &EntityStore,
+    occupancy: &crate::sim::occupancy::OccupancyGrid,
+    rules: &RuleSet,
+    interner: &StringInterner,
+    attacker_id: u64,
+    fog: Option<&FogState>,
+    terrain: Option<&ResolvedTerrainGrid>,
+    require_playfield_membership: bool,
+    zone_grid: Option<&crate::sim::pathfinding::zone_map::ZoneGrid>,
+    los: super::line_of_fire::LineOfFireInputs<'_>,
+    fire_world: Option<super::greatest_threat::ScanWorld<'_>>,
+    candidates: &[u64],
+) -> Vec<Option<super::greatest_threat::CandidateThreat>> {
+    let Some(entity) = entities.get(attacker_id) else {
+        return vec![None; candidates.len()];
+    };
+    let Some(obj) = interner.object_type(entity.type_ref(), rules) else {
+        return vec![None; candidates.len()];
+    };
+    let snapshot = scanner_snapshot(entity, ScanMission::Hunt);
+    super::greatest_threat::hunt_threats(
+        entities,
+        occupancy,
+        rules,
+        interner,
+        &snapshot,
+        obj,
+        fog,
+        terrain,
+        require_playfield_membership,
+        zone_grid,
+        los,
+        fire_world,
+        candidates,
     )
 }
 

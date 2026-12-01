@@ -2189,7 +2189,7 @@ fn joined_two_paid_gi(route: OutputRoute) {
         }
         // The ordinary app drains player ingress before advancing each frame.
         let due = take_due_commands(&sim.session, &mut sim.pending_commands);
-        let visits = sim.production.factories().strip_visits_for_test(owner);
+        let visits = sim.production.factories().strip_visits(owner);
         let mut effects = crate::sim::world::FrameEffects::default().with_production_strip(&visits);
         if route == OutputRoute::RallyBetweenCompletionAndPlace {
             let mut output = sim

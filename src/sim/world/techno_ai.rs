@@ -75,6 +75,7 @@ pub(crate) use target_scan::direct_greatest_threat;
 pub(super) use target_scan::passive_block_acts;
 pub(crate) use target_scan::passive_target_acquire;
 pub(crate) use target_scan::scan as retaliate_and_scan;
+pub(super) use target_scan::threat_query;
 pub(crate) use target_scan::{can_fire_at, weapon_at_index};
 
 use target_scan::{can_acquire_target, passive_acquire_step};

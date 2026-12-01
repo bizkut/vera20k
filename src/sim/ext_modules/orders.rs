@@ -35,6 +35,21 @@
 //! - `TakeProduct` is the mobile PLACE (`Command::PlaceProducedMobile`,
 //!   House Place_Production `0x004FB0E0`) of the factory kind's category:
 //!   Infantry, Vehicle, Naval or Aircraft (kinds 2..5 of `FACTORY_KINDS`).
+//! - `SetOnline` is the On/Off Line event (opcodes 0x01/0x02,
+//!   `EventClass::Execute` branches `0x004C6CF0`/`0x004C6D4D` ->
+//!   `GoOnline 0x00452260`/`GoOffline 0x00452360`) of the listed building;
+//!   its plain value is 0 off, 1 on. Ares' TogglePower cursor
+//!   (`app::input::power_mode`) sends it.
+//! - `ArchiveObject` is ARCHIVE (opcode 0x1E, `EventClass::Execute`
+//!   `0x004C6DAA..0x004C6DDE` -> `Set_ArchiveTarget 0x0070C610`) naming an
+//!   object: a non-factory building's Move click over it
+//!   (`BuildingClass::ClickedAction @ 0x00443410`).
+//! - `CancelAllProduction` is ABANDON_ALL (opcode 46, the sidebar's
+//!   cancel-all input -> `HouseClass::Abandon_Production @ 0x004FAA10`) of
+//!   a type.
+//! - `CycleProducer` is VERA's producer cycle (`Command::CycleProducerFocus`,
+//!   `cycle_active_producer_for_owner_category`), the factory kind's
+//!   current producer.
 //!
 //! Results (RFC 6i "Order results"), for player commands and module orders
 //! alike, raised after the receiver ran ([`Simulation::raise_module_command_outcome`]):
@@ -87,7 +102,7 @@ use crate::sim::houses::Houses;
 use crate::sim::intern::InternedId;
 use crate::sim::intern::StringInterner;
 use crate::sim::mission::MissionType;
-use crate::sim::production::{ProductionCategory, category_for_object};
+use crate::sim::production::{ProductionCategory, category_for_factory_kind, category_for_object};
 use crate::sim::scenario_session::ScenarioSession;
 use crate::sim::world::entity_object_type;
 use crate::sim::world::house_record_command;
@@ -146,6 +161,16 @@ enum OrderCommand {
     Harvest(u16, u16),
     /// A factory kind, an index of `FACTORY_KINDS` (2..5).
     TakeProduct(u32),
+    /// On/off line: `SetOnline`'s plain 0-off/1-on switch.
+    SetOnline(bool),
+    /// Archive the target object.
+    ArchiveObject(u64),
+    /// A TechnoType, by registry ID: every copy is cancelled
+    /// (`CancelAllProduction`).
+    CancelAllProduction(u32),
+    /// A factory kind, an index of `FACTORY_KINDS` (0..5): cycle its
+    /// producer.
+    CycleProducer(u32),
 }
 
 /// What a command takes in `target` (appendix 8.3 command table).
@@ -167,6 +192,10 @@ enum ValueSpec {
     SuperWeapon,
     /// A plain index of `FACTORY_KINDS`, not a reference (`TakeProduct`).
     FactoryKind,
+    /// A plain index of `FACTORY_KINDS` 0..=5 (`CycleProducer`).
+    ProducerKind,
+    /// A plain 0-off/1-on switch (`SetOnline`), not a reference.
+    Switch,
 }
 
 /// A checked target.
@@ -192,6 +221,10 @@ const fn command_spec(kind: i32) -> Option<(TargetKindSpec, ValueSpec, bool)> {
         19 => (T::Cell, V::SuperWeapon, false),
         22 => (T::Cell, V::None, false),
         27 => (T::None, V::FactoryKind, false),
+        28 => (T::None, V::Switch, true),
+        29 => (T::Object, V::None, true),
+        30 => (T::None, V::Techno, false),
+        31 => (T::None, V::ProducerKind, false),
         // 15 EjectBunker and unknown commands (module residuals).
         _ => return None,
     })
@@ -328,15 +361,26 @@ pub(crate) fn check_order(
         }
         _ => return Ok(Err(Status::Refused)),
     };
-    let value = if value_spec == ValueSpec::FactoryKind {
-        // Infantry, Vehicle, Naval and Aircraft: a building or defense
-        // is placed with `PlaceReadyBuilding`.
-        match order.value {
-            2..=5 => Some(order.value as u32),
-            _ => return Ok(Err(Status::Refused)),
+    let value = match value_spec {
+        ValueSpec::FactoryKind => {
+            // Infantry, Vehicle, Naval and Aircraft: a building or defense
+            // is placed with `PlaceReadyBuilding`.
+            match order.value {
+                2..=5 => Some(order.value as u32),
+                _ => return Ok(Err(Status::Refused)),
+            }
         }
-    } else {
-        match (value_spec, decode_ref(order.value)?) {
+        // The `Factory.<Kind>` indexes of `CycleProducer`.
+        ValueSpec::ProducerKind => match order.value {
+            0..=5 => Some(order.value as u32),
+            _ => return Ok(Err(Status::Refused)),
+        },
+        // `SetOnline`'s plain switch: 0 off, 1 on.
+        ValueSpec::Switch => match order.value {
+            0 | 1 => Some(order.value as u32),
+            _ => return Ok(Err(Status::Refused)),
+        },
+        value_spec => match (value_spec, decode_ref(order.value)?) {
             (ValueSpec::None, None) => None,
             (
                 ValueSpec::Techno | ValueSpec::Building,
@@ -373,7 +417,7 @@ pub(crate) fn check_order(
                 Some(id)
             }
             _ => return Ok(Err(Status::Refused)),
-        }
+        },
     };
     let Some(command) = order_command(order.kind, target, value) else {
         return Ok(Err(Status::Refused));
@@ -463,6 +507,10 @@ fn order_command(kind: i32, target: Target, value: Option<u32>) -> Option<OrderC
         (25, Target::Object(id), _) => C::Enter(id),
         (26, Target::Cell(x, y), _) => C::Harvest(x, y),
         (27, _, Some(kind)) => C::TakeProduct(kind),
+        (28, _, Some(on)) => C::SetOnline(on != 0),
+        (29, Target::Object(id), _) => C::ArchiveObject(id),
+        (30, _, Some(id)) => C::CancelAllProduction(id),
+        (31, _, Some(kind)) => C::CycleProducer(kind),
         _ => return None,
     })
 }
@@ -631,6 +679,18 @@ fn order_commands(
                 _ => return None,
             },
         }],
+        C::SetOnline(on) => each(&|entity_id| Command::SetBuildingOnLine { entity_id, on }),
+        C::ArchiveObject(target_id) => each(&|entity_id| Command::ArchiveObject {
+            entity_id,
+            target_id,
+        }),
+        C::CancelAllProduction(id) => vec![Command::CancelProductionByType {
+            type_id: techno(id)?,
+            all: true,
+        }],
+        C::CycleProducer(kind) => vec![Command::CycleProducerFocus {
+            category: category_for_factory_kind(u8::try_from(kind).ok()?)?,
+        }],
     })
 }
 
@@ -647,9 +707,9 @@ pub(super) struct CommandRequest {
 }
 
 /// The request of a command the receiver executes; `None` for one without
-/// an 8.3 number. A player's production, placement and superweapon records
-/// read as the semantic commands they stand for
-/// (`Simulation::house_record_command`).
+/// an 8.3 number. A player's production, placement, superweapon, archive,
+/// online and producer-cycle records read as the semantic commands they
+/// stand for (`Simulation::house_record_command`).
 pub(super) fn command_request(
     playfield_bounds: Option<PlayfieldBounds>,
     playfield_size_height: Option<i32>,
@@ -743,7 +803,17 @@ pub(super) fn command_request(
         }),
         Command::QueueProduction { type_id } => house(9, None, techno(type_id)),
         Command::SuspendProduction { .. } => house(10, None, -1),
-        Command::CancelProductionByType { type_id, .. } => house(11, None, techno(type_id)),
+        Command::CancelProductionByType {
+            type_id,
+            all: false,
+        } => house(11, None, techno(type_id)),
+        Command::CancelProductionByType { type_id, all: true } => house(30, None, techno(type_id)),
+        Command::CycleProducerFocus { .. } => house(31, None, -1),
+        Command::SetBuildingOnLine { entity_id, .. } => request(28, entity_id, 0, None),
+        Command::ArchiveObject {
+            entity_id,
+            target_id,
+        } => request(29, entity_id, target_id, None),
         Command::PlaceReadyBuilding { type_id, rx, ry } => {
             house(12, Some((rx, ry)), techno(type_id))
         }

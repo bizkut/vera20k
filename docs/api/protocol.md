@@ -1,0 +1,318 @@
+# Machine API protocol
+
+How a program plays VERA20k without the window: the wire, the roles, the match's statuses and
+every request of protocol version 0.3. The design and its later phases are
+[RFC 0002](../rfcs/0002-machine-api-and-rl-environment.md); the messages are
+[`api/proto/vera20k_api/api.proto`](../../api/proto/vera20k_api/api.proto) and
+[`raw.proto`](../../api/proto/vera20k_api/raw.proto), whose comments describe each field. A
+Python client is in [`sdk/python`](../../sdk/python/README.md).
+
+Version 0.3 runs one kind of match: a Skirmish with **one seat** and computer houses. The seat
+plays through the [raw interface](#the-raw-interface): it sees what its player's own screen may
+show, gives the game's own orders, and asks the game's read-only questions. 0.3 adds to 0.2:
+
+- the seat's [score](#score);
+- the [debug commands](#debug-commands);
+- [quick save and load](#quick-save-and-load);
+- the `threat` query, and the static data's targeting inputs ([Data and
+  queries](#data-and-queries)).
+
+An 0.2 client still works against it: only fields and request kinds were added.
+
+## The server
+
+`vera20k-server` is the game without a window, sound or renderer (the `vera20k-api` crate over
+the engine crate alone).
+
+```sh
+python -m tools.cargo_run -- build --release -p vera20k-api
+python -m tools.cargo_run --resolve vera20k-server --profile release   # prints where it is
+VERA20K_API_TOKEN=<secret> <that path> --data-dir "/path/to/Yuri's Revenge" --port 0
+```
+
+| Argument | Meaning |
+| --- | --- |
+| `--data-dir <folder>` | The Yuri's Revenge folder. `RA2_DIR` is read when it is left out |
+| `--port <port>` | Loopback port; `0` or left out takes a free one |
+| `--maps-dir <folder>` | Where uploaded maps are kept. Left out: a new folder only this user can open, under the system's temporary folder, removed when the server stops |
+
+Once it listens it prints `listening ws://127.0.0.1:<port>/veraapi` on standard output.
+`VERA20K_API_TOKEN` is the administrator's token; it is read from the environment so that it
+does not show in a process list. Without it the server draws one and prints
+`admin-token <token>` on the next line. `RUST_LOG` sets the log level on standard error
+(default `error`).
+
+One server holds one match at a time. Training runs many servers, one for each environment.
+
+## The wire
+
+A client opens a WebSocket to `ws://127.0.0.1:<port>/veraapi`. Each binary message it sends is
+one `Request`; the server answers each with one binary `Response`, in order. A request the server
+cannot read is answered too, with `Response.error` set.
+
+| Rule | Why |
+| --- | --- |
+| The server listens on `127.0.0.1` only | The API is for programs on the same machine |
+| A handshake that carries an `Origin` header is refused (403) | A web page can open a WebSocket to a loopback port, and always sends `Origin`; a program does not |
+| `Host` must be `127.0.0.1:<port>` or `localhost:<port>` (403 otherwise) | A name that an attacker's DNS points at loopback is not this server |
+| `Authorization: Bearer <token>` with the wrong token is refused (401) | A wrong token is a mistake to report, not a seat to grant |
+| At most 64 connections without the token and 8 with it, counted apart so that idle connections cannot keep the administrator out; at most 64 handshakes under way, each closed if it has not finished within 5 s; a response not taken for 30 s closes the connection | A stuck or hostile client cannot hold the server |
+| A request is at most 4 MiB; the administrator's, when it carries a map file, at most 32 MiB | |
+| One `step` runs at most 65,536 frames | The server answers one request at a time; a longer step would keep the administrator's `leave_game` or `quit` waiting |
+
+## Roles
+
+| Role | How a connection gets it | What it may send |
+| --- | --- | --- |
+| Administrator | `Authorization: Bearer <token>` in the handshake | Everything but `step`, which is the seat's |
+| Seat | `join_game` with the seat's token from `ResponseCreateGame.seat_tokens` | `step`, `action`, `query`, `observation`, `data`, `game_info`, `leave_game`, and what anyone may |
+| Anyone | — | `ping`, `available_maps`, `join_game` |
+
+One connection can be both: the administrator's connection that `pyvera`'s `ServerProcess`
+opens can create the match and then join its seat, as the [SDK's example](../../sdk/python/README.md#a-match)
+does. A seat's token is 128 random bits drawn for that match.
+
+## Statuses
+
+Every `Response.status` is the server's status after the request.
+
+| Status | Meaning |
+| --- | --- |
+| `STATUS_LAUNCHED` | No match |
+| `STATUS_INIT_GAME` | A match is built, at frame 0, and waits for its seat to join |
+| `STATUS_IN_GAME` | The match is being played |
+| `STATUS_ENDED` | The match has its result or reached its loop limit; it can still be read |
+| `STATUS_QUIT` | The server is shutting down |
+
+## Requests
+
+| Request | Role | Valid in | Effect |
+| --- | --- | --- | --- |
+| `ping` | anyone | any | The game's version, the protocol version, whether this connection is the administrator's |
+| `available_maps` | anyone | any | The maps the Skirmish screen's Choose Map lists, with their start positions and modes |
+| `save_map` | administrator | any | Keeps a map file in the server's map folder, where `installed_map` and `available_maps` find it, and returns the name to use: `<stem>.map`, or `<stem>-<first 8 hex digits of its SHA-256>.map` when one of the game's maps or another file already holds that name. Nothing is replaced, and the same bytes sent again reuse the kept file |
+| `create_game` | administrator | `LAUNCHED`, `ENDED` | Builds the match at frame 0 and returns its seat's token, the seed and the topology |
+| `join_game` | holder of the token | `INIT_GAME`, or later when the seat's connection has closed | Gives this connection the seat; the match starts |
+| `restart_game` | administrator | `IN_GAME`, `ENDED` | Builds the same setup again at frame 0; the seat stays joined. With no seed it is the same match again |
+| `leave_game` | seat or administrator | a match exists | Drops the match |
+| `game_info` | seat or administrator | a match exists | Map, mode, seed, options, houses, rules hash, versions, and the map at frame 0 (`start_raw`) |
+| `step` | seat | `IN_GAME`, stepped matches | Seals the seat's staged actions, then runs `count` frames (at most 65,536), or fewer when the match stops; returns the frame reached |
+| `action` | seat | `IN_GAME` | Checks a batch of actions and stages it for the next `step` (in a realtime match, the next frame) |
+| `observation` | seat or administrator | `IN_GAME`, `ENDED` | What the seat sees now and its reports since its previous observation; once the match has stopped, every playing house's result and why it stopped |
+| `data` | seat or administrator | a match exists | The rules' static tables: types, weapons, warheads, superweapons, names, abilities |
+| `query` | seat | `IN_GAME`, `ENDED` | Pathing, placement, buildable, engage, threat and superweapon-target answers |
+| `debug` | administrator | matches created with `allow_debug` | `state_hash` (the hash of the whole match state, and of each part of it on request) and the [debug commands](#debug-commands) |
+| `quick_save` | administrator | `IN_GAME`, `ENDED`, stepped matches, no action staged | Keeps the match as it stands in the server's memory, replacing an earlier quick save; returns its frame and state hash |
+| `quick_load` | administrator | a quick save exists | Returns to the quick save, which stays for another load |
+| `quit` | administrator | any | The server answers and exits |
+
+A request that is not allowed (wrong role, wrong status, unknown kind, a `step` over the limit)
+comes back with `Response.error` filled and no response body, and changes nothing. So does a
+request the server failed to carry out: `available_maps` when the game's archives cannot be read,
+a `step` whose frame the simulation could not finish (the match is dropped, and the status says
+so), and a waiting realtime `observation` whose match ended or restarted first. A request that
+was allowed and refused for its contents (an unknown map, a setup the mode forbids) comes back
+with its own response, whose `error` field names the reason and whose `error_details` says which
+value was wrong.
+
+### Setting up a match
+
+`create_game` takes what the Skirmish screen takes:
+
+- **A map**: `installed_map` (a file name as `available_maps` lists it), `local_map_path` (a file
+  on the server's disk; administrator), or `map_data` (the file's bytes, stored in the server's
+  map folder first).
+- **A mode**: an id from the game's mode list (`MPModesMD.ini`); left out, Battle. Team Alliance
+  needs a team on every row, and Free For All allows none, as on the screen.
+- **Rows** (`player_setup`): exactly one `PARTICIPANT` and one or more `COMPUTER` rows. Each may
+  name a country, color, start position and team; what is left out is the screen's Random, Auto
+  or none. Random rows are resolved by the screen's own rule (humans, then computers; country
+  before color; a color is redrawn until free) from a stream seeded by `random_seed`.
+- **Options**: any of the screen's options; what is left out keeps the game's default.
+  `game_info` reports the values the match plays with.
+- `random_seed`, `realtime`, `max_game_loops`, `allow_debug`, `allow_whole_map_view` (lets
+  `observation.disable_fog` read the whole map) and `action_delay_frames` (the delay `D` of
+  [Timing](#timing), at most 1024).
+
+Two matches created from the same request with the same `random_seed`, on the same build and
+game files, are the same match frame for frame: `debug.state_hash` shows it.
+
+### Time
+
+A frame is one logic frame of the game (15 make a game second at normal speed). A stepped match
+advances only on `step`, so a client decides every frame, every eighth or any other rhythm, and
+the game never waits for a clock. With `realtime` the server runs the frames itself at the frame
+rate the match's Game Speed gives a network match, and `observation` can wait for a frame
+(`game_loop`).
+
+### How a match stops
+
+A Skirmish stops when the game decides the seat's house: it is defeated, or flagged to win or
+lose by the game's completion rule or a map's script, or the game admits its result. The match
+stops on that frame; the windowed game would go on to show the result after its announcement.
+`observation.player_result` then lists every house that plays (not the map's neutral houses):
+
+| Result | Meaning |
+| --- | --- |
+| `RESULT_VICTORY` | The game flagged the house as the winner |
+| `RESULT_DEFEAT` | The house is defeated or flagged as the loser |
+| `RESULT_UNDECIDED` | The house was still playing when the match stopped |
+
+The game decides a Skirmish for its one player only, so when the seat is defeated the
+computers left standing are `RESULT_UNDECIDED`: with several of them, none has won yet.
+`end_reason` is `END_REASON_GAME`, or `END_REASON_LOOP_LIMIT` when `max_game_loops` cut the
+match short (the seat undecided; a computer defeated earlier is `RESULT_DEFEAT`). A stopped
+match takes no more steps; `restart_game`, `create_game` or `leave_game` moves on.
+
+## The raw interface
+
+### What a seat sees
+
+An observation is what the game's read gate lets the seat's player read, the gate RFC 0001's
+client modules read through: the API and a client module never disagree about what a player may
+know. A value the seat may not read is absent, never guessed.
+
+| Part | Contents |
+| --- | --- |
+| `player_common` | The seat's house: credits, power, tech level, country, side, color, score counters |
+| `raw_data.player` | Its sidebar: production by factory kind, build options, ready buildings, superweapons, the timers its screen lists, its stance toward each house, counts |
+| `raw_data.units` | Every object the seat can read, by tag. Another house's object only in sight, with the fields its screen shows (type, owner, health, position, building state; a disguise as worn). Own objects have every field, also inside a transport or a factory: an own object off the map has no `pos` and takes no orders |
+| `raw_data.map_state` | Grids in the cell frame of `start_raw`: shroud and sight, and ore, gems, overlay, obstruction, radiation and crates on cells in sight |
+| `raw_data.snapshots` | Under Fog of War, the buildings the seat remembers |
+| `raw_data.effects`, `projectiles` | Area effects the screen shows; projectiles in sight on request |
+| `raw_data.events`, `alerts`, `actions`, `action_errors` | The seat's reports, below |
+
+`disable_fog` reads the whole map as a spectator instead, in a match created with
+`allow_whole_map_view`. It changes nothing simulated and is meant for value functions and
+debugging, never for a policy's input.
+
+### Actions
+
+`action` carries a batch; each action has a client-chosen `action_id`. Every action is checked
+now and answered in `ResponseAction.result`; the batch is staged whole or not at all, and when one
+action fails its check the valid ones answer `ACTION_RESULT_BATCH_REJECTED`.
+
+An order is a row of the game's command table (RFC 0001 appendix 8.3, rows 0 to 31), with its
+target, value and units; the comment on `ActionRawOrder.command` lists the rows. A named
+target must be readable by the seat now (`ACTION_RESULT_INVALID_TARGET` otherwise, whether it is
+hidden, dead or never existed); the units must be the seat's. When the game executes the order, the
+receiver checks it again as it checks a player's click. The house actions are `cheer`, `resign` and
+`diplomacy`, which is admitted only where the seat's Diplomacy dialog offers an enabled Allies box
+(a human-controlled house still playing) and the match allows changing alliances. A batch that
+would not fit the frame's command list answers `ACTION_RESULT_RATE_LIMITED` whole.
+
+A seat plays with a sidebar strip that lists every factory it runs (`StripClass::AI
+@ 0x006A8DC6`), so production behaves as for a player: completion is announced, a finished
+infantry, vehicle, ship or aircraft leaves its factory by itself, and a finished building waits
+for `PlaceReadyBuilding`.
+
+### Timing
+
+| Frame | What happens to an action staged while the match is at frame F |
+| --- | --- |
+| F | `action` checks it and stages it |
+| F + 1 + D | The seat's next `step` seals it for this frame; the game's command step executes it at the frame's tail, and its result is reported |
+| F + 2 + D | The first frame of its effects |
+
+`D` is the match's `action_delay_frames` (0 by default). An action is reported after it executes,
+so the observation that carries it is later than the one it was decided on.
+
+### Reports
+
+What happened since the seat's previous observation comes in that observation:
+
+| List | Contents |
+| --- | --- |
+| `actions` | The seat's actions that executed: each as it was sent, its frame, and the units it applied to |
+| `action_errors` | Refusals at execution, one for each refused command: the action, the unit, the row, the receiver's reason (`ACTION_RESULT_GONE`, `NOT_READY`, `CANNOT_PLACE`, ...) and the frame |
+| `raw_data.events` | The simulation events RFC 0001 forwards to a player about its own objects (commanded, order refused, damaged, killed, born, attacked), and deaths and captures the seat saw |
+| `raw_data.alerts` | The announcements the seat's player hears and the radar events it sees |
+
+Reports are numbered from 0 in the order the frames produced them; `report` gives the range an
+observation carries. Only the seat's own observations take its reports. A seat that does not
+observe keeps the newest 65,536; `report.history_lost` says when older ones were dropped.
+
+### Data and queries
+
+`data` returns the match's rules as tables whose dense ids hold for its `rules_hash`, and the
+command table as one ability per command and value.
+
+The tables also carry what the game's own target choice reads:
+- **Each type:**
+  - its elite and occupant weapons;
+  - the five `Calculate_Threat_Score` coefficients (resolved with their `[General]` defaults);
+  - `SpecialThreatValue`, `ThreatPosed`, `GuardRange`, naval and land targeting;
+  - `Insignificant`, `LegalTarget`, `DetectDisguise` and passive acquisition.
+- **Each weapon:** `NeverUse`.
+- **Each warhead, per armor:**
+  - its Verses, Ares' `Versus.<armor>` where the game reads one;
+  - whether it may be fired when ordered, fired back with, and chosen by a unit's own scan.
+
+`query` answers with the game's own owners:
+- whether a unit reaches a cell, and how long its pathfinder's route is;
+- which anchors a building may take;
+- what the sidebar offers;
+- whether a shooter can engage a target;
+- whether a superweapon may strike a cell;
+- `threat`: what a seat unit's Hunt scan (`TechnoClass::Greatest_Threat @ 0x006F8DF0`, the
+  whole-map scan a unit on Hunt runs) makes of up to 256 candidates, 4096 over one request.
+  - Each answer is admitted with its score and weapon slot, or refused.
+  - The admitted candidate with the highest score is the one that scan would pick among them.
+  - A candidate the seat reads as something it is not (a disguise) is refused unscored.
+  - A shooter whose scan walks the rings instead (a structure, or a vehicle that stopped against
+    a target it could not hit) answers `Unknown` for every candidate.
+
+Answers that depend on objects name only objects the seat can read. The `threat` score also
+tells the seat whether a visible candidate already aims at the shooter, because that flips one
+of its terms. Protocol 0.3 has one profile and this is part of it; the `fair` profile of a later
+version has no `threat` query.
+
+### Score
+
+`observation.score` is the seat's score.
+- **The game's own counters:** score, kills and losses, built, credits, spent.
+- **Value:** the army's and the structures' value, at the seat's own prices.
+- **The server's bookkeeping from the frames it ran:**
+  - killed and lost value, priced to the dead object's house;
+  - damage dealt and taken;
+  - frames in low power, of idle factories and of idle harvesters;
+  - actions and effective actions per game minute.
+
+`score_type` is `SCORE_TYPE_CURRICULUM` on a map with a `[VeraMiniGame]` section, whose module
+keeps `score` itself, and `SCORE_TYPE_ECONOMY` otherwise. Collected credits, the collection
+rate and repaired value are reserved (fields 26 to 28): the game reports none of them yet.
+
+### Debug commands
+
+In a match created with `allow_debug`, `debug` applies its commands in order, between frames:
+- `create_unit`, `kill_unit`, `set_unit_value`, `add_credits`;
+- `tech_all`, `instant_build`;
+- `end_game`, `set_score`;
+- `reveal_map`, `trigger_action` (any stock or atomic action);
+- `test_process` (hang, crash or exit, to test a client's watchdog).
+
+Each is a recorded service input: a replay holding it applies it again on the same frame. The
+server writes no replay yet; that comes with replays (RFC 0002 phase 4). Results come back in
+`ResponseDebug`, `applied` saying which applied. Drawing debug shapes waits for a renderer (phase 6).
+
+### Quick save and load
+
+`quick_save` keeps the whole match in memory, its modules' state and the seat's pending actions
+and reports included. After `quick_load` the same actions reach the same state hash on every
+frame as before. The seat reads an observation before it may act again. Saving a match to bytes
+(`save_state`, `load_state`) is reserved for a later version.
+
+## Changing the protocol
+
+Field numbers and enum values never change meaning. A later version adds fields, enum values and
+request kinds; the numbers of the kinds the RFC plans are reserved in `Request` and `Response`
+now. A server answers a kind it does not know with `Response.error`.
+
+After editing `api/proto/vera20k_api/api.proto`, regenerate the committed Rust and Python
+messages and check them:
+
+```sh
+pip install -e "sdk/python[dev]"
+python -m tools.api_proto --write
+python -m tools.api_proto --check
+```

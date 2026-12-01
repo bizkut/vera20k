@@ -26,6 +26,7 @@ pub(crate) mod ai_base_building;
 pub(crate) mod ai_base_defense;
 pub(crate) mod ai_base_site;
 pub mod ammo;
+pub mod announcements; // per-viewer announcement and radar-event filter (RFC 0002 E6)
 pub mod anim_class;
 #[cfg(any(test, feature = "test-support"))]
 pub mod arena_fixture;
@@ -242,6 +243,8 @@ pub mod ai_buildable;
 pub(crate) mod ai_team_creation;
 pub(crate) mod ai_unit_choice;
 pub(crate) mod naval_base_placement;
+pub mod checkpoint; // in-memory match checkpoints that continue exactly (RFC 0002 section 18)
+pub mod debug_service; // host debug commands as recorded service inputs (RFC 0002 section 16)
 pub mod replay;
 #[cfg(all(test, tests_sim_p_s))]
 mod replay_determinism_tests;

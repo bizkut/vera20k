@@ -122,6 +122,23 @@ impl ArmorCatalog {
         self.armors.len()
     }
 
+    /// The catalog's names in `ArmorId` order: retail's eleven first, then
+    /// the Ares `[ArmorTypes]` entries this catalog appended.
+    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
+        self.armors.iter().map(|armor| armor.name.as_str())
+    }
+
+    /// The name at `index`, the `name_of(Armor, index)` answer.
+    pub(crate) fn name(&self, index: usize) -> Option<&str> {
+        self.armors.get(index).map(|armor| armor.name.as_str())
+    }
+
+    /// The index of a name, case-insensitive, the `lookup(Armor, name)`
+    /// answer; `None` for a name the catalog does not hold.
+    pub(crate) fn index_of(&self, name: &str) -> Option<usize> {
+        self.find(name).map(ArmorId::index)
+    }
+
     pub(crate) fn contains(&self, armor: ArmorId) -> bool {
         armor.index() < self.armors.len()
     }
@@ -236,6 +253,12 @@ impl AresWarheadVerses {
             entry.passive_acquire =
                 section.read_bool(&format!("{key}.PassiveAcquire"), entry.passive_acquire);
         }
+    }
+
+    /// The armors this vector holds entries for: the eleven constructor
+    /// entries until a reached read extends them to the catalog.
+    pub(crate) fn len(&self) -> usize {
+        self.entries.len()
     }
 
     pub(crate) fn interaction(&self, armor: ArmorId) -> ArmorInteraction {

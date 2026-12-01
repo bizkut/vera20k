@@ -415,9 +415,48 @@ pub fn sees_object(view: &ClientView<'_>, handle: i64) -> bool {
     }
 }
 
+/// Whether this player's screen shows objects at cell (`x`, `y`) now: the
+/// gate's own cell sight (`FogState::shows_objects_to`, current sight under
+/// Fog of War, not under a hostile gap). RFC 0002 section 15 gives an
+/// object-dependent answer only for cells in sight.
+pub fn cell_in_sight(view: &ClientView<'_>, x: u16, y: u16) -> bool {
+    view.cell_in_sight(x, y)
+}
+
 /// `client_get` for simulation references (kinds 0..4).
 pub fn get(view: &ClientView<'_>, reference: i64, prop: i32) -> Result<(i64, Status), Invalid> {
     read_gated(view, reference, prop, view.own_view())
+}
+
+/// [`get`] for several properties of one reference, answered into `out` in
+/// `props` order (cleared first). Every answer is the one `get` gives; an
+/// object's read decision (owner, sight, disguise) is made once for the
+/// whole list instead of once per property, which is what a reader taking a
+/// whole object at a time pays for.
+pub fn get_many(
+    view: &ClientView<'_>,
+    reference: i64,
+    props: &[i32],
+    out: &mut Vec<(i64, Status)>,
+) -> Result<(), Invalid> {
+    out.clear();
+    let at = view.own_view();
+    if let Ok(Some(Ref::Object(id))) = decode_ref(reference)
+        && let Some(entity) = view.sim().entities().get(id)
+    {
+        let decision = object_decision(view, entity);
+        for &prop in props {
+            let name = property_name(prop).unwrap_or_default();
+            out.push(object_read_as(
+                view, entity, decision, reference, prop, name, at,
+            )?);
+        }
+        return Ok(());
+    }
+    for &prop in props {
+        out.push(read_gated(view, reference, prop, at)?);
+    }
+    Ok(())
 }
 
 /// A property as this player may read it, viewpoint properties for `at`
@@ -484,6 +523,23 @@ fn read_gated(
     })
 }
 
+/// Whether an object is this player's, and how this player sees it.
+#[derive(Clone, Copy)]
+struct ObjectDecision {
+    own: bool,
+    seen: Sight,
+}
+
+fn object_decision(view: &ClientView<'_>, entity: &GameEntity) -> ObjectDecision {
+    let own = view.me().id == Some(entity.owner());
+    let seen = if own {
+        Sight::AsItself
+    } else {
+        sight(view, entity)
+    };
+    ObjectDecision { own, seen }
+}
+
 /// An object's property for this player (module docs).
 fn object_read(
     view: &ClientView<'_>,
@@ -493,13 +549,21 @@ fn object_read(
     name: &str,
     at: View,
 ) -> Result<(i64, Status), Invalid> {
+    let decision = object_decision(view, entity);
+    object_read_as(view, entity, decision, reference, prop, name, at)
+}
+
+/// [`object_read`] once the object's read decision is made.
+fn object_read_as(
+    view: &ClientView<'_>,
+    entity: &GameEntity,
+    ObjectDecision { own, seen }: ObjectDecision,
+    reference: i64,
+    prop: i32,
+    name: &str,
+    at: View,
+) -> Result<(i64, Status), Invalid> {
     let id = entity.stable_id();
-    let own = view.me().id == Some(entity.owner());
-    let seen = if own {
-        Sight::AsItself
-    } else {
-        sight(view, entity)
-    };
     if seen == Sight::Unseen {
         return Ok((0, Status::Gone));
     }

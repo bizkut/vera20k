@@ -70,7 +70,7 @@ use std::hash::{Hash, Hasher};
 use vera20k_wasm_ext::decide::{EVENT_DEFEAT, EVENT_PRODUCTION_ALLOWED};
 use vera20k_wasm_ext::{
     ActionParams, Area, ClauseSubject, Export, Fault, FindPage, Invalid, Limits,
-    MAX_NOTIFIES_PER_FRAME, ModuleState, NAME_ACTION_KIND, NAME_ANIM, NAME_COUNTRY,
+    MAX_NOTIFIES_PER_FRAME, ModuleState, NAME_ACTION_KIND, NAME_ANIM, NAME_ARMOR, NAME_COUNTRY,
     NAME_MODULE_EVENT, NAME_NOTIFY, NAME_PARTICLE_SYSTEM, NAME_PROJECTILE, NAME_PROPERTY,
     NAME_STRING, NAME_SUPER_WEAPON, NAME_TEAM_TYPE, NAME_TECHNO_TYPE, NAME_VARIABLE,
     NAME_VOXEL_ANIM, NAME_WARHEAD, NAME_WEAPON, Order, Query, SCOPE_CELLS, SCOPE_HOUSES,
@@ -105,6 +105,11 @@ pub mod vars;
 mod writes;
 
 pub use actions::{ActionContext, run_action};
+/// The atomic actions a host's debug commands run (RFC 0002 section 16).
+pub use actions::{
+    CREATE_OBJECT as ACTION_CREATE_OBJECT, END_FOR as ACTION_END_FOR, KILL as ACTION_KILL, SET_PROPERTY as ACTION_SET_PROPERTY,
+    SET_SCORE as ACTION_SET_SCORE,
+};
 pub(crate) use client_outbox::CLIENT_FORWARDED_EVENTS;
 pub use client_outbox::{ClientNotify, ClientOutbox, ClientSimEvent};
 pub(crate) use decide::CommandAdmission;
@@ -596,6 +601,14 @@ impl<'de> serde::Deserialize<'de> for ExtModules {
     }
 }
 
+/// What [`ExtModules::checkpoint`] keeps.
+pub(crate) struct ModuleCheckpoint {
+    saved: Vec<u8>,
+    controller: bool,
+    log: Vec<String>,
+    outbox: ClientOutbox,
+}
+
 /// The presentation copy excludes module state (RFC 15.1, item 8).
 /// A copy holds no module, only the variable declarations: the world copy
 /// drawing reads while the simulation ticks elsewhere
@@ -611,6 +624,39 @@ impl Clone for ExtModules {
 }
 
 impl ExtModules {
+    /// The modules as an in-memory checkpoint keeps them
+    /// (`sim::checkpoint`, RFC 0002 section 18): their save form, the one a
+    /// save game writes (each module's bytes, memory, globals and RNG), plus
+    /// what a running match holds that a save leaves to the load: the
+    /// controller switch, the log, and the client outbox not yet taken (a
+    /// debug `CreateObject` between frames leaves its `Birth` there). Taken
+    /// between frames, when the per-frame counters a save leaves out are at
+    /// rest.
+    pub(crate) fn checkpoint(&self) -> Result<ModuleCheckpoint, String> {
+        if !self.pending.is_empty() {
+            return Err("modules read from a save are not instantiated yet".into());
+        }
+        let saved = crate::util::save_codec::serialize(self)
+            .map_err(|error| format!("the modules could not be saved: {error}"))?;
+        Ok(ModuleCheckpoint {
+            saved,
+            controller: self.controller,
+            log: self.log.clone(),
+            outbox: self.client_outbox.clone(),
+        })
+    }
+
+    /// The modules of `checkpoint`, waiting for [`restore_ext_modules`] to
+    /// instantiate them, as a save's are.
+    pub(crate) fn from_checkpoint(checkpoint: &ModuleCheckpoint) -> Result<Self, String> {
+        let mut modules: Self = crate::util::save_codec::deserialize(&checkpoint.saved)
+            .map_err(|error| format!("the saved modules could not be read: {error}"))?;
+        modules.controller = checkpoint.controller;
+        modules.log = checkpoint.log.clone();
+        modules.client_outbox = checkpoint.outbox.clone();
+        Ok(modules)
+    }
+
     /// What a fork of the world holds (`world::fork`): no module. A live
     /// instance cannot be copied, so a turn on a fork must not call one; the
     /// forked object pass runs only while no module is loaded.
@@ -871,8 +917,11 @@ const REF_GLOBAL: i64 = 4;
 /// References are below 2^53.
 const REF_LIMIT: i64 = 1 << 53;
 
-/// A type reference: name kind and ID.
-pub(crate) const fn type_ref(kind: i32, id: u32) -> i64 {
+/// A type reference (RFC 0001 appendix "References"): kind 1 in bits
+/// 48..52, the name kind in bits 32..47 and the ID in the low 32 bits; its
+/// reader is `decode_ref`. The machine API's action encoding
+/// (`api::raw::act`) uses this owner rather than a second encoder.
+pub const fn type_ref(kind: i32, id: u32) -> i64 {
     (REF_TYPE << REF_KIND_SHIFT) | ((kind as i64) << 32) | id as i64
 }
 
@@ -973,6 +1022,19 @@ pub const fn client_cell_ref(x: u16, y: u16) -> i64 {
     cell_ref(x, y)
 }
 
+/// The TechnoType handle a reference names when it is one
+/// (`type_ref(NAME_TECHNO_TYPE, handle)`), as an object's `Type` property
+/// answers it: the position of the type in `RuleSet::all_objects()`.
+pub fn client_techno_type_index(reference: i64) -> Option<u32> {
+    match decode_ref(reference).ok().flatten() {
+        Some(Ref::Type {
+            kind: NAME_TECHNO_TYPE,
+            id,
+        }) => Some(id),
+        _ => None,
+    }
+}
+
 /// Object categories (appendix 8.3 `Category`).
 const fn category_value(category: EntityCategory) -> i64 {
     match category {
@@ -1069,6 +1131,7 @@ pub(crate) fn has_kind(rules: &RuleSet, table: i32, id: i32) -> bool {
                 | NAME_VOXEL_ANIM
                 | NAME_PARTICLE_SYSTEM
                 | NAME_SUPER_WEAPON
+                | NAME_ARMOR
                 | NAME_COUNTRY
                 | NAME_TEAM_TYPE
                 | NAME_VARIABLE
@@ -1102,6 +1165,10 @@ fn rules_name_id(rules: &RuleSet, kind: i32, name: &str) -> Option<Option<i32>> 
         NAME_SUPER_WEAPON => rules
             .super_weapon_index(name)
             .and_then(|i| i32::try_from(i).ok()),
+        // The scenario's armor names, one ID per `ArmorId` (appendix 8.1).
+        NAME_ARMOR => rules
+            .armor_id(name)
+            .and_then(|index| i32::try_from(index).ok()),
         // The AnimType array position stock action 41 and `SpawnAnim` take;
         // the first of a repeated name, as the native name search finds it.
         NAME_ANIM => (0..)
@@ -1141,6 +1208,9 @@ fn rules_id_name(rules: &RuleSet, kind: i32, id: i32) -> Option<Option<&str>> {
             .ok()
             .and_then(|i| rules.super_weapon_order.get(i))
             .map(String::as_str),
+        // `ArmorId` order: retail's eleven, then an Ares `[ArmorTypes]`
+        // catalog (appendix 8.1 kind 8).
+        NAME_ARMOR => usize::try_from(id).ok().and_then(|i| rules.armor_name(i)),
         NAME_ANIM => rules.anim_type_name_by_index(id),
         NAME_VOXEL_ANIM => usize::try_from(id)
             .ok()
@@ -1713,6 +1783,33 @@ const READABLE: &[&str] = &[
     "Engage",
     "Buildable",
     "ProductionQueued",
+    // Objects (props.rs, RFC 0002 section 7 unit fields).
+    "SubCell",
+    "BuildProgress",
+    "QueuedMission",
+    "SuspendedMission",
+    "ArchiveTarget",
+    "WeaponCooldownFrames",
+    "Weapon",
+    "SecondaryWeaponType",
+    "SightRange",
+    "SensorRange",
+    "DetectsCloak",
+    "DetectsDisguise",
+    "RallyPoint",
+    "PrimaryFactory",
+    "Repairing",
+    "Selling",
+    "MindControlledBy",
+    "SpawnCount",
+    "SlaveCount",
+    "IronCurtainFrames",
+    "EmpFrames",
+    "BerserkFrames",
+    "Temporal",
+    "ForceShieldFrames",
+    "HarvestState",
+    "Dock",
     // Strings (props.rs): a type's name, the multiplayer mode.
     "Name",
     "GameMode",
@@ -1815,6 +1912,13 @@ const MODIFIABLE: (&str, &str) = ("ArmorMultiplier", "PowerOutage");
 fn property_id_range((first, last): (&str, &str)) -> std::ops::RangeInclusive<i32> {
     let id = |name| vera20k_wasm_ext::property_id(name).unwrap_or(-1);
     id(first)..=id(last)
+}
+
+/// A native mission selector as the `Mission`, `QueuedMission` and
+/// `SuspendedMission` properties report it: 255 for the `-1` no-mission
+/// sentinel (appendix 8.3), else the raw value.
+pub(super) fn mission_number(raw: i32) -> i64 {
+    if raw == -1 { 255 } else { i64::from(raw) }
 }
 
 impl Reader<'_> {
@@ -1986,10 +2090,7 @@ impl Reader<'_> {
                 crate::sim::combat::veterancy::VeterancyRank::Elite => 2,
             },
             // `None` (255) for no mission (appendix 8.3).
-            "Mission" => match entity.mission.current().raw() {
-                -1 => 255,
-                raw => i64::from(raw),
-            },
+            "Mission" => mission_number(entity.mission.current().raw()),
             "Ammo" => match entity.ammo() {
                 Some(ammo) => i64::from(ammo.current()),
                 None => return (0, Status::Unsupported),

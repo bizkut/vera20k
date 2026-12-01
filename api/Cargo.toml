@@ -1,0 +1,31 @@
+[package]
+name = "vera20k-api"
+version = "0.1.0"
+edition = "2024"
+description = "VERA20k's machine API (RFC 0002): a protobuf-over-WebSocket server that sets up, steps and reports headless matches"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+# The headless game server a training or bot process starts.
+[[bin]]
+name = "vera20k-server"
+path = "src/bin/vera20k-server.rs"
+
+[dependencies]
+# The engine only: this crate never links the client (render, ui, audio).
+vera20k-core = { path = "../src" }
+# The read gate's and order table's own types (RFC 0001): references,
+# property names, `Order`, `Status`.
+vera20k-wasm-ext = { path = "../wasm-ext" }
+# Runtime for the committed generated messages (src/proto.rs); the generator
+# lives in api/codegen, outside this workspace.
+prost = { version = "0.14", default-features = false, features = ["std", "derive"] }
+# The same synchronous WebSocket the game's lobby client uses.
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+getrandom = { version = "0.4", default-features = false, features = ["std"] }
+log = { workspace = true }
+
+[lints]
+workspace = true

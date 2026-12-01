@@ -58,6 +58,7 @@ mod network_commands;
 mod object_entry;
 mod queued_command;
 mod quiet_units;
+mod read_queries;
 #[cfg(all(test, tests_sim_world_p_s))]
 mod quiet_units_tests;
 mod sinking;
@@ -77,8 +78,9 @@ mod unit_repair_seek;
 pub(crate) use frame_channel::FrameChannel;
 pub(crate) use frame_effects::client_world;
 pub use frame_effects::{
-    ClientWorld, FrameClient, FrameEffects, LocalPlanningBoundary, NetworkCommandBoundary,
-    NetworkCommandError, OutcomeWaitBoundary, SoundBoundary, TacticalRadarBoundary,
+    ClientWorld, CommandOutcomeObserver, FrameClient, FrameEffects, LocalPlanningBoundary,
+    NetworkCommandBoundary, NetworkCommandError, OutcomeWaitBoundary, SoundBoundary,
+    TacticalRadarBoundary,
 };
 pub use network_commands::{
     NetworkCommandQueues, NetworkInterruption, NetworkQueueContext, NetworkQueueError,
@@ -1679,12 +1681,14 @@ pub(crate) fn repair_zone_after_recalc(
         .map(BridgeRuntimeState::endpoint_records)
         .unwrap_or(&[]);
     let bridge_geometry = bridge_state.and_then(BridgeRuntimeState::native_zone_source_size);
-    if zone_grid
+    let previous = if zone_grid
         .as_ref()
         .is_some_and(|zones| !zones.bridge_inputs_match(bridge_records, bridge_geometry))
     {
-        *zone_grid = None;
-    }
+        zone_grid.take()
+    } else {
+        None
+    };
     if let Some(zone_grid) = zone_grid.as_mut() {
         let _ = zone_grid.refresh_base_cell_attributes_at(terrain, cell.0, cell.1);
         let _ = repair_zone_cell(
@@ -1705,7 +1709,7 @@ pub(crate) fn repair_zone_after_recalc(
                 bridge_geometry,
                 playfield_bounds,
             )
-            .into(),
+            .replacing(previous),
         );
     }
 }

@@ -17,6 +17,25 @@
 //! | `Moving` | the locomotor's Is_Moving (`motion_query::is_moving`) |
 //! | `Facing`, `TurretFacing` | the body facing (`+0x388`) and the turret's (`+0x370`; a building aims its body), high byte as map facings store them |
 //! | `Armor` | the type's bound armor index |
+//! | `SubCell` | the cached infantry spot (`movement::foot_mark::InfantrySpot`, 0 centre and 1..4) of `CellClass::PlaceInfantryInCell @ 0x00481180`; `Unsupported` for a non-infantryman or one built in limbo |
+//! | `BuildProgress` | a building's build-up, from the shared StageClass step (`BuildingClass::UpdateAnimation @ 0x004509D0`, step `0x004509DE`) against its `+0xF04 + 12*mode` construction control; 100 when not building up, `Unsupported` for other objects |
+//! | `QueuedMission`, `SuspendedMission` | the mission owner's other slots (`+0xB4` queued, `+0xB0` suspended); 255 for the native no-mission sentinel, as `Mission` |
+//! | `ArchiveTarget` | `TechnoClass::ArchiveTarget` (`Techno+0x218`, `Set_ArchiveTarget @ 0x0070C610`): an object or cell reference, 0 for none |
+//! | `WeaponCooldownFrames` | the rearm countdown (`TechnoClass+0x2EC`, `RearmTimer::remaining`); 0 once rearmed |
+//! | `Weapon`, `SecondaryWeaponType` | `TechnoClass::GetCurrentWeapon @ 0x0070E1A0` (GetWeapon `0x0070E140` of the gunner slot) and GetWeapon slot 1: a weapon type reference, 0 without one |
+//! | `SightRange` | the retained type `Sight=` (`vision::SightFacts`, the base `TechnoClass::UpdateReveal @ 0x0070AF50` reads at `0x0070AF9D`) |
+//! | `SensorRange`, `DetectsCloak`, `DetectsDisguise` | the type's `SensorsSight=`, `Sensors=` and `DetectDisguise=` (`TechnoTypeClass::ReadINI`), the sensor lifecycle's coverage and cloak/disguise detection flags |
+//! | `RallyPoint` | a building's rally cell: `BuildingClass::SetRallyPoint @ 0x00443860` stores it as the factory's ArchiveTarget (`Techno+0x218`); 0 for none, `Unsupported` for other objects |
+//! | `PrimaryFactory` | the building's native primary flag (`TechnoClass+0x3D3`, `ProductionState::is_primary_factory`); `Unsupported` for other objects |
+//! | `Repairing`, `Selling` | the building repair byte (`Building+0x6E8`, `RepairByte::is_on`) and the effective Selling mission (`MissionClass::Get_Mission @ 0x005B3040`); `Unsupported` for other objects |
+//! | `MindControlledBy` | MindControlledBy (`Techno+0x2C0`, `MindControlLink::controller`): the controller, 0 for none |
+//! | `SpawnCount`, `SlaveCount` | `SpawnManagerClass` (`Techno+0x2D0`) alive slots and `SlaveManagerClass` (`Techno+0x2D8`) held slaves |
+//! | `IronCurtainFrames`, `ForceShieldFrames` | `TechnoClass::IronCurtain @ 0x0070E2B0`'s timer (`Techno+0x18C`), for the kind the Force Shield byte (`+0x1C4`) names; 0 otherwise |
+//! | `EmpFrames` | the EMP counter (`Techno+0x504`, IsUnderEMP `0x0070EFD0`) |
+//! | `BerserkFrames` | the berserk time (`Techno+0x29C`, started by the Psychedelic arm and counted down at `0x006F9F0D`) |
+//! | `Temporal` | TemporalTargetingMe (`Techno+0x278`): a temporal erase chain heads at it |
+//! | `HarvestState` | a harvester's cycle (`GameEntity::miner_state`, the `MissionCom::handler_state` cursor of `UnitClass::Mission_Harvest @ 0x0073E5E0`); `Unsupported` for a non-harvester |
+//! | `Dock` | a harvester's docking contact (`Techno+0x418` Tether set by TETHER `0x006F4B72`): the refinery it docked with, 0 for none; `Unsupported` for a non-harvester |
 //! | `Relation` | `HouseAlliances::is_allied` of the viewpoint house, `multiplay_passive` for Neutral |
 //! | `Destination` | NavCom (`Foot+0x5A4`, `NavigationState::nav_com`): a cell or object reference, 0 for none (always for buildings) |
 //! | `WeaponReady` | the rearm timer (`RearmTimer`) has run out; while it runs GetFireError answers Rearm (`0x006FC94F`) |
@@ -31,7 +50,7 @@
 //! | `ImageOverride` | the TechnoType a module draws the object as (`held::ActionHeld`), 0 for itself |
 //! | `ControlGroup` | `Unsupported`: client only, the local player's groups (reading it in the simulation would desync) |
 //! | `Visible` | `Simulation::object_seen_by` for the viewpoint house: fog (`FogState::shows_objects_to`, current sight under FogOfWar) and the screen GetVisualState (`0x00703860`) for cloaking and sensors |
-//! | `Engage` | `Simulation::engage_check` for the viewpoint object: GetFireError without range (vt+0x3BC) of the weapon SelectWeapon picks, that Warhead's Verses against the target's armor, and CanFireAt's InRange (`0x006F77B0`) |
+//! | `Engage` | `Simulation::engage_check_for` for the viewpoint object: GetFireError without range (vt+0x3BC) of the weapon SelectWeapon picks, that Warhead's Verses against the target's armor, and CanFireAt's InRange (`0x006F77B0`) |
 //! | House `Factory.<Kind>.*` | `FactoryRegistry::owner_view`: the House slot, else the first building-held factory of the category |
 //! | TechnoType `Buildable` | `production::buildable_by_player` for the viewpoint house: HouseClass::CanBuild with the human arm's requirements and prerequisites (`0x004F7BF1..0x004F7F52`) |
 //! | Type `Name`, global `GameMode` | string IDs of the engine's string table (`IniNames`, the one `ini_register` and the parameter texts use): a type's rules ID, the session's multiplayer mode class (its `mpmodes` section, 0 without one) |
@@ -78,14 +97,34 @@
 //!   missile silo).
 //! - `TargetInRange` reads the weapon SelectWeapon picks against the target,
 //!   the primary unless the target calls for the secondary.
+//! - `SightRange` is the retained type `Sight=`: elevation, the veteran sight
+//!   bonus and a module's range override scale the reveal radius
+//!   (`vision::entity_sight_geometry`) but are not this value. `SensorRange`
+//!   is the type's `SensorsSight=` in cells; a building's
+//!   `GetSensorRange4566B0` ring (gap generator, cloak generator, weapon
+//!   range) is a different read. `DetectsCloak` is the type's `Sensors=`
+//!   flag; an object whose `SensorsSight=` circles cover cloaked objects
+//!   detects them through the sensor grid even without it.
+//! - `Temporal` reports TemporalTargetingMe (being erased), not the object's
+//!   own temporal link. `SpawnCount` is the manager's `CountAliveSpawns`;
+//!   `SlaveCount` counts the manager's non-empty nodes (the ControlNode
+//!   vector has no separate native count).
+//! - `MindControlling` is not a property: the victims of an own controller
+//!   are found with a `MindControlledBy =` clause, so the gate lists only
+//!   victims the seat may read (another house's victim answers `Refused`
+//!   to that own property, and the selected link line the RFC calls
+//!   `screen` is not added yet).
+//! - `Weapon` and `SecondaryWeaponType` read the resolved weapon as a type
+//!   reference; the 7.2 `PrimaryWeapon`/`SecondaryWeapon` *overrides* are not
+//!   read, so a module replacement is not in the value yet.
 //! - A house's `Name` is not read (player names are not simulation state).
 //! - `Experience` converts the float with one f32-to-f64 widening and a
 //!   multiply by 100 (exact IEEE operations, truncated); it is a report, not
 //!   a value the simulation computes with.
 
 use vera20k_wasm_ext::{
-    Area, ENGAGE_ILLEGAL, ENGAGE_NO_DAMAGE, ENGAGE_OK, ENGAGE_OUT_OF_RANGE, FindPage, Invalid,
-    NAME_TECHNO_TYPE, NAME_WARHEAD, NAME_WEAPON, Query, SCOPE_CELLS, Status,
+    Area, FindPage, Invalid, NAME_TECHNO_TYPE, NAME_WARHEAD, NAME_WEAPON, Query, SCOPE_CELLS,
+    Status,
 };
 
 use super::{Reader, Ref, cell_ref, decode_ref, house_ref, techno_type, type_ref};
@@ -93,12 +132,12 @@ use crate::map::entities::EntityCategory;
 use crate::rules::object_type::ObjectCategory;
 use crate::rules::ruleset::RuleSet;
 use crate::sim::combat::TargetKind;
-use crate::sim::combat::fire_error::FireError;
+use crate::sim::combat::combat_weapon;
 use crate::sim::components::NavTargetRef;
 use crate::sim::ext_modules::held::ext_module_image;
 use crate::sim::game_entity::GameEntity;
 use crate::sim::intern::InternedId;
-use crate::sim::world::engage_check;
+use crate::sim::superweapon::invulnerability::InvulnKind;
 use crate::sim::world::entity_display_layer;
 use crate::sim::world::entity_object_type;
 use crate::sim::world::object_seen_by;
@@ -387,12 +426,162 @@ impl Reader<'_> {
                     None => 0,
                 },
             },
+            "SubCell" => match entity.seldom.sub_cell.get() {
+                Some(spot) => i64::from(spot),
+                None => return (0, Status::Unsupported),
+            },
+            "BuildProgress" if entity.category() == EntityCategory::Structure => {
+                if entity.building_body_state() != Some(0) {
+                    return (100, Status::Ok);
+                }
+                let [start, count, _] = entity
+                    .built_construction_control()
+                    .unwrap_or(crate::rules::buildup_asset_catalog::NO_BUILDUP);
+                let done = entity.construction_stage_value().saturating_sub(start);
+                (i64::from(done) * 100 / i64::from(count.max(1))).clamp(0, 100)
+            }
+            "BuildProgress" => return (0, Status::Unsupported),
+            "QueuedMission" => super::mission_number(entity.mission.queued().raw()),
+            "SuspendedMission" => super::mission_number(entity.mission.suspended().raw()),
+            "ArchiveTarget" => match entity.archive_target() {
+                None => 0,
+                Some(TargetKind::Entity(target)) => target as i64,
+                Some(TargetKind::Cell(x, y)) => cell_ref(x, y),
+            },
+            "WeaponCooldownFrames" => {
+                i64::from(entity.seldom.rearm_timer.remaining(frame as i32).max(0))
+            }
+            "Weapon" => {
+                let Some(object) = object() else {
+                    return (0, Status::NotFound);
+                };
+                let weapon = combat_weapon::current_weapon(
+                    entity,
+                    object,
+                    self.sim.entities(),
+                    self.rules,
+                    &self.sim.interner,
+                );
+                match self.weapon_reference(weapon) {
+                    Ok(value) => value,
+                    Err(status) => return (0, status),
+                }
+            }
+            "SecondaryWeaponType" => {
+                let Some(object) = object() else {
+                    return (0, Status::NotFound);
+                };
+                let weapon = combat_weapon::get_weapon(
+                    entity,
+                    object,
+                    1,
+                    self.sim.entities(),
+                    self.rules,
+                    &self.sim.interner,
+                );
+                match self.weapon_reference(weapon) {
+                    Ok(value) => value,
+                    Err(status) => return (0, status),
+                }
+            }
+            "SightRange" => i64::from(entity.seldom.sight.range()),
+            "SensorRange" => match object() {
+                Some(object) => i64::from(object.sensors_sight),
+                None => return (0, Status::NotFound),
+            },
+            "DetectsCloak" => match object() {
+                Some(object) => i64::from(object.sensors),
+                None => return (0, Status::NotFound),
+            },
+            "DetectsDisguise" => match object() {
+                Some(object) => i64::from(object.detect_disguise),
+                None => return (0, Status::NotFound),
+            },
+            "RallyPoint" if entity.category() == EntityCategory::Structure => {
+                match entity.rally_cell() {
+                    Some((x, y)) => cell_ref(x, y),
+                    None => 0,
+                }
+            }
+            "RallyPoint" => return (0, Status::Unsupported),
+            "PrimaryFactory" if entity.category() == EntityCategory::Structure => {
+                i64::from(self.sim.production.is_primary_factory(id))
+            }
+            "PrimaryFactory" => return (0, Status::Unsupported),
+            "Repairing" if entity.category() == EntityCategory::Structure => {
+                i64::from(entity.building.repairing.is_on())
+            }
+            "Repairing" => return (0, Status::Unsupported),
+            "Selling" if entity.category() == EntityCategory::Structure => {
+                i64::from(entity.building_down())
+            }
+            "Selling" => return (0, Status::Unsupported),
+            "MindControlledBy" => entity
+                .seldom
+                .mind_control
+                .controller()
+                .map_or(0, |controller| controller as i64),
+            "SpawnCount" => entity
+                .spawn_manager()
+                .map_or(0, |manager| manager.count_alive_spawns() as i64),
+            "SlaveCount" => entity
+                .slave_manager()
+                .map_or(0, |manager| manager.slaves().count() as i64),
+            "IronCurtainFrames" | "ForceShieldFrames" => match entity.invulnerability {
+                Some(state) => {
+                    let kind = if name == "IronCurtainFrames" {
+                        InvulnKind::IronCurtain
+                    } else {
+                        InvulnKind::ForceShield
+                    };
+                    if state.kind() == kind {
+                        i64::from(state.timer().remaining(frame as i32).max(0))
+                    } else {
+                        0
+                    }
+                }
+                None => 0,
+            },
+            "EmpFrames" => i64::from(entity.emp_remaining().max(0)),
+            "BerserkFrames" => i64::from(entity.berserk.timer()),
+            "Temporal" => i64::from(entity.temporal.is_warped()),
+            "HarvestState" => {
+                if !entity.is_harvester() {
+                    return (0, Status::Unsupported);
+                }
+                match entity.miner_state() {
+                    Some(state) => state.cursor() as i64,
+                    None => return (0, Status::Unsupported),
+                }
+            }
+            "Dock" => {
+                if !entity.is_harvester() {
+                    return (0, Status::Unsupported);
+                }
+                entity.seldom.tether.partner().map_or(0, |dock| dock as i64)
+            }
             // The local player's control groups exist only on the client: a
             // simulation read would differ between the machines.
             "ControlGroup" => return (0, Status::Unsupported),
             _ => return (0, Status::Unsupported),
         };
         (value, Status::Ok)
+    }
+
+    /// A resolved weapon's type reference (appendix 7.1 `Weapon` and
+    /// `SecondaryWeaponType`): `Ok(0)` for no weapon, `NotFound` if the rules
+    /// no longer hold it.
+    fn weapon_reference(
+        &self,
+        weapon: Option<&crate::rules::weapon_type::WeaponType>,
+    ) -> Result<i64, Status> {
+        let Some(weapon) = weapon else {
+            return Ok(0);
+        };
+        self.rules
+            .weapon_index(&weapon.id)
+            .map(|index| type_ref(NAME_WEAPON, index))
+            .ok_or(Status::NotFound)
     }
 
     /// `NearbyEnemyCount`: the objects on the map within `entity`'s
@@ -583,12 +772,13 @@ impl Reader<'_> {
     }
 
     /// `Engage` (`EngageResult`) of the viewpoint object as the shooter
-    /// against object `target` (`Simulation::engage_check`): GetFireError's
-    /// Illegal and Cant are `Illegal`; a Warhead with Verses 0 against the
-    /// target's armor is `NoDamage`; out of InRange is `OutOfRange`; else
-    /// `Ok` (the other GetFireError answers, rearming, facing, moving, busy
-    /// and the like, pass with time). `Unsupported` without a viewpoint
-    /// object, `Gone` once the shooter is gone.
+    /// against object `target` (`Simulation::engage_check_for`, the one
+    /// mapping this property and the machine API's query share):
+    /// GetFireError's Illegal and Cant are `Illegal`; a Warhead with Verses 0
+    /// against the target's armor is `NoDamage`; out of InRange is
+    /// `OutOfRange`; else `Ok` (the other GetFireError answers, rearming,
+    /// facing, moving, busy and the like, pass with time). `Unsupported`
+    /// without a viewpoint object, `Gone` once the shooter is gone.
     pub(super) fn engage(&self, target: u64, view: View) -> (i64, Status) {
         let Some(shooter) = view.object else {
             return (0, Status::Unsupported);
@@ -596,31 +786,10 @@ impl Reader<'_> {
         if self.sim.entities().get(shooter).is_none() {
             return (0, Status::Gone);
         }
-        let (error, no_damage, in_range) = engage_check(
-            &self.sim.substrate.occupancy,
-            &self.sim.substrate.entities,
-            &self.sim.substrate.voxel_anims,
-            &self.sim.interner,
-            &self.sim.terrain_objects,
-            &self.sim.session,
-            &self.sim.fog,
-            &self.sim.house_alliances,
-            &self.sim.active_wave_links,
-            &self.sim.houses,
-            self.sim.resolved_terrain.as_ref(),
-            self.sim.overlay_grid.as_ref(),
-            &self.sim.power_states,
-            self.rules,
-            shooter,
-            target,
-        );
-        let value = match error {
-            FireError::Illegal | FireError::Cant => ENGAGE_ILLEGAL,
-            _ if no_damage => ENGAGE_NO_DAMAGE,
-            _ if !in_range => ENGAGE_OUT_OF_RANGE,
-            _ => ENGAGE_OK,
-        };
-        (value, Status::Ok)
+        (
+            self.sim.engage_check_for(self.rules, shooter, target),
+            Status::Ok,
+        )
     }
 
     /// A house's `Factory.<Kind>.*` property (appendix 7.5) from the factory

@@ -151,7 +151,12 @@ pub(crate) fn launch(
         world: crate::sim::anim_class::AnimWorldCoord { x, y, z },
     });
     sim.sound_events.emit(SimSoundEvent::RadarEvent {
-        radar: RadarEventRequest::new(RadarEventType::ImpactSilent, target_rx, target_ry),
+        radar: RadarEventRequest::for_house(
+            RadarEventType::ImpactSilent,
+            owner,
+            target_rx,
+            target_ry,
+        ),
     });
 
     if general.mutate_explosion {

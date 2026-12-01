@@ -1,0 +1,13 @@
+# Regenerates api/src/proto.rs from api/proto. Its own workspace, so the game's
+# build needs neither protoc nor these crates: `python -m tools.api_proto`.
+[package]
+name = "vera20k-api-codegen"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+prost-build = "0.14"
+protox = "0.9"

@@ -93,7 +93,7 @@ fn frame_with_production_strip(s: &mut Scene, owner: crate::sim::intern::Interne
     let previous_house = s.sim.session.current_house();
     s.sim.session.set_current_house_for_test(Some(owner));
     let due = take_due_commands(&s.sim.session, &mut s.sim.pending_commands);
-    let visits = s.sim.production.factories().strip_visits_for_test(owner);
+    let visits = s.sim.production.factories().strip_visits(owner);
     let mut effects = crate::sim::world::FrameEffects::default().with_production_strip(&visits);
     let balance = frame_with_effects(s, &due, &mut effects);
     s.sim.session.set_current_house_for_test(previous_house);

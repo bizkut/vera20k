@@ -164,7 +164,13 @@ def build_map(
     ore_fields: int = 1,
     ore_radius: float | None = None,
     battle: int | None = None,
+    extra_name: str | None = None,
+    extra_ore: dict[tuple[int, int], tuple[int, int]] | None = None,
+    extra_ini: str = '',
 ) -> str:
+    """The map's text. `extra_name` replaces the generated `[Basic] Name=`,
+    `extra_ore` adds ore cells {(rx, ry): (overlay, density)} and `extra_ini`
+    is appended as written (the mini-game maps, `tools.minigame_maps`)."""
     if cell_array_width is None:
         cell_array_width = 512 if size <= 256 else 1024
     # [Terrain] and [Waypoints] keys are y*1000+x, so x must stay below 1000.
@@ -207,6 +213,12 @@ def build_map(
             name = f'Scale Battle {2 * size}x{2 * size} {starts} starts'
     if cell_array_width > 512:
         name = f'Large Size {size}x{size} - {len(start_cells)} Starts'
+    if extra_name is not None:
+        name = extra_name
+    for (x, y), (kind, density) in (extra_ore or {}).items():
+        if in_diamond(size, x, y):
+            overlay[y * cell_array_width + x] = kind
+            overlay_data[y * cell_array_width + x] = density
     waypoints = '\n'.join(
         f'{index}={ry * 1000 + rx}'
         for index, (rx, ry) in (dict(enumerate(start_cells)) | battle_waypoints).items())
@@ -244,7 +256,7 @@ Level=0.032
 
 [IsoMapPack5]
 {pack_lzo(bytes(cells))}
-{battle_text}'''
+{battle_text}{extra_ini}'''
 
 
 def main() -> None:

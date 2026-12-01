@@ -1,0 +1,763 @@
+// VERA20k machine API (RFC 0002): the messages a program exchanges with the
+// game to set up a match, advance it and read what a player may know.
+//
+// One binary WebSocket message carries one Request; its Response is one binary
+// message on the same connection. Requests on a connection are answered in
+// order. Every field number and enum value in this file is fixed once it has
+// shipped: a later version adds fields and values, and retires one only by
+// reserving its number.
+//
+// The numbers of Request and Response's kinds match across the two messages.
+// A number listed as reserved belongs to a kind a later phase of RFC 0002
+// defines; this version answers such a request with an error instead of a
+// reply that does nothing.
+
+syntax = "proto3";
+
+package vera20k.api;
+
+// The raw interface (RFC 0002 sections 7 to 9, 14 and 15).
+import "vera20k_api/raw.proto";
+
+// ---------------------------------------------------------------------------
+// Envelope
+// ---------------------------------------------------------------------------
+
+message Request {
+  oneof request {
+    // Match setup
+    RequestCreateGame create_game = 1;
+    RequestJoinGame join_game = 2;
+    RequestRestartGame restart_game = 3;
+    RequestLeaveGame leave_game = 5;
+    RequestQuickSave quick_save = 6;
+    RequestQuickLoad quick_load = 7;
+    RequestQuit quit = 8;
+
+    // During a match
+    RequestGameInfo game_info = 9;
+    RequestObservation observation = 10;
+    RequestAction action = 11;
+    RequestStep step = 12;
+    RequestData data = 13;
+    RequestQuery query = 14;
+
+    // Any time
+    RequestAvailableMaps available_maps = 17;
+    RequestSaveMap save_map = 18;
+    RequestPing ping = 19;
+    RequestDebug debug = 20;
+  }
+  // start_replay 4, save_replay 15, replay_info 16, obs_action 21,
+  // map_command 22, save_state 23, load_state 24, generate_map 25.
+  reserved 4, 15, 16, 21, 22, 23, 24, 25;
+
+  // Echoed in the Response, so a client can check which request it answers.
+  uint32 id = 97;
+}
+
+message Response {
+  oneof response {
+    ResponseCreateGame create_game = 1;
+    ResponseJoinGame join_game = 2;
+    ResponseRestartGame restart_game = 3;
+    ResponseLeaveGame leave_game = 5;
+    ResponseQuickSave quick_save = 6;
+    ResponseQuickLoad quick_load = 7;
+    ResponseQuit quit = 8;
+    ResponseGameInfo game_info = 9;
+    ResponseObservation observation = 10;
+    ResponseAction action = 11;
+    ResponseStep step = 12;
+    ResponseData data = 13;
+    ResponseQuery query = 14;
+    ResponseAvailableMaps available_maps = 17;
+    ResponseSaveMap save_map = 18;
+    ResponsePing ping = 19;
+    ResponseDebug debug = 20;
+  }
+  reserved 4, 15, 16, 21, 22, 23, 24, 25;
+
+  uint32 id = 97;
+  // Why the request has no response: it could not be read, it is not allowed
+  // in the current status, the connection lacks the role it needs, or the
+  // server failed carrying it out (the game's files could not be read, a
+  // frame could not be finished, the match a waiting observation waited for
+  // was dropped). A request that was allowed and refused for its contents
+  // (an unknown map, a setup the mode forbids) has its response instead,
+  // whose own `error` field names the reason, and leaves this list empty.
+  repeated string error = 98;
+  // The server's status after the request.
+  Status status = 99;
+}
+
+// The match the server holds. One server holds at most one.
+enum Status {
+  // Not a status the server reports: the value a client reads from a reply
+  // that carried none.
+  STATUS_UNKNOWN = 0;
+  // No match. `create_game` is possible.
+  STATUS_LAUNCHED = 1;
+  // A match is created and waits for its seats to join.
+  STATUS_INIT_GAME = 2;
+  // The match is being played.
+  STATUS_IN_GAME = 3;
+  // A replay is being played (RFC 0002 phase 4).
+  STATUS_IN_REPLAY = 4;
+  // The match has its result, or reached its loop limit. It can still be
+  // observed; `restart_game`, `create_game` or `leave_game` moves on.
+  STATUS_ENDED = 5;
+  // The server is shutting down.
+  STATUS_QUIT = 6;
+}
+
+// ---------------------------------------------------------------------------
+// Match setup
+// ---------------------------------------------------------------------------
+
+// How the match's frames are run.
+enum Topology {
+  TOPOLOGY_UNSPECIFIED = 0;
+  // The Skirmish rules: one participant and the computer houses.
+  TOPOLOGY_OFFLINE = 1;
+  // The network rules, as a LAN match runs: any number of participants.
+  TOPOLOGY_LOCKSTEP = 2;
+}
+
+enum PlayerType {
+  PLAYER_TYPE_UNSPECIFIED = 0;
+  // A seat a client joins and plays.
+  PLAYER_TYPE_PARTICIPANT = 1;
+  // A house the game's own AI plays.
+  PLAYER_TYPE_COMPUTER = 2;
+  // A seat that watches and owns no house.
+  PLAYER_TYPE_OBSERVER = 3;
+  // A house of the map that no seat or AI opponent plays (neutral, special).
+  // Reported by `game_info`; not a row a setup can ask for.
+  PLAYER_TYPE_MAP_HOUSE = 4;
+}
+
+// The game's three AI levels.
+enum Difficulty {
+  DIFFICULTY_UNSPECIFIED = 0;
+  DIFFICULTY_EASY = 1;
+  DIFFICULTY_NORMAL = 2;
+  DIFFICULTY_HARD = 3;
+}
+
+// One row of the setup screen. A field left out is the screen's "Random" (for
+// country and color), "Auto" (for the start position) or "none" (for the team).
+message PlayerSetup {
+  PlayerType type = 1;
+  // Participants only: the player's name. Left empty: "Player".
+  string name = 2;
+  // Index into the game's country list (stock Yuri's Revenge: 0 America,
+  // 1 Korea, 2 France, 3 Germany, 4 Great Britain, 5 Libya, 6 Iraq, 7 Cuba,
+  // 8 Russia, 9 Yuri).
+  optional uint32 country = 3;
+  // Index into the setup screen's eight colors, 0 to 7.
+  optional uint32 color = 4;
+  // Index of one of the map's start positions, from 0.
+  optional uint32 start_position = 5;
+  // Team 0 to 3 (the screen's A to D).
+  optional uint32 team = 6;
+  // Computers only. Left out: Normal.
+  Difficulty difficulty = 7;
+}
+
+// The setup screen's options. A field left out keeps the game's default.
+message GameOptions {
+  optional int32 starting_credits = 1;
+  optional int32 unit_count = 2;
+  optional int32 tech_level = 3;
+  // 0 (fastest) to 6 (slowest), the game's speed slider, or 8, VERA's preset
+  // of 90 frames a second. A stepped match runs as fast as it is stepped
+  // whatever the speed; a realtime match runs its frames at this speed.
+  optional int32 game_speed = 4;
+  optional bool short_game = 5;
+  optional bool bases = 6;
+  optional bool bridges_destroyable = 7;
+  optional bool super_weapons = 8;
+  optional bool build_off_ally = 9;
+  optional bool crates = 10;
+  optional bool mcv_redeploy = 11;
+  optional bool fog_of_war = 12;
+  optional bool shroud = 13;
+  optional bool tiberium_grows = 14;
+  optional bool multi_engineer = 15;
+  optional bool harvester_truce = 16;
+  optional bool ally_change_allowed = 17;
+}
+
+// A map file sent with the request.
+message MapData {
+  // File name with its extension (.map, .mpr, .yrm, .mmx or .yro), no folder.
+  string name = 1;
+  bytes data = 2;
+}
+
+message RequestCreateGame {
+  oneof map {
+    // A map the game finds by file name, as `available_maps` lists it.
+    string installed_map = 1;
+    // A map file on the server's disk. Administrator only.
+    string local_map_path = 2;
+    // A map file carried here. It is kept in the server's map folder first,
+    // as `save_map` keeps it.
+    MapData map_data = 3;
+  }
+  // Random-map options: number 4, defined with `generate_map`.
+  reserved 4;
+
+  // The game mode's id in the mode list (stock: 1 Battle, 2 Free For All,
+  // 4 Unholy Alliance, 5 Megawealth, 6 Duel, 7 Meat Grind, 8 Naval War,
+  // 9 Team Alliance). Left out: Battle.
+  optional int32 game_mode = 5;
+  repeated PlayerSetup player_setup = 6;
+  GameOptions options = 7;
+  // Left out, the server draws one and reports it. The same request with the
+  // same seed on the same build and files plays the same match.
+  optional uint32 random_seed = 8;
+  // False: the match advances only on `step`. True: the game advances itself
+  // at its speed setting.
+  bool realtime = 9;
+  // Ends the match as truncated when this many frames have run. 0: no limit.
+  uint64 max_game_loops = 10;
+  // Lets the administrator send `debug` requests during this match. A match
+  // created with it is marked so in `game_info`.
+  bool allow_debug = 11;
+  // Lets `observation` ask for the whole map (`disable_fog`): the
+  // spectator's view, for value functions and debugging. It changes nothing
+  // in the match. A match created with it is marked so in `game_info`.
+  bool allow_whole_map_view = 12;
+  // Frames between the frame an action is sealed for and the frame it is
+  // admitted (RFC 0002 section 5, "D"). 0: the next frame.
+  uint32 action_delay_frames = 13;
+}
+
+message ResponseCreateGame {
+  enum Error {
+    ERROR_UNSPECIFIED = 0;
+    MISSING_MAP = 1;
+    INVALID_MAP_PATH = 2;
+    INVALID_MAP_DATA = 3;
+    INVALID_MAP_NAME = 4;
+    INVALID_GAME_MODE = 5;
+    MISSING_PLAYER_SETUP = 6;
+    INVALID_PLAYER_SETUP = 7;
+    // The setup is one this version cannot run yet: more or fewer than one
+    // participant, or an observer seat. Those need the network rules
+    // (RFC 0002 phase 4).
+    UNSUPPORTED_PLAYER_SETUP = 8;
+    INVALID_OPTIONS = 9;
+    // The match could not be built from the game's files.
+    LOAD_FAILED = 10;
+  }
+  Error error = 1;
+  string error_details = 2;
+
+  // One token for each participant row, in row order. A client joins a seat
+  // by sending its token; whoever created the match hands them out.
+  repeated string seat_tokens = 3;
+  Topology topology = 4;
+  // The seed the match uses: the request's, or the one the server drew.
+  uint32 random_seed = 5;
+}
+
+message RequestJoinGame {
+  // The seat's token from `ResponseCreateGame.seat_tokens`.
+  string seat_token = 1;
+}
+
+message ResponseJoinGame {
+  enum Error {
+    ERROR_UNSPECIFIED = 0;
+    // No seat has this token.
+    INVALID_SEAT_TOKEN = 1;
+    // Another connection holds the seat.
+    SEAT_TAKEN = 2;
+    // This connection already holds a seat.
+    ALREADY_JOINED = 3;
+  }
+  Error error = 1;
+  string error_details = 2;
+  // The seat's player id, as `game_info` lists it.
+  uint32 player_id = 3;
+}
+
+// Play the same setup again from frame 0. Administrator only. Joined seats
+// stay joined.
+message RequestRestartGame {
+  // Left out: the previous match's seed, which plays the same match again.
+  optional uint32 random_seed = 1;
+}
+
+message ResponseRestartGame {
+  enum Error {
+    ERROR_UNSPECIFIED = 0;
+    LOAD_FAILED = 1;
+  }
+  Error error = 1;
+  string error_details = 2;
+  uint32 random_seed = 3;
+}
+
+// End the match for everyone and return to STATUS_LAUNCHED. From a seat's
+// connection or the administrator's.
+message RequestLeaveGame {}
+
+message ResponseLeaveGame {}
+
+// Shut the server down. Administrator only.
+message RequestQuit {}
+
+message ResponseQuit {}
+
+// ---------------------------------------------------------------------------
+// Match description
+// ---------------------------------------------------------------------------
+
+message RequestGameInfo {}
+
+message PlayerInfo {
+  // The house's index in the game's house list: the id every later message
+  // uses for this house.
+  uint32 player_id = 1;
+  PlayerType type = 2;
+  // The house's name.
+  string name = 3;
+  // The country's name in the rules (for example "Americans").
+  string country = 4;
+  // Computers only.
+  Difficulty difficulty = 5;
+  // True for a house that neither wins nor loses (the neutral and special
+  // houses of a map).
+  bool passive = 6;
+}
+
+message MapInfo {
+  // The name the match was created with.
+  string name = 1;
+  // SHA-256 of the map file's bytes, lowercase hex. Empty for a map made
+  // without a file.
+  string sha256 = 2;
+  uint64 byte_length = 3;
+  // The map's theater ("TEMPERATE", "SNOW", "URBAN", ...).
+  string theater = 4;
+  // Full size and the playable rectangle, in cells.
+  uint32 width = 5;
+  uint32 height = 6;
+  uint32 local_left = 7;
+  uint32 local_top = 8;
+  uint32 local_width = 9;
+  uint32 local_height = 10;
+}
+
+// What identifies the program a match ran on.
+message BuildInfo {
+  // The game's version ("0.4.4").
+  string game_version = 1;
+  // This protocol's version ("0.1").
+  string api_version = 2;
+}
+
+message ResponseGameInfo {
+  MapInfo map = 1;
+  int32 game_mode = 2;
+  Topology topology = 3;
+  bool realtime = 4;
+  uint32 random_seed = 5;
+  repeated PlayerInfo player_info = 6;
+  // The options the match plays with, every field set.
+  GameOptions options = 7;
+  // Hash of the rules the match plays with, as a replay records it.
+  uint64 rules_hash = 8;
+  BuildInfo build = 9;
+  bool debug_allowed = 10;
+  uint64 max_game_loops = 11;
+  // The map as it is at frame 0, in the cell frame.
+  StartRaw start_raw = 12;
+  bool whole_map_view_allowed = 13;
+  uint32 action_delay_frames = 14;
+}
+
+// ---------------------------------------------------------------------------
+// Advancing and reading
+// ---------------------------------------------------------------------------
+
+// Advance a stepped match. From a seat's connection. The actions sent since
+// the last step are sealed by it: they are admitted on the first frame it
+// runs (plus `action_delay_frames`).
+message RequestStep {
+  // Frames to run, at most 65,536; 0 counts as 1. The step stops early when
+  // the match ends.
+  uint32 count = 1;
+}
+
+message ResponseStep {
+  // The match's frame after the step.
+  uint64 game_loop = 1;
+}
+
+message RequestObservation {
+  // Realtime only: answer once the match has reached this frame (or ended).
+  // Left out, or in a stepped match, the answer is the current frame's.
+  optional uint64 game_loop = 1;
+  // Read the whole map as a spectator, not as the seat. Only in a match
+  // created with `allow_whole_map_view`; never part of a seat's policy input.
+  bool disable_fog = 2;
+  // Also list the projectiles in sight (`ObservationRaw.projectiles`).
+  bool projectiles = 3;
+}
+
+enum Result {
+  RESULT_UNSPECIFIED = 0;
+  RESULT_VICTORY = 1;
+  RESULT_DEFEAT = 2;
+  // Still playing when the match stopped. A Skirmish stops when the game
+  // decides its one seat, so the computers that defeated it are undecided.
+  RESULT_UNDECIDED = 3;
+}
+
+message PlayerResult {
+  uint32 player_id = 1;
+  Result result = 2;
+}
+
+// Why a match stopped.
+enum EndReason {
+  END_REASON_UNSPECIFIED = 0;
+  // The game decided it: the seat's house won or lost by the game's own
+  // rules (elimination, or a map's or module's scripted result).
+  END_REASON_GAME = 1;
+  // `max_game_loops` was reached. The match is truncated, not decided.
+  END_REASON_LOOP_LIMIT = 2;
+}
+
+message Observation {
+  // The frame this observation describes: the frames the match has run.
+  uint64 game_loop = 1;
+  // The seat's house. Absent in a whole-map view.
+  PlayerCommon player_common = 2;
+  ObservationRaw raw_data = 3;
+  // The seat's score. Absent in a whole-map view.
+  Score score = 4;
+}
+
+// What `Score.score` counts.
+enum ScoreType {
+  SCORE_TYPE_UNSPECIFIED = 0;
+  // The house's own Economy score: refinery deposits, kills and captures,
+  // the number the end screen starts from.
+  SCORE_TYPE_ECONOMY = 1;
+  // A mini-game's, on a map with a `[VeraMiniGame]` section: the map's
+  // module sets it (atomic actions `SetScore` and `AddScore`).
+  SCORE_TYPE_CURRICULUM = 2;
+}
+
+// The seat's score (RFC 0002 section 13). Fields 2 to 8 are the game's own
+// counters; the rest are the server's bookkeeping from the frames it ran
+// since the match started: not simulation state, never hashed.
+message Score {
+  ScoreType score_type = 1;
+  int64 score = 2;
+  // The house's statistics: objects of other houses it killed, its units
+  // and buildings lost, and the objects it built.
+  int64 kills = 3;
+  int64 units_lost = 4;
+  int64 buildings_lost = 5;
+  int64 built = 6;
+  int64 credits = 7;
+  int64 spent_credits = 8;
+  // What the house owns now, at its own prices (`Cost_Of`): units, and
+  // buildings.
+  int64 army_value = 9;
+  int64 structure_value = 10;
+  // The prices of the objects the seat's objects killed, and of its own
+  // that died, by units and buildings: from the deaths the seat saw, of
+  // objects it could read the frame before. A sold building is no loss.
+  int64 killed_value_units = 11;
+  int64 killed_value_structures = 12;
+  int64 lost_value_units = 13;
+  int64 lost_value_structures = 14;
+  // Damage the seat's objects dealt to other houses' objects, and took.
+  int64 damage_dealt = 15;
+  int64 damage_taken = 16;
+  int64 power_output = 17;
+  int64 power_drain = 18;
+  // Frames with low power; and each frame, one per idle factory (every
+  // factory of a kind `PlayerRaw.idle_factories` counts idle) and one per
+  // idle harvester (`PlayerRaw.idle_harvesters`).
+  uint64 low_power_frames = 19;
+  uint64 idle_factory_frames = 20;
+  uint64 idle_harvester_frames = 21;
+  // Actions a game minute (900 frames): admitted at issue (`apm`), and
+  // those the game executed (`epm`); over the whole match and over the
+  // last game minute.
+  float apm = 22;
+  float epm = 23;
+  float current_apm = 24;
+  float current_epm = 25;
+  // Collected credits, the collection rate and repaired health need an
+  // income and a repair report from the game; not yet.
+  reserved 26, 27, 28;
+}
+
+message ResponseObservation {
+  Observation observation = 1;
+  // Empty while the match runs; every non-passive house once it has stopped.
+  repeated PlayerResult player_result = 2;
+  EndReason end_reason = 3;
+  // The seat's actions that executed since the last observation.
+  repeated ExecutedAction actions = 4;
+  // The seat's actions the game refused when it executed them.
+  repeated ActionError action_errors = 5;
+  // The numbers of the reports (actions, errors, events, alerts) this
+  // observation carries.
+  ReportRange report = 6;
+}
+
+// The seat's reports are numbered from 0 in the order they happen.
+// An observation carries those from `begin` to `end` (exclusive): the ones
+// since the seat's previous observation. `history_lost` says the server
+// dropped some before `begin` because nobody observed for too long.
+message ReportRange {
+  uint64 begin = 1;
+  uint64 end = 2;
+  bool history_lost = 3;
+}
+
+// ---------------------------------------------------------------------------
+// Maps
+// ---------------------------------------------------------------------------
+
+message RequestAvailableMaps {}
+
+message MapEntry {
+  // The name `create_game.installed_map` takes.
+  string file_name = 1;
+  // The map's title as the game's Choose Map list shows it.
+  string display_name = 2;
+  // Start positions on the map.
+  uint32 start_positions = 3;
+  // The player counts the map declares, when it declares them.
+  optional uint32 min_players = 4;
+  optional uint32 max_players = 5;
+  // The mode filters the map lists itself under ("standard", "megawealth", ...).
+  repeated string game_modes = 6;
+  // True for a map the game ships, false for a file added to it.
+  bool official = 7;
+}
+
+message ResponseAvailableMaps {
+  repeated MapEntry maps = 1;
+}
+
+// Keep a map file in the server's map folder, where `installed_map` and
+// `available_maps` then find it. A name the game's own maps or another file
+// already hold is not replaced: the map is kept under another name, which
+// the response gives. The kept file's extension is `.map`.
+message RequestSaveMap {
+  MapData map = 1;
+}
+
+message ResponseSaveMap {
+  enum Error {
+    ERROR_UNSPECIFIED = 0;
+    INVALID_MAP_NAME = 1;
+    INVALID_MAP_DATA = 2;
+    WRITE_FAILED = 3;
+  }
+  Error error = 1;
+  string error_details = 2;
+  // The name `installed_map` takes for the kept map.
+  string name = 3;
+}
+
+// ---------------------------------------------------------------------------
+// Ping and debug
+// ---------------------------------------------------------------------------
+
+message RequestPing {}
+
+message ResponsePing {
+  BuildInfo build = 1;
+  // True when this connection is the administrator's.
+  bool admin = 2;
+}
+
+// Administrator only, in a stepped match: keep the match as it stands now in
+// memory (RFC 0002 section 18), replacing an earlier quick save. Taken
+// between frames with no action staged. `quick_load` returns to it, and from
+// there the match continues exactly: the same actions reach the same state
+// hash at every frame.
+message RequestQuickSave {}
+
+message ResponseQuickSave {
+  uint64 game_loop = 1;
+  uint64 state_hash = 2;
+}
+
+// Administrator only: return to the quick save, which stays for another
+// load. The seat's actions and reports return to where they were; the seat
+// reads an observation before it may act again.
+message RequestQuickLoad {}
+
+message ResponseQuickLoad {
+  uint64 game_loop = 1;
+  uint64 state_hash = 2;
+}
+
+// Administrator only, and only in a match created with `allow_debug`. The
+// commands apply in order, between frames, each as a recorded service input
+// (RFC 0002 section 16): a replay applies them again.
+message RequestDebug {
+  repeated DebugCommand debug = 1;
+}
+
+message DebugCommand {
+  oneof command {
+    DebugStateHash state_hash = 1;
+    DebugCreateUnit create_unit = 2;
+    DebugKillUnit kill_unit = 3;
+    DebugSetUnitValue set_unit_value = 4;
+    DebugAddCredits add_credits = 5;
+    DebugHouseSwitch tech_all = 6;
+    DebugHouseSwitch instant_build = 7;
+    DebugEndGame end_game = 8;
+    DebugSetScore set_score = 9;
+    DebugTestProcess test_process = 10;
+    DebugRevealMap reveal_map = 11;
+    DebugTriggerAction trigger_action = 12;
+  }
+}
+
+// Hash the whole match state: equal hashes on equal builds and files mean the
+// two matches are in the same state.
+message DebugStateHash {
+  // Also report the hash of each part of the state, to find which differs.
+  bool owners = 1;
+}
+
+// `count` objects of a rules type for a player, at the cell or the nearest
+// cells with room (atomic action `CreateObject`), at most 1000.
+message DebugCreateUnit {
+  string type = 1;
+  uint32 player_id = 2;
+  CellPoint cell = 3;
+  uint32 count = 4;
+}
+
+// Atomic action `Kill` on each unit.
+message DebugKillUnit {
+  repeated uint64 tags = 1;
+}
+
+// One property write (`SetProperty`).
+message DebugSetUnitValue {
+  enum Property {
+    PROPERTY_UNSPECIFIED = 0;
+    PROPERTY_HEALTH = 1;
+    PROPERTY_AMMO = 2;
+    PROPERTY_RANK = 3;
+    // The value is a player id.
+    PROPERTY_OWNER = 4;
+    PROPERTY_MISSION = 5;
+  }
+  uint64 tag = 1;
+  Property property = 2;
+  int64 value = 3;
+}
+
+// Atomic action `AddMoney`.
+message DebugAddCredits {
+  uint32 player_id = 1;
+  int32 amount = 2;
+}
+
+// A house switch: `tech_all` is `IgnorePrerequisites`, `instant_build`
+// `InstantProduction`.
+message DebugHouseSwitch {
+  uint32 player_id = 1;
+  bool on = 2;
+}
+
+// Atomic action `EndFor`: the player wins or loses.
+message DebugEndGame {
+  uint32 player_id = 1;
+  Result result = 2;
+}
+
+// Atomic action `SetScore`.
+message DebugSetScore {
+  uint32 player_id = 1;
+  int32 value = 2;
+}
+
+// The player's map revealed, as the Spy Satellite reveals it.
+message DebugRevealMap {
+  uint32 player_id = 1;
+}
+
+// Any stock or atomic action (RFC 0001 appendix 5), as a module's direct
+// `action` call without text: `kind`, its target reference, and the
+// `ActionParams` fields. An object the action creates is in `created`.
+message DebugTriggerAction {
+  int32 kind = 1;
+  int64 target = 2;
+  int32 id = 3;
+  int32 arg = 4;
+  int32 arg2 = 5;
+  int64 value = 6;
+  int64 value2 = 7;
+  int64 cell = 8;
+  int64 house = 9;
+  int64 other = 10;
+}
+
+// The server process itself, for robustness tests: never part of a match.
+message DebugTestProcess {
+  enum Test {
+    TEST_UNSPECIFIED = 0;
+    // Stop answering, for `delay_ms` (forever when 0).
+    TEST_HANG = 1;
+    // End the process abnormally.
+    TEST_CRASH = 2;
+    // End the process with exit code 0.
+    TEST_EXIT = 3;
+  }
+  Test test = 1;
+  uint32 delay_ms = 2;
+}
+
+message ResponseDebug {
+  // One result for each command, in order.
+  repeated DebugResult result = 1;
+}
+
+message DebugResult {
+  oneof result {
+    StateHash state_hash = 1;
+    DebugApplied applied = 2;
+  }
+}
+
+// What a command that changes the match did.
+message DebugApplied {
+  // The objects `create_unit` placed.
+  repeated uint64 created = 1;
+  // The writes the game refused (no room, a dead or unknown unit, a value
+  // out of range).
+  uint32 refused = 2;
+}
+
+message StateHash {
+  uint64 game_loop = 1;
+  uint64 hash = 2;
+  repeated OwnerHash owners = 3;
+}
+
+message OwnerHash {
+  string name = 1;
+  uint64 hash = 2;
+}

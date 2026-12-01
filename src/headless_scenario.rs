@@ -231,6 +231,32 @@ pub fn load_with_launch_and_ini(
     .map_err(|error| error.to_string())
 }
 
+/// [`load_with_launch`] through an asset manager the caller holds, so a
+/// process that plays match after match (the machine API server, RFC 0002)
+/// opens the game's archives once. Each call still resolves its own rules
+/// and builds its own world: only the opened archives pass from one match
+/// to the next, as they do between the windowed game's matches.
+pub fn load_with_launch_in(
+    retail_dir: &Path,
+    map_file_name: &str,
+    seed: u32,
+    launch: &crate::sim::scenario_bootstrap::MatchLaunchDescriptor,
+    assets: &mut AssetManager,
+    game_mode: crate::sim::scenario_session::ScenarioGameMode,
+) -> Result<HeadlessScenario, String> {
+    load_with_assets(
+        retail_dir,
+        map_file_name,
+        seed,
+        HeadlessLaunch::Slots(launch),
+        assets,
+        game_mode,
+        None,
+        None,
+    )
+    .map_err(|error| error.to_string())
+}
+
 /// Rebuild an authored map from the values recorded at frame zero.
 pub(crate) fn load_replay_start(
     retail_dir: &Path,
@@ -995,12 +1021,23 @@ fn load_with_inputs(
         sim.network_command_queues()
             .install_timing(0, std::num::NonZeroU8::MIN, sources);
     }
+    // The map's starting state is complete after the post-map step (starting
+    // objects, scenario crates and their recalc); RFC 0002's frame-0 readers
+    // start there.
+    sim.capture_frame_zero_zones();
     sim.session.publish_started();
+    // The app keeps the load's separate grid here for static rendering and
+    // snapshot restore (`app::loading::transitions` moves the loader's
+    // `resolved_terrain` the same way). RFC 0002 section 7 reads it as the
+    // frame-0 map (`StartRaw`, `TerrainChange`), so a headless load keeps the
+    // grid this scenario actually starts on: the post-map one, after the
+    // crates and bridge restamping the scenario start performs.
+    let terrain_template = sim.resolved_terrain().cloned();
     Ok(HeadlessScenario {
         runtime: crate::sim::runtime::SimRuntime {
             simulation: sim,
             resources: std::sync::Arc::new(crate::sim::runtime::SimResources {
-                terrain_template: None,
+                terrain_template,
                 rules,
             }),
         },

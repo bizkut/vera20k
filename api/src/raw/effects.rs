@@ -1,0 +1,298 @@
+//! The area effects and projectiles the seat's screen shows (RFC 0002
+//! section 7, `ObservationRaw.effects` and `projectiles`).
+//!
+//! A kind is listed only when the simulation holds a queryable producer for
+//! it (RFC 0002 open question 12): the lightning storm and the Psychic
+//! Dominator states, radiation sites, the per-object Iron Curtain timer, the
+//! Chronosphere's held placement anim, a nuclear missile in flight, and the
+//! per-viewer gap cover plane. Psychic Reveal, the Genetic Mutator and the
+//! EMP pulse are operations with an anim, not fields with a lifetime, so they
+//! stay unlisted. Effect cells come from the seat's own read gate: a cell is
+//! visible when `client_reads::cell_in_sight` says so, except the storm and
+//! the Dominator, which the game announces to every player (their EVA lines
+//! play on every client).
+
+use vera20k_core::headless_scenario::HeadlessScenario;
+use vera20k_core::map::resolved_terrain::ResolvedTerrainGrid;
+use vera20k_core::sim::ext_modules::client_reads::{self, ClientView};
+use vera20k_core::sim::ext_modules::house_ref;
+use vera20k_core::sim::intern::InternedId;
+use vera20k_core::sim::superweapon::invulnerability::{InvulnKind, is_invulnerable};
+use vera20k_core::sim::world::Simulation;
+use vera20k_core::util::lepton::lepton_to_cell;
+
+use super::observe::{cell_point, owner_alliance};
+use super::{Reader, seat_view};
+use crate::proto;
+
+/// The area effects the screen shows this reader can see, or that the game
+/// announces to everyone.
+pub(crate) fn effects(scenario: &HeadlessScenario, reader: Reader) -> Vec<proto::Effect> {
+    let sim = scenario.sim();
+    let view = seat_view(scenario, reader);
+    let frame = sim.session().binary_frame() as i32;
+    let mut effects = Vec::new();
+
+    // `LightningStorm::IsActive @ 0x0053A100`; `EVA_LightningStormCreated` is
+    // raised for every client (`0x006CCD81`).
+    let storm = sim.lightning_storm();
+    if let Some((rx, ry)) = storm.active_cell() {
+        effects.push(area_effect(
+            proto::EffectKind::LightningStorm,
+            &view,
+            sim,
+            Some((rx, ry)),
+            storm.owner(),
+            storm.frames_left(frame),
+        ));
+    }
+
+    // `PsyDom::Active @ 0x0053B400`: a status but Idle, the fade back
+    // included; the launch plays its EVA line on every client.
+    let dominator = sim.psychic_dominator();
+    if dominator.status_number() != 0 {
+        let (rx, ry) = dominator.cell();
+        if let (Ok(rx), Ok(ry)) = (u16::try_from(rx), u16::try_from(ry)) {
+            effects.push(area_effect(
+                proto::EffectKind::PsychicDominator,
+                &view,
+                sim,
+                Some((rx, ry)),
+                dominator.owner(),
+                None,
+            ));
+        }
+    }
+
+    // The Chronosphere's held ChronoPlacement anim (`SuperClass::Launch @
+    // 0x006CC390` case 3), drawn over the clicked source cell.
+    for (owner, cell) in sim.super_placement_cells() {
+        if visible(&view, cell.0, cell.1) {
+            effects.push(area_effect(
+                proto::EffectKind::Chronosphere,
+                &view,
+                sim,
+                Some(cell),
+                Some(owner),
+                None,
+            ));
+        }
+    }
+
+    // Per-object Iron Curtain timers (`TechnoClass+0x18C`); a curtained
+    // object's cells are the cells the tint covers.
+    for entity in sim.entities().values() {
+        let state = entity.invulnerability.as_ref();
+        if !is_invulnerable(state, sim.session().binary_frame()) {
+            continue;
+        }
+        if state.is_some_and(|state| state.kind() != InvulnKind::IronCurtain) {
+            continue;
+        }
+        let cell = (entity.position.rx(), entity.position.ry());
+        if !visible(&view, cell.0, cell.1) {
+            continue;
+        }
+        let frames_left = state.map(|state| state.timer().remaining(frame));
+        effects.push(area_effect(
+            proto::EffectKind::IronCurtain,
+            &view,
+            sim,
+            Some(cell),
+            Some(entity.owner()),
+            frames_left,
+        ));
+    }
+
+    // Radiation sites (`RadSiteClass`, `sim::radiation`): center, whole-cell
+    // spread and frames left. Native keeps no owner on a site.
+    for site in sim.radiation().sites() {
+        let (rx, ry) = site.center();
+        if !visible(&view, rx, ry) {
+            continue;
+        }
+        let mut effect = area_effect(
+            proto::EffectKind::RadiationSite,
+            &view,
+            sim,
+            Some((rx, ry)),
+            None,
+            Some(site.remaining()),
+        );
+        effect.radius_cells = site.spread();
+        effects.push(effect);
+    }
+
+    // A nuclear missile in flight: its nuke-maker warhead announces the
+    // descending half, and its cell is the target the screen shows.
+    effects.extend(nuclear_strike(
+        &view,
+        sim,
+        &scenario.runtime.resources.rules,
+    ));
+
+    // Hostile gap cover: the per-viewer plane `FogState` publishes
+    // (`FLAG_GAP_COVERED`).
+    if let Reader::Seat(player_id) = reader
+        && let Some(&house) = sim.houses().order().get(player_id as usize)
+    {
+        let mut cells = Vec::new();
+        if let Some(terrain) = sim.resolved_terrain() {
+            for (rx, ry) in terrain_cells(terrain) {
+                if sim.fog().is_cell_gap_covered(house, rx, ry) {
+                    cells.push(cell_point(rx, ry));
+                }
+            }
+        }
+        if !cells.is_empty() {
+            effects.push(proto::Effect {
+                kind: proto::EffectKind::GapGenerator as i32,
+                cells,
+                center: None,
+                radius_cells: 0,
+                owner: None,
+                alliance: proto::Alliance::Enemy as i32,
+                frames_left: None,
+            });
+        }
+    }
+
+    effects.sort_by(|a, b| {
+        let cell = |effect: &proto::Effect| {
+            effect
+                .center
+                .map_or((u32::MAX, u32::MAX), |cell| (cell.x, cell.y))
+        };
+        (a.kind, cell(a), a.owner).cmp(&(b.kind, cell(b), b.owner))
+    });
+    effects
+}
+
+/// The projectiles in the seat's sight, with type, position and owner.
+pub(crate) fn projectiles(scenario: &HeadlessScenario, reader: Reader) -> Vec<proto::Projectile> {
+    let sim = scenario.sim();
+    let view = seat_view(scenario, reader);
+    let mut projectiles = Vec::new();
+    for projectile in sim.projectiles().iter().map(|(_, projectile)| projectile) {
+        let position = projectile.position();
+        let (Ok(rx), Ok(ry)) = (
+            u16::try_from(lepton_to_cell(position.x)),
+            u16::try_from(lepton_to_cell(position.y)),
+        ) else {
+            continue;
+        };
+        if !visible(&view, rx, ry) {
+            continue;
+        }
+        let r#type = projectile
+            .payload()
+            .projectile_type()
+            .and_then(|id| sim.interner().try_resolve(id))
+            .unwrap_or_default()
+            .to_owned();
+        let owner = projectile
+            .firer_house()
+            .and_then(|house| sim.houses().index_of(house))
+            .and_then(|index| u32::try_from(index).ok());
+        projectiles.push(proto::Projectile {
+            r#type,
+            pos: Some(proto::Point {
+                x: position.x,
+                y: position.y,
+                z: position.z,
+            }),
+            owner,
+        });
+    }
+    projectiles.sort_by(|a, b| {
+        let position = |projectile: &proto::Projectile| {
+            projectile
+                .pos
+                .map_or((0, 0, 0), |pos| (pos.x, pos.y, pos.z))
+        };
+        (position(a), a.r#type.as_str()).cmp(&(position(b), b.r#type.as_str()))
+    });
+    projectiles
+}
+
+/// The nuclear strike a nuke-maker projectile is: its warhead announces the
+/// descending half (`[Warheads] NukeMaker=yes`), and the missile's cell is
+/// the target the screen shows.
+fn nuclear_strike(
+    view: &ClientView<'_>,
+    sim: &Simulation,
+    rules: &vera20k_core::rules::ruleset::RuleSet,
+) -> Vec<proto::Effect> {
+    let mut strikes = Vec::new();
+    for projectile in sim.projectiles().iter().map(|(_, projectile)| projectile) {
+        let Some(warhead) = sim
+            .interner()
+            .warhead_type(projectile.payload().warhead, rules)
+        else {
+            continue;
+        };
+        if !warhead.nuke_maker {
+            continue;
+        }
+        let position = projectile.position();
+        let (Ok(rx), Ok(ry)) = (
+            u16::try_from(lepton_to_cell(position.x)),
+            u16::try_from(lepton_to_cell(position.y)),
+        ) else {
+            continue;
+        };
+        if !visible(view, rx, ry) {
+            continue;
+        }
+        let mut effect = area_effect(
+            proto::EffectKind::NuclearStrike,
+            view,
+            sim,
+            Some((rx, ry)),
+            projectile.firer_house(),
+            None,
+        );
+        effect.radius_cells = warhead.cell_spread_f64.max(0.0) as i32;
+        strikes.push(effect);
+    }
+    strikes
+}
+
+/// One effect with a center, owner and relation; the cells a finite area
+/// covers are left to the reader of `radius_cells`.
+fn area_effect(
+    kind: proto::EffectKind,
+    view: &ClientView<'_>,
+    sim: &Simulation,
+    center: Option<(u16, u16)>,
+    owner: Option<InternedId>,
+    frames_left: Option<i32>,
+) -> proto::Effect {
+    let (owner, alliance) = match owner.and_then(|owner| sim.houses().index_of(owner)) {
+        Some(index) => (
+            u32::try_from(index).ok(),
+            owner_alliance(view, house_ref(index)),
+        ),
+        None => (None, proto::Alliance::Unspecified as i32),
+    };
+    proto::Effect {
+        kind: kind as i32,
+        cells: Vec::new(),
+        center: center.map(|(rx, ry)| cell_point(rx, ry)),
+        radius_cells: 0,
+        owner,
+        alliance,
+        frames_left,
+    }
+}
+
+/// Whether this reader can see cell (`rx`, `ry`): the gate's own cell-sight
+/// decision (a spectator with the whole map sees every cell).
+fn visible(view: &ClientView<'_>, rx: u16, ry: u16) -> bool {
+    client_reads::cell_in_sight(view, rx, ry)
+}
+
+/// The map's cells, row by row.
+fn terrain_cells(terrain: &ResolvedTerrainGrid) -> impl Iterator<Item = (u16, u16)> + '_ {
+    (0..terrain.height()).flat_map(move |ry| (0..terrain.width()).map(move |rx| (rx, ry)))
+}

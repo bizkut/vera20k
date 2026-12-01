@@ -1,0 +1,1359 @@
+# RFC 0002: Machine API and reinforcement-learning environment
+
+| | |
+| --- | --- |
+| RFC version | 0.6.0 |
+| Status | Draft. Phases 1 to 3 are implemented as protocol 0.3 (one seat against computers, raw interface, the `pyvera` environment and the mini-games: [protocol](../api/protocol.md), [environment](../api/environment.md), [mini-games](../api/mini_games.md)); each phase's residuals are listed below its as-built section ([2](#phase-2-as-built), [3](#phase-3-as-built)). Phase 0 is measured and written [below](#phase-0-results). Still open from phase 0: the exchange for several seats (phase 4) and the budgets' targets (observation time, checkpoint save and load, memory per worker), which are benchmark runs made when asked for |
+| Created | 2026-11-30 |
+| APIs | `vera:api@0.2` (preview) |
+| References | [s2client-proto](https://github.com/Blizzard/s2client-proto), [pysc2](https://github.com/google-deepmind/pysc2), [RFC 0001](0001-wasm-extension-modules.md) |
+
+## Summary
+
+VERA20k gets a machine interface of the kind and depth StarCraft II has, in three parts:
+
+1. **The protocol** (`vera:api`, the `s2client-proto` counterpart): protobuf requests and responses over a WebSocket. It creates and joins matches, steps the simulation, returns observations (raw, spatial feature layers, interface panels, score), takes actions (raw, spatial, interface), answers queries, runs debug commands, saves and plays replays, and saves and restores state.
+2. **The server**: the game itself answers the protocol. A GPU-free `vera20k-server` binary runs matches as fast as the simulation allows, with any number of agent seats in one process. The windowed game answers the same protocol with `--api-listen`, so a trained agent plays the real game: Skirmish, LAN and online rooms.
+3. **`pyvera`** (the `pysc2` counterpart): a Python environment with observation and action specs, agents, run loops, replay tooling, a human renderer, mini-games and tests. On top of it sit the training facilities: vectorized environments, a converter to fixed tensors, imitation learning from replays, self-play and a league, and an evaluation ladder against the built-in AI.
+
+Everything an agent observes or does comes from the game's logic, not from pixels: the simulation's own visibility, command, production and placement owners answer. An agent seat is held to what that seat's player could see and do in the game. A match that no API client attaches to is unchanged.
+
+## Goals
+
+1. **Parity with SC2's stack.** Every capability of `s2client-proto` and `pysc2` has a counterpart or a recorded reason why the game has no such thing ([parity matrix](#parity-matrix)).
+2. **The game's rules decide.** Observations and actions are projections of existing simulation owners. Where the game needs new logic (a query, a missing property, a headless player interface), it goes to the owner that has that responsibility, with native evidence as [AGENTS.md](../../AGENTS.md) requires, and the windowed game uses the same code.
+3. **Fair by construction.** A seat reads only what its player's own screen could show and sends only what its player's own input could send, through the same checks. Anything more (whole-map view, debug commands, state restore) is an explicit option of a match the API created, and limits that matter against people are enforced by the game, not by the agent's good manners.
+4. **Deterministic and replayable.** The same build, map, settings, seed and admitted commands give the same state hash on every platform. API matches record ordinary replays, and replays play back through the API with the observations the live match gave.
+5. **Fast enough to train on.** Headless matches run unthrottled, many per machine, with resets that do not reopen the game's archives or reparse its rules.
+6. **One protocol, every way to play.** Training server, windowed game, replay viewer; agent against built-in AI, agent against agent, agent against human.
+7. **Stock play is untouched.** Without an API client: same simulation, same network traffic, same rules digest, same performance.
+
+## Non-goals
+
+- Learning from rendered pixels as the main interface. A rendered-image observation is an optional last addition ([section 21](#21-rendered-interface-optional)).
+- A bot that joins a match as its own network peer without running the game. A lockstep peer runs the whole deterministic simulation ([Networking](../Networking.md)), so the agent's game process is always a real VERA20k process.
+- A second scripting system. In-match scripted logic stays with [Wasm modules](0001-wasm-extension-modules.md); mini-games use them.
+- Changing gamemd behavior, the built-in AI, or what games and relays exchange.
+- New game mechanics for the sake of SC2 parity. Where SC2 has a control the game lacks (shift-queue, autocast, idle-worker button, supply), the matrix says so; nothing is invented.
+- Shipping retail data. Stock unit tables, maps and rules stay in the player's installation; tables generated from them stay in a local cache unless the maintainers decide otherwise ([open question 5](#open-questions)).
+- Automation in rooms that have not agreed to it ([section 20](#20-playing-the-real-game)).
+
+## Terms
+
+| Term | Meaning |
+| --- | --- |
+| Frame | One simulation logic frame, the unit of game time (`ScenarioSession::tick`). SC2's "game loop". Fifteen frames are one game second (`RA2_LOGIC_FRAMES_PER_SECOND`). |
+| House | The game's player object. A house index is the registration order of `Houses`, the native House array index, counted from 0. |
+| Seat | A house whose player is an API client. One connection holds one seat. |
+| Viewer | Whose eyes an observation uses: a seat's house, or a spectator. The existing `sim::ext_modules::client_reads::Viewer { house, spectator, sees_whole_map }`. |
+| Tag | An object's `GameEntity::stable_id`: a creation serial, never reused. RFC 0001's object handle. |
+| Cell, lepton | Map cell `(rx, ry)`; 256 leptons to a cell; height `z` in leptons, terrain level in steps. |
+| Raw / spatial / interface | The three observation and action interfaces: object lists and grids in map coordinates; feature layers in screen and radar projection; the sidebar and selection panels. SC2's raw, feature-layer and UI interfaces. |
+| Order | One row of RFC 0001's [command table](0001-wasm-extension-modules-api.md#83-enums): a command, a target, a value and a unit list. |
+| Topology | How a match's commands travel: `Offline` (`ScenarioGameMode::Skirmish`, one local house) or `Lockstep` (`Lan` or `Wol`, a roster of sources). |
+| Server match | A match the API created with `create_game`, on the headless server or in the windowed game. Every human house in it is an API seat. |
+| Live match | A match with a real network transport or another party: any LAN or online room, whoever started it. Privileged requests are refused in live matches. |
+| Core / client | The two crates: `vera20k-core` (`src/sim`, `rules`, `map`, `net`, `util`, headless and launch roots) and `vera20k` (`src/app`, `ui`, `render`, `audio`). |
+
+## What exists today
+
+Each row is a fact about the current tree. "Open" means a `pub(crate)` or private item the API crate cannot call yet.
+
+| Building block | Where | Gap for the API |
+| --- | --- | --- |
+| Headless match construction from the retail install, a map, a seed and a launch | Core: `headless_scenario::{load, load_session, load_with_launch, load_with_launch_and_ini}`; the last takes a resolved launch, INI roots, game mode and an optional rules owner; `battle_session` builds one local human against computers; `skirmish_launch::SkirmishLaunchSession::from_rows` takes any list of humans | Loading a mod folder is `test-support` only. A new stock `AssetManager` per call. Launch decoding requires a local player |
+| One frame per call, no wall clock inside | Core: `sim::runtime::SimRuntime::advance_frame(commands, tick_ms, lane, effects) -> SimFrameOutput`; `SimRuntime: Send` | None for stepping |
+| Headless lockstep sessions without a transport | `sim-bench --lan`, `--watchers`: `load_with_launch_and_ini(…, ScenarioGameMode::Lan, …)`, `Simulation::install_session_mode`, `install_network_timing` | No source there issues commands; the in-process exchange for several seats is new |
+| Player commands as data, one receiver, ownership checks | Core: `sim::command::{Command, CommandEnvelope, CommandRecord, CommandRefusal}`; `sim::control_authority` | The receiver (`apply_command_with_overlays`) is crate-private, as it should be; the API enters through the order check below |
+| Published order table with issue-time checks, already used to play a house | RFC 0001 6g, 6i, appendix 8.3; core `sim::ext_modules::{check_client_order, CheckedOrder}` over the private `orders` module | Takes encoded references and an `Order`; row 15 `EjectBunker` answers `Unsupported`; row 27 takes factory kinds 2 to 5 only |
+| Command observation hooks | Core: `FrameEffects::with_command_applied`, `SimFrameOutput::take_admitted_commands` | No refusal reason; fires only for commands that carry a native record |
+| Command outcomes for modules | Core: `Simulation::raise_module_command_outcome` raises `Commanded` and `OrderRefused` | `pub(crate)`, and only when a module listens |
+| The anti-maphack read boundary | Core: `sim::ext_modules::client_reads` (`ClientView`, `get`, `find`; lists `SEEN_OBJECT`, `PUBLIC_HOUSE`, `PUBLIC_CELL`) over `sim::world::object_seen_by` and `FogState::shows_objects_to` | `object_seen_by` and the `ReadGate` trait are `pub(crate)`; reads are one property at a time |
+| Typed property table | Appendix 7; `wasm-ext/src/lib.rs`; core `sim::ext_modules::props` | Additions of [section 7](#7-raw-observations); house `Name`, `Side`, `IsCivilian`, `Kills`, `Losses` are in the appendix but not implemented |
+| Production, placement and superweapon views for one house | Core: `sim::production::{build_options_for_owner, queue_view_for_owner, ready_buildings_for_owner, power_balance_for_owner, placement_preview_for_owner_with_overlays}`; `sim::superweapon::{superweapon_views_for_owner, super_timer_views}` | Open: `production::buildable_by_player`, `FactoryRegistry::owner_view` |
+| Built-in AI per house, three difficulties | Core: `sim::ai_*`, `sim::team_script_vm`; `skirmish_launch::AiDifficulty` (`Easy`, `Normal`, `Hard`) | Commander personality is not a launch-row field yet |
+| Diagnostic replays with verified playback | Core: `sim::replay::{ReplayLog, ReplayStartup, ReplayRunner}`; `vera20k --replay`, `--replay-verify`; written by the windowed game to `replays/`, newest 20 kept | Header has no build identity; `startup` is optional; `load_replay_start` is `pub(crate)` and loads stock data only; a blueprint needs a local player |
+| Whole-simulation snapshots | Core: `sim::snapshot::GameSnapshot::{save_validated_with_presentation, load_with_resources}`; `SimRuntime::replace_simulation` | Restore needs the rules, terrain template and process state supplied; cost unmeasured |
+| State hash with per-owner digests | Core: `Simulation::state_hash`, `state_hash_owners` | None |
+| Deterministic write paths for scenario control | Module atomic actions `CreateObject`, `Kill`, `Damage`, `SetOwner`, `AddMoney`, `EndFor`, `SetScore`, `AddScore`; house writes `IgnorePrerequisites`, `InstantProduction`; the stock trigger actions through `trigger_runtime/untriggered.rs` | Reachable only from a module |
+| Cheats | Core: `SkirmishCheat` (`Money`, `SpySat`, `Spawn`, `SpawnAt`): offline Skirmish, the local house, recorded in replays. `sim::cheats` (`CheatFlags`, `TrainerAction`): `debug-tools` builds only, never recorded | Neither is a general debug path |
+| Map scripting: triggers, teams, scripts, embedded Wasm modules | Core: `sim::trigger_runtime`, `map::ext_module_pack` | None: mini-games are maps with a module |
+| Random map generator | Core: `map::rmg` (`RmgOptions` with a seed); client: `vera20k --generate-map --code … --output …` | The command-line entry is in the client crate |
+| Synthetic map writer | `tools/scale_map.py`, `tools/scale_battle.py`: flat, clear TEMPERATE maps with starts, ore, trees, triggers | No water, cliffs or bridges |
+| External launch, version and rules probe | Client: [`-SPAWN`, `--probe`, `--version`](../spawn.md) | Launching agent games into rooms |
+| Rules digest | Client: `ProcessAssets::multiplayer_rules_digest`, `rules_parts` (`pub(crate)`) | Not reachable from a core-only server |
+| Room switch for automation | Core: `PersonalRules::automation_allowed`, in the personal-rules compatibility CRC and the module state hash | The lobby does not offer it yet (RFC 0001 status) |
+| Player interface: click resolution, picking, selection policy, control-group policy, order modes, Planning Mode input, sidebar strips, camera, radar projection and events, announcements | Client: `app/input/*`, `app/sidebar_projection.rs`, `ui/sidebar/*`, `render/radar/*`, `app/match_runtime/{sound_dispatch, eva_producers, beacons}.rs` | All bound to the window and to the session's one local house |
+
+What does not exist: any step/observe/act interface, a protobuf stack, a Python binding, a headless model of the player's interface, and replay stepping from outside.
+
+## Findings
+
+Questions earlier drafts left open, settled by reading the code. Each changes the design below. Where reading could not settle a point, it says so.
+
+1. **Seats and topology.** Offline, ordinary sight passes cover the current house and every human house, but the scenario's initial sight and initial building sight are given to the current house only (`sim/world/{shroud_refresh, house_sight}.rs`). In lockstep every human house is represented. House result flags (`HouseState::has_won`, `has_lost`) are written for every human house in lockstep; the session's one outcome is the current house's in both topologies (`sim/world/house_defeat.rs`). So a match with several seats is a lockstep session, as the same match between people is, and results are read from the house flags ([section 4](#4-seats-houses-and-topology)).
+2. **When a command takes effect.** A frame admits input before object logic and dispatches commands in its tail, after logic: "an accepted command first changes that object's AI behavior on frame N+1" (`sim/world/master_frame.rs`). Selection, control-group and offline speed commands use frame ingress, before logic (`command_uses_frame_ingress`), in house registration order (`due_command_house_order`). The tail dispatches one scan per sender, in sender order, offline and in lockstep alike; a sender is its house's index unless players share houses (`dispatch_owned_commands`). Module orders follow player commands. In lockstep a record's execute frame is stamped by `NetworkSendPolicy::execute_frame`: `max(current frame, 1)` for `Local`, the current frame plus MaxAhead for `EveryFrame`, that rounded to the send boundary for `FrameSendRate2` ([section 5](#5-time)).
+3. **Game speed.** Network matches run 60, 45, 30, 20, 15, 12 and 10 frames a second for speeds 0 to 6, and 90 for VERA's speed 8 (`net::lockstep::frame_rate_for_game_speed`). Offline, speed 0 is unthrottled and speed N is N 16 ms buckets (`app/match_runtime/frame_pacer.rs`), so offline speed 1 is about 62 frames a second. Pacing is the client's; a frame is the same thing at any speed.
+4. **Superweapon timers.** The on-screen timer list holds the active superweapons that were granted a timer place, which a grant gives for `SW.ShowTimer=yes` to any house that is not passive (`superweapon::super_timer_views`, which takes no viewer; `TacticalClass::DrawTimer @ 0x006D4B50`). Ares filters it by the relation to the session's local house (`ares_presentation::ares_timer_visible`). Enemy "detected" and "activated" announcements come from construction and launch events, not from sight (`app/match_runtime/eva_producers.rs`).
+5. **What the screen shows of others.** For a visible object of another house the screen draws more than `SEEN_OBJECT` lets a client read: facing and turret facing (as art), rank insignia, the deployed pose, health pips when the object is hovered or selected (any discovered object can be selected), occupant pips of occupiable buildings, the repair wrench, the tints of timed effects, the psychic-detection target line, and a detected cloaked object. It does not draw passenger or ore pips, the primary tag or rally line of a non-ally. Under Fog of War the retail screen still draws objects on explored cells, darkened; the gate hides them (`props.rs` residual).
+6. **Picking is logic over draw positions.** `Tactical::PickObjectAtScreenPoint @ 0x006DA380`, ported in `app/input/entity_pick.rs`: the nearest admitted object by screen-anchor distance `dx² + dy²/2 < 200`, else the head of the clicked cell's ground list, after shroud, cloak and discovery checks. A band box takes every object whose screen anchor lies in the rectangle (`Tactical::Select_These @ 0x006DA5C0`). No sprite pixels are tested. The port ranks the objects the presentation frame registered, by their draw spans (`ScreenSpan`, from `RenderPose`), and skips what VERA's translucent fog leaves undrawn. A core pick needs those spans and that concealment computed from simulation state; whether that needs more than the voxel frame counts the headless load lacks is not yet known.
+7. **Planning Mode.** The plan is simulation state (`sim/world/planning.rs`). Input is one planned MegaMission record per actor per node, then a header-only PLANCOMMIT (opcode `0x2B`). A path holds 16 nodes; an append is refused after a loop; `Enter`, `Capture` and `Eaten` end a path. The 128-unit accounting is checked by the click handler (`planning_selection_has_capacity`), not by the receiver. The `Delete` key removes the highlighted node, else the selected beacon. The record builders and the mode's input state are in the client (`app/input/planning_mode.rs`). How the simulation hands each actor its next node was not traced.
+8. **Not commands.** Chat is a network message, not a simulation command. Beacons are out-of-band packets held by the client (`app/match_runtime/beacons.rs`), first eight houses only, in no save or replay. `RadarEventRequest` carries no house, and one radar event kind is produced by the renderer.
+9. **Loading.** The seed first enters at `prepare_stock_offline_scenario_prefix_plan`; rules processing takes no seed. Per call the headless loader reopens archives, reparses the map, reloads scenario rules, AI and theater data, and rebuilds terrain and the world. `RuleSet` is `Clone` only in test builds and is moved into the runtime. The windowed game keeps its asset manager, native rules owner and tile-variant cache for the process (`app::process_assets::ProcessAssets`), and rebuilds scenario rules and the world per match. `Simulation: Clone` serves only the presentation copy, which has no objects.
+10. **Several matches in one process.** No match state was found in a process static, and `SimRuntime` is `Send`, so two runtimes should be able to tick on two threads; no code or test shows it yet. They would share rayon's global pool, which `sim::parallel::start_worker_pool` builds once per process, so a thread count is a process setting. Construction is not isolated: `map::source::{MOD_DIR, DOWNLOADED_MAPS_DIR}` and the art-problem list (`rules::art_problems`) are process-wide, `NativeRulesProcessOwner` is a process-resident registry, and `sim/ra2_all02_diagnostic.rs` holds a diagnostic static.
+11. **Capabilities and the build check.** A capability is a Cargo feature no default or release build compiles ([capabilities](../capabilities.md)). Two games play together only on one build, and the build identity hashes the sources under `src/` and `services/relay-protocol/src`, the manifests, `Cargo.lock` and every enabled feature but the test groups and the browser's thread pool ([Networking](../Networking.md), "Build check"). A feature-gated listener would therefore be a different build from the one other players run ([section 2](#2-processes-and-transports)).
+12. **The local house in core.** `ControlProjection`, `SkirmishCheat`, Planning Mode commit, Ares timer visibility, the stock whole-map reveal and several announcement and placement paths read the session's one local house (`session.current_house()`). A seat interface needs a per-seat form of each.
+
+## Design
+
+### 1. Shape
+
+```mermaid
+flowchart LR
+  subgraph Python
+    T[trainers, league, evaluation] --> E[pyvera env]
+    A[agents] --> E
+    E --> RC[remote_controller]
+  end
+  RC -- "vera:api protobuf\nWebSocket or in-process" --> S
+  subgraph Game process
+    S[api session and state machine] --> SI[seat interface]
+    S --> OB[observation builders]
+    S --> Q[queries, debug, replay, state]
+    SI --> ING[order check and command ingress]
+    OB --> G[read gate]
+    ING --> SIM[(SimRuntime)]
+    G --> SIM
+    Q --> SIM
+  end
+```
+
+| Deliverable | Counterpart | Location |
+| --- | --- | --- |
+| Protocol definition and documentation | `s2clientprotocol/*.proto`, `docs/protocol.md` | `api/proto/vera20k_api/*.proto`, `docs/api/protocol.md`; generated Rust (`api/src/proto.rs`) and Python are committed and checked by `tools/api_proto.py` |
+| Protocol server library | SC2's in-game API | workspace crate `vera20k-api` in `api/`, depending on `vera20k-core` only |
+| Headless game server | SC2 Linux package | `vera20k-server`, a binary of `vera20k-api`, on Linux, macOS and Windows |
+| API in the windowed game | SC2 retail client with `-listen` | `vera20k --api-listen` |
+| Generated Python protocol package | `s2clientprotocol` Python package | `sdk/python/vera20k_api` |
+| Python environment | `pysc2` | `sdk/python/pyvera` |
+| Tensor converter | `pysc2/env/converter` | `sdk/python/pyvera/converter` over a Rust core |
+| Training facilities | none in pysc2 | `sdk/python/pyvera_train` |
+
+The API crate depends on the engine, never the reverse. Because it depends on core only, everything it needs must be in core: [section 27](#27-engine-work-by-owner) lists what moves.
+
+### 2. Processes and transports
+
+**Headless server.** `vera20k-server --listen 127.0.0.1:<port> [--ra2-dir <dir>] [--mod <folder>] [--threads N]`. No window, GPU, audio or network transport. One match at a time, any number of connections. `--threads` sizes the process's worker pool before it starts. This is the training process.
+
+**Windowed game.** `vera20k --api-listen 127.0.0.1:<port>` starts the normal game with the listener. One connection takes the local player's seat, or watches. The match is an offline Skirmish the API creates, or one the player, the lobby or a launcher (`-SPAWN`) starts. The listener is compiled into every desktop build and is off unless the flag is given: a Cargo feature would make the agent's game a different build ([finding 11](#findings)), and it must be the same build as the other players' to join their room. Adding the listener changes the build identity once, like any release; it adds no packet fields. The crate's own files under `api/` are outside the hashed paths, but its dependencies are in `Cargo.lock`, which is hashed, so a change to them changes the build. The browser build has no listener.
+
+**In-process.** A Python extension module links `vera20k-api` and exposes one function: request bytes in, response bytes out, with the same messages and state machine. It is a transport, never a second API, and it is built only once measurements show the socket matters ([section 25](#25-training-facilities)). The crate that builds it uses `pyo3` and sits outside `default-members`.
+
+**Wire format.** Each WebSocket binary message is one serialized `Request` or `Response`. Requests on a connection execute in arrival order; responses come in that order and echo the request `id`. Every response carries the server's `status`: one server holds one match, so every connection reads the same one. A request with no body or an unknown body is a protocol error (`Response.error`, status unchanged); a well-formed request that cannot be served returns its own typed error enum and `error_details`; warnings travel in `Response.error` beside a successful body. Enum numbers are pinned in the `.proto` files in phase 1 and never reused. Grids and layers travel as SC2's `ImageData{bits_per_pixel, size, data}`: row-major, 1, 8 or 32 bits per value.
+
+**Endpoint and authority.** `ws://127.0.0.1:<port>/veraapi`, with exact `Host` and `Origin` checks. In `0.x` the listener binds loopback only; a remote actor runs the server beside itself or tunnels. Three roles, checked on every request:
+
+| Role | Gets its credential | May send |
+| --- | --- | --- |
+| Admin | from the launcher, through the process environment | everything: `create_game`, `restart_game`, `start_replay`, `step` of a match with no participant, `debug`, state save and load, `save_replay` of a running match, file paths, `quit` |
+| Seat | from `ResponseCreateGame.seat_tokens[]`, one per participant, valid for that match | `join_game` for that seat, `observation`, `action`, `step`, `query`, `data`, `game_info`, `leave_game`, `ping`; `save_replay` once the match has ended |
+| Observer | from `ResponseCreateGame.observer_token`, when the match admits observers | `join_game` as observer, `observation`, `obs_action`, `data`, `game_info`, `ping` |
+
+A seat connection cannot name another house, read another seat's observation, reach the host's files, or obtain the replay of a running match, which holds every player's commands. Map and replay bytes are bounded uploads; paths are an admin's. Uploaded maps may carry Wasm modules, which run in the engine's existing sandbox and budgets. A match's kind and a seat's profile override a role's grants: in a live match the admin credential, which belongs to the local operator, grants nothing a player lacks, and it is also what lets that operator's connection take the local player's seat with `join_game` when no `create_game` issued a token.
+
+**Limits** (provisional, all configurable downward): 64 connections; 5 s to complete the handshake; an ordinary request at most 4 MiB; a map or replay upload, on its own request kinds, at most 32 MiB; 256 requests waiting per connection; a connection that does not drain its responses for 30 s is dropped. Sizes are checked before allocation. Every field a client sends is outside data: it is clamped or refused with a result code and never panics the game; the server fuzzes its decoder and action path.
+
+**Dependencies.** `prost` for Rust messages, with generated code committed and regenerated by `python -m tools.api_proto --write` (`--check` in CI), so no build needs `protoc`. `tungstenite` is already in the lockfile for the lobby client.
+
+### 3. Lifecycle
+
+The statuses are SC2's: `launched`, `init_game`, `in_game`, `in_replay`, `ended`, `quit`, and `unknown`, which is a diagnostic value and never a state requests are valid in. The request table is this protocol's own.
+
+| Request | Valid in | Leads to | Note |
+| --- | --- | --- | --- |
+| `create_game` | `launched`, `ended` | `init_game` | admin |
+| `join_game` | `init_game`; `launched` on a windowed game whose match the lobby or a launcher started | `in_game` | returns the seat's `player_id`; blocks until every participant has joined, as SC2's does |
+| `restart_game` | `ended`, `in_game` | `in_game` | admin |
+| `start_replay` | `launched`, `ended` | `in_replay` | admin |
+| `leave_game` | `in_game`, `in_replay`, `ended` | `launched` | |
+| `quick_save`, `save_state` | `in_game` | — | admin; server matches |
+| `quick_load`, `load_state` | `in_game`, `ended` | `in_game` | admin; server matches |
+| `step` | `in_game` and `in_replay`, without realtime | same, or `ended` | returns the frame reached |
+| `observation`, `game_info`, `data`, `query` | `in_game`, `in_replay`, `ended` | — | |
+| `action` | `in_game`, participants | — | |
+| `obs_action` | `in_game` observers, `in_replay` | — | |
+| `debug`, `map_command` | `in_game`, server matches created with `allow_debug` | various | admin |
+| `save_replay` | `in_game` (admin, server matches), `ended`, `in_replay` started with `record_replay` | — | |
+| `replay_info`, `available_maps`, `save_map`, `generate_map`, `ping` | any | — | |
+| `quit` | any | `quit` | admin; the response is sent before the process exits |
+
+Differences from SC2's table: `restart_game` also works during a match; `leave_game` also works in a replay and after the end; `create_game` and `start_replay` work from `ended` for any match, since seats share the process; `quit` is answered before the process exits; requests are limited by role; `save_replay` during a match is the admin's. `pysc2`'s controller differs from SC2's wire in places; `pyvera`'s follows this table.
+
+**`RequestCreateGame`** carries everything the setup screens can set, so nothing is reachable by a player but not by an agent:
+
+- **Map**, one of: an installed map by file name (`Dustbowl.mmx`); a local path (admin); map bytes with a name; random-map options (`map::rmg::RmgOptions`, which carry their seed). Bytes win over a name given with them. An installed name that matches several sources resolves as the game's own source resolver does, and the response reports the source it chose.
+- **Mode**: a mode id of the loaded mode catalog (`MPModesMD.ini` or the mod's). An offline match admits the modes the Skirmish screen lists (the Battle and Free For All classes); a lockstep match admits every mode its LAN screen does.
+- **Seats** (`player_setup[]`): `Participant`, `Computer` (difficulty `Easy`, `Normal`, `Hard`), `Observer`, or `ModAi` (a mod's controller module, RFC 0001 6i). Each has country or random, color or random, start position or automatic, team, name.
+- **Options**: the fields of `SkirmishLaunchOptions` that a match reads: starting credits, unit count, tech level, game speed, default AI difficulty, short game, bases, destroyable bridges, superweapons, build off ally, crates, MCV redeploy, fog of war, shroud, tiberium growth, multi-engineer, harvester truce, alliance changes, bans, room teams, and the host rules (terrain deformation, superweapon limit, building production queue).
+- **Data**: mod folder, INI root profile, the launch settings that enter the rules digest (`Ares`, `Kratos`, `NPatch`, RA2 Mode, Wasm budget), and "Allow automation".
+- **Match control**: `random_seed` (the 32-bit word that seeds the scenario and main streams), `topology` (`Auto`, or `Lockstep` to force it for one seat), `realtime`, `action_delay_frames`, `join_timeout`, `seat_timeout`, `allow_debug`, `allow_whole_map_view`, `profile` ([section 20](#20-playing-the-real-game)), `record_replay`.
+
+`ResponseCreateGame` errors: `MissingMap`, `InvalidMapPath`, `InvalidMapData`, `InvalidMapName`, `UnsupportedMode`, `MissingPlayerSetup`, `InvalidPlayerSetup` (with the row and field), `TooManyPlayers`, `RulesLoadFailed`, `ModNotFound`, `NotPermitted`. On success it returns the seat and observer tokens, the topology, and the resolved setup: the countries, colors and starts that "random" and "automatic" drew.
+
+**`RequestJoinGame`** carries the seat token, the player name and `InterfaceOptions`: which of `raw`, `score`, `feature_layer`, `ui` and `render` to produce; the spatial camera setup; `show_cloaked`, `show_placeholders`, `raw_affects_selection`, `raw_crop_to_playable_area`, `whole_map_view`, which expensive fields to compute. A match starts when every configured participant has joined; clients join in parallel, as `pysc2` does. A participant missing after `join_timeout` fails the start for all (`JoinTimeout`). There are no port sets, host addresses or shared ports: seats of one server share a process, and a windowed game's networking belongs to its lobby or launcher. Errors: `MissingParticipation`, `InvalidObservedPlayerId`, `MissingOptions`, `InvalidToken`, `SeatTaken`, `GameFull`, `AutomationNotAllowed`, `ProfileRequired`, `LaunchError`.
+
+**`ResponseGameInfo`**: map name, source and SHA-256; mode; topology; stepped or realtime; the mod and data settings; `rules_hash` (the simulation-configuration hash replays carry) and, once its owner is in core, the multiplayer `rules_digest`; the build identity `--version` prints; the house roster with role, requested and resolved country, color, team and the viewer's relation to each; the negotiated interface options and profile; and `StartRaw` when the raw interface is on.
+
+**`ResponsePing`**: game version, build identity, API version, and the rules hash once data is loaded.
+
+**Maps.** `available_maps` lists installed maps by file name with player limits and modes; there is no online map cache. `save_map{name, bytes}` writes into the server's own map folder, refuses names that leave it (`InvalidMapPath`) and data that does not parse (`InvalidMapData`). `generate_map{options}` returns a random map's bytes.
+
+**End of time.** A match that reaches `max_game_loops` ends truncated ([section 13](#13-results-score-and-rewards)). The default, 2^19 frames, is this protocol's own choice of the same size as SC2's documented end of time.
+
+### 4. Seats, houses and topology
+
+- **One participant** against computers is an `Offline` session, exactly the match a person starts from the Skirmish screen. The participant's house is the session's local house, so initial sight and every other local-house path behave as in the game.
+- **Several participants, or none**, is a `Lockstep` session (`ScenarioGameMode::Lan`) whose command exchange is in the server process. `sim-bench --lan` and `--watchers` already run such frames, though no source there issues commands. Every human house then has its sight initialized and its result flags written, each seat is an admitted command source with its own authority (`ControlAuthority`), and the frame takes the multiplayer route with its checksum. A match with no participant seats observers as its humans, the way a VERA room of watchers does. Phase 0 builds the in-process exchange and pins it against a real two-process LAN match by state hash.
+- **The two topologies are not the same match.** They differ in command timing ([section 5](#5-time)), in rule policy the game mode selects, and in which local-house paths apply. An agent is evaluated in the topology it trained in; `topology = Lockstep` lets a single seat train as it will later play other seats or people. `game_info` and the replay name the topology.
+- `player_id` in every message is the house index, from 0. Civilian and special houses are in the roster with their role, so an object's `owner` always resolves. Where SC2 uses 0 for "everyone", this protocol uses an explicit `everyone` field.
+- A seat's commands carry that seat's house, stamped by the server as the engine stamps a network sender. A seat cannot name another house.
+- A unit `tag` is the stable id, for the life of the timeline. It survives save and load. A disguised enemy keeps its tag and reads as what it wears; an object the viewer cannot see is absent.
+- Type ids are the match's rules registry indexes (`TypeHandle`), fixed for one rules hash and different between mods. A type's stable identity is its rules ID string and kind, which `ResponseData` returns ([section 14](#14-static-data)).
+- Fog planes exist for the current house and human houses. An observer's perspective on a computer house is therefore not offered until planes are kept for observed houses (E2); it is never silently replaced by the whole map.
+
+### 5. Time
+
+**Frames.** `Observation.game_loop` is the committed frame number F. Stepping never depends on wall time.
+
+**The decision barrier (step mode).**
+
+- At committed frame F a participant sends `action` requests, which are staged, and then one `step{count}`, which seals them and pledges that the seat acts next at F + `count` (`count` ≥ 1, bounded).
+- When every active participant has a step pending, the match advances to the smallest pledged frame. Seats whose pledge is reached get their `ResponseStep`; the others stay pledged and cannot act earlier.
+- A connection with a step pending sends nothing else until it returns. Anything it does send is answered after the step, in order, and an `action` among it is refused `StepPending`.
+- Observers never vote and read only committed frames. A match with no participant is stepped by the admin's `step`, or runs in realtime.
+- A participant becomes due when the match stands at its pledged frame, or at frame 0. A due seat with no step pending after `seat_timeout` is detached: its staged, unsealed actions are discarded, its house stays in the match and receives no further commands, and the detachment (frame, seat, cause) is reported to every seat and written to the match log. The same happens when a connection drops.
+- When the match ends, or a seat's house is defeated, the seat's pending step returns at once with the last committed frame.
+
+Wall time thus decides only which commands exist, never what a given set of commands does.
+
+**Order within a frame.** Commands of several seats sealed for the same frame execute in a fixed order that does not depend on arrival between connections: sender order, which is house order unless players share a house, and each seat's in the order sent ([finding 2](#findings)). A test permutes arrival and compares hashes.
+
+**When an action takes effect, offline.** For an action sealed after the observation of frame F, with `action_delay_frames` = D:
+
+| Frame | What happens |
+| --- | --- |
+| F + 1 + D, start | the action's commands are admitted; selection and control-group changes apply now, before object logic |
+| F + 1 + D, tail | orders are dispatched, after that frame's object logic |
+| observation of F + 1 + D | shows the order accepted: mission, target, destination, production queue; `actions[]` echoes it with this frame; a refusal appears in `action_errors[]` |
+| F + 2 + D | the object first acts on the order |
+
+So for orders the shortest observe-act-observe-effect loop is two frames; selection and control-group changes take effect in the first. `step_mul` and the converter's delay decide when the agent next looks, not when a command executes. Phase 2 pins this table with a test.
+
+**In lockstep** a command passes issue, the next send, the stamped execute frame, tail dispatch, and the next frame's logic. The stamp is the send policy's ([finding 2](#findings)): with MaxAhead M the delay is at least M frames more than offline. The in-process exchange uses one named policy and a configured MaxAhead; `action_delay_frames` sets that MaxAhead and is not added on top. Phase 0 fixes the policy and writes the lockstep table here. An offline delay of D does not reproduce a LAN match's rules; only the lockstep topology does.
+
+**Live matches.** The room's timing governs and `action_delay_frames` is refused.
+
+**Realtime mode.** The pacer advances frames at the match's game speed: the client's offline pacer or the room's rate ([finding 3](#findings)). `step` is refused. `RequestObservation{game_loop}` waits until at least that frame is committed and may return a later one, or the last one if the match ended first; in step mode the field is ignored. An action that arrives after a frame closed is admitted at the next one, unless its profile refuses it as stale ([section 20](#20-playing-the-real-game)); network logic never waits for an agent.
+
+**Waits.** The end-of-match voice wait (`OutcomeWaitBoundary`) is a client effect the server does not install, so headless frames never wait on audio.
+
+**Decision rate.** `step` counts and `step_mul` are in logic frames, never in host ticks or wall time. `pyvera` defaults `step_mul` to 15: one decision a game second. In wall time that is three decisions a second in a room at speed 1 (45 frames a second), which is close to `pysc2`'s default at SC2's usual speed (8 loops at 22.4 a second). In game time it is half `pysc2`'s rate (8 of 16 loops a game second); an agent that needs finer control lowers it to 5 to 8. It is a default to tune, not a limit of the protocol.
+
+### 6. What a seat may know
+
+One rule: **a seat's observation is what the read gate lets that player's own client read, and the gate follows the player's screen.** The gate decides, not the API, so client modules and API seats can never disagree.
+
+| Subject | Own | Another house's |
+| --- | --- | --- |
+| House | Everything the sidebar and score show | Public facts: country, index, defeated, human, the viewer's relation to it |
+| Object in sight now | Every `own` property | The `seen` properties (`SEEN_OBJECT`): type, owner, category, health, strength, position, cell, under construction, door, animating, tint, laser trail, image override. A disguise reads as the worn type and house |
+| Object not in sight | Always present, also inside a transport | Absent: under shroud, cloaked and undetected, in limbo |
+| Cell | Land type, height, waypoint and zone numbers always; overlay, ore, obstruction and passability in current sight; explored and placeable for the own house | The same |
+| Superweapon | Own: ready, charge, recharge time | What the timer list shows: type, owner and time for listed superweapons, under `SW.TimerVisibility` with Ares, for this viewer |
+
+Three classes of object field follow from [finding 5](#findings):
+
+- `own`: read for the seat's own objects only.
+- `seen`: in `SEEN_OBJECT` today.
+- `screen`: drawn for a visible object of another house under a native admission rule, but not readable through the gate today. Each is added to the gate at its owner, with the draw site as evidence and its admission rule kept (rank insignia under the Ares and Phobos enemy-insignia settings, occupant pips only for occupiable buildings, the wrench under `EnemyWrench=`). Until a field is added it is `own`. Art that merely reflects state is not a licence to read the state behind it.
+
+Rules for references and results:
+
+- **Targets.** An order may name only an object the seat can read when the order is admitted. An unreadable tag is refused with one result (`InvalidTarget`) whether the object is hidden, dead or never existed. In step mode admission sees exactly the state the seat last observed; in realtime a refusal tells no more than the next observation does. Orders already given keep running natively, as a player's do when the target walks into fog.
+- **References out of sight.** An own unit's `target`, `destination`, `transport` or `parasite` that points at an object the seat cannot read now is reported as present but unreadable: no tag, no position.
+- **Live terrain.** The static grids of `StartRaw` are the map at frame 0. Changes during the match (a fallen bridge, deformed ground, a new wall) are reported for cells in sight, as the screen shows them.
+- **Results** of the seat's own orders carry the receiver's reason. A reason is the consequence of an order the player could give and of state the player then sees change; none is withheld.
+- **Residuals, as in RFC 0001's client reads.** A creation serial's growth tells how many objects the match has made, and zone numbers are the live map's. Both are already readable by client modules. The `fair` profile closes them ([section 20](#20-playing-the-real-game)).
+
+**Fog and shroud** follow the match options through `FogState::shows_objects_to`. Under Fog of War the engine keeps a last-seen record only for buildings; those are reported as snapshots. The retail screen also draws other objects on explored cells darkened, where the gate hides them ([open question 9](#open-questions)). Anything else the agent remembers, it remembers itself.
+
+**Whole-map view** is an observation option that uses the spectator viewer (`spectator` and `sees_whole_map` set). It changes no simulation state and no hash, needs `allow_whole_map_view` at `create_game`, and is refused in live matches. It serves value functions, debugging and observers; it is SC2's `disable_fog`. It must never reach an actor's policy input in an evaluated match: the converter keeps privileged tensors under separate names. Revealing the map *for the house* is a different thing, a debug action that changes the simulation.
+
+Two tests pin this. `gate_consistency_test`: for every exported property of every object, house and cell, the API's value before any profile transformation equals `client_reads::get` for the same viewer on the same frame. `paired_world_test`: two matches that differ only in state the seat cannot see give equal observations and query answers under the `fair` profile; under `training` the same holds apart from the residuals named above and the path queries of section 15.
+
+### 7. Raw observations
+
+`ObservationRaw` has the player's own state, the visible objects, the map's dynamic state, and what happened since the last observation. Lists are complete and ordered by tag; the protocol never truncates silently. Caps exist only in the converter, which reports what it dropped.
+
+**Static map data** (`StartRaw`, in `ResponseGameInfo`). Grids are in the cell frame: row index `ry − origin_y`, column index `rx − origin_x`, cropped to the bounding box of the playfield, with a mask of the cells inside the map's diamond.
+
+| Field | Source |
+| --- | --- |
+| `map_size`, `local_size`, `origin`, `playable_cells`, cell-array stride | `MapHeader`, `PlayfieldBounds`, `map::cell_index::CellGrid`, the playfield diamond (to open) |
+| `terrain_height` (level per cell), `ramp` | `ResolvedTerrainCell` |
+| `land_type` | cell `LandType` |
+| `passable[SpeedType]`, 8 grids | `Passable.<SpeedType>` |
+| `zone[MovementZone]`, 13 grids of connected-area numbers | `Zone.<MovementZone>` |
+| `buildable` | terrain that admits buildings, before objects and build area |
+| `bridges`: deck cells and the level of each | bridge facts; a deck is a second surface over its cell |
+| `tunnels`: entry and exit cells of each tube | `map::tubes` |
+| `start_locations`, `waypoints` | `map::waypoints` |
+| `terrain_objects` (trees, ore mines) | `TerrainObjectStore` |
+| `theater`, map name, author, player limits, modes | `[Basic]`, `SkirmishScenarioRecord` |
+
+**Dynamic map state** (`MapState`, per observation, cell frame):
+
+| Layer | Meaning | Visibility |
+| --- | --- | --- |
+| `visibility` | 0 shrouded, 1 explored, 2 in sight; a flag for gap-generator cover | the seat's planes |
+| `ore`, `gems` | resource amount per cell | cells in sight |
+| `overlay` | overlay type id; wall owner; bridge damage state | cells in sight |
+| `obstructed` | building, wall or impassable overlay | cells in sight |
+| `radiation` | level per cell | cells in sight; to add |
+| `crate` | a crate lies on the cell | cells in sight; to add |
+| `terrain_changes[]` | cells whose height, passability or zone changed | cells in sight |
+
+**Player** (`PlayerCommon` and `PlayerRaw`):
+
+| Field | Source |
+| --- | --- |
+| house index, country, side, color | house, launch |
+| `credits`, `spent_credits` | `Economy` |
+| `power_output`, `power_drain`, `low_power`, `radar_online` | `PowerState` |
+| `tech_level` | house |
+| counts by category and by type (owned, on map), factories by kind, harvesters and refineries | `HouseTracking` |
+| `idle_harvesters`, `idle_factories` | derived by the server: SC2's idle-worker count has no button here, only this number |
+| `kills`, `units_lost`, `buildings_lost`, `built` | `MatchStatistics` (the split of kills into units and buildings is test-only today: to open) |
+| `production[kind]`: type, progress, ready, held, the factory, queue entries in order | `FactoryRegistry` views, `queue_view_for_owner` |
+| `ready_buildings[]`; `buildable[]`: type, enabled, cost for this house, at build limit, reason when disabled | `ready_buildings_for_owner`, `build_options_for_owner` |
+| `superweapons[]`: type, ready, charge percent, recharge frames, suspended | `superweapon_views_for_owner` |
+| `superweapon_timers[]`: owner, type, frames left, for listed superweapons | `super_timer_views`, with a viewer |
+| `relations[]`: this house's stance toward each house (directed) | `house_diplomacy::HouseAlliances::is_allied` |
+| `camera` (when an interface owns one) | seat interface |
+
+Supply, larva, warp gates and vespene have no counterpart.
+
+**Units.** One message per readable techno object (infantry, vehicle, aircraft, building). "To add" marks a field with no property today.
+
+| Field | Meaning | Class |
+| --- | --- | --- |
+| `tag`, `unit_type`, `owner`, `category` | identity; disguise-aware for others | seen |
+| `alliance` | self, ally, neutral, enemy: the seat's relation to `owner` | derived |
+| `pos` (leptons x, y, z), `cell` | where | seen |
+| `sub_cell` | which infantry spot of the cell | screen; to add |
+| `movement_layer` | ground, bridge deck, air, underground | screen; to add (`MovementLayer`) |
+| `foundation` | a building's occupied cells from its anchor | type data |
+| `health`, `health_max`, `health_percent` | | seen |
+| `under_construction`, `door_open`, `animating` | building state | seen |
+| `build_progress` | build-up progress | own; to add |
+| `facing`, `turret_facing` | 0..255 | own; screen |
+| `rank` | veterancy rank | own; screen |
+| `experience` | | own |
+| `mission` | which of the 32 native missions | own |
+| `queued_mission`, `suspended_mission` | the mission owner's other slots | own; to add |
+| `target`, `destination`, `archive_target` | TarCom, NavCom, a building's archived object: an object or a cell | own; a psychically detected enemy's target is screen |
+| `weapon_ready`, `weapon_cooldown_frames` | rearm timer | own; frames to add |
+| `ammo`, `storage` (ore load) | | own |
+| `transport`, `passenger_count`, `space_left`, `passengers[]` (tag, type, health, health max) | cargo and garrison; capacity is type data | own; the occupant count of occupiable buildings is screen |
+| `cloaked`, `deployed`, `moving`, `online`, `parasite` | state | own; deployed and detected cloak are screen |
+| `disguise_type`, `disguise_owner` | what it wears | own |
+| `armor`, `weapon`, `secondary_weapon` | type facts, resolved for the unit | type data; the resolved weapon is own, to add |
+| `sight_range`, `sensor_range`, `detects_cloak`, `detects_disguise` | type data and the sensor counts | own; to add |
+| `rally_point`, `is_primary_factory`, `repairing`, `selling` | building controls | own; to add; the wrench is screen |
+| `mind_controlled_by`, `mind_controlling[]`, `spawn_count`, `slave_count` | links | own; to add; the selected link line is screen |
+| `iron_curtain_frames`, `emp_frames`, `berserk_frames`, `temporal`, `force_shield` | timed states | own; to add; their tint is screen |
+| `harvest_state`, `dock` | harvester cycle, docking contact | own; to add |
+| `selected`, `control_group`, `on_screen` | the seat's interface state | seat interface |
+| `nearby_enemy_count`, `target_in_range`, `can_fire_at_target` | derived, expensive: opt-in | own |
+
+No counterpart: shields, energy, buffs, add-ons, burrow, hallucination; SC2's blips and "hidden" display type (an unseen object is absent); a circular radius (the game picks by anchor, and a building's extent is its foundation); order progress (only production and build-up have progress); ideal harvester counts.
+
+**Snapshots.** `snapshots[]` lists the buildings the seat remembers under Fog of War, from the viewer's frozen records (`vision::fog_objects::FrozenBuilding` and the per-viewer `FoggedObjectFootprintRecord`): the type from the draw records, owner, position, level and occupied cells. The record's source object id is dropped: a snapshot has no tag and no health and cannot be targeted as an object.
+
+**Projectiles and effects.** Projectiles in sight (type, position) on request. `effects[]` lists area effects the screen shows, each with kind, cells or center and radius, and owner and relation where the game shows one: lightning storm, psychic dominator, nuclear strike, chronosphere and iron curtain activations, radiation sites, psychic reveal, gap-generator cover. A kind is listed once its producer in the simulation is confirmed ([open question 12](#open-questions)). SC2's power sources and radar rings have no counterpart: power is house-wide, and sensor coverage is the `sensor_range` of own objects.
+
+**Events** since the last observation, each with its frame: own and seen objects that died (tags); the forwarded kinds RFC 0001 defines for a player (`Commanded`, `OrderRefused`, `TakeDamage`, `Killed`, `Birth`, `AttackedBy`), with `other` empty when it is not readable; captures and ownership changes of seen objects.
+
+**Alerts.** The announcements the player hears and the radar events the player sees, with a cell where there is one: unit lost, base under attack, ore miner under attack, ally under attack, insufficient funds, low power, construction complete, unit ready, cannot deploy here, new construction options, building captured, tech building lost, each superweapon's ready, detected and activated, player defeated, new rally point, structure sold, repairing, promoted, trigger text and timer events. The producers are in the simulation (`SimSoundEvent`, `RadarEventRequest`, `TriggerEffect`) and in the client's `eva_producers.rs`; which the local player receives is decided in `sound_dispatch.rs` and `render/radar/events.rs`. Both move to a per-viewer filter in core that the client and the API use, and `RadarEventRequest` gains the house it lacks (E6). SC2 alerts for add-ons, larva, MULEs, Nydus, research, upgrades, gas, exhausted resources and warp-in have no counterpart.
+
+**Chat** received since the last observation: `ChatReceived{player_id, channel, text}`.
+
+**Delivery.** Events, alerts, chat, action echoes and errors are numbered per viewer. Each observation carries the range it covers, so a repeated read or two observations of one frame are unambiguous; a range the server no longer holds is reported `HistoryLost`. Results at the end of a match stay readable in `ended`.
+
+**Cost.** Lists are built from the store's owner and cell indexes, not by scanning every object per seat. The 20,000-unit match is a test case ([section 26](#26-determinism-safety-and-performance)).
+
+### 8. Raw actions
+
+`RequestAction` carries a batch of actions, each with a client-chosen `action_id` echoed in results. Every action is validated and gets its own result; the batch is then admitted whole or not at all, and when one action fails validation the valid ones answer `BatchRejected`. An empty batch is the no-op. `Action` is one of the following.
+
+**Order.** The engine's own table, not a new vocabulary:
+
+```proto
+message ActionRawOrder {
+  Command command = 1;            // appendix 8.3 number
+  oneof target { Cell cell = 2; uint64 unit_tag = 3; }
+  uint32 value = 4;               // type id, superweapon id or factory kind, per the row
+  repeated uint64 unit_tags = 5;  // only where the row lists units
+}
+```
+
+| # | Command | Target | Value | Units |
+| --- | --- | --- | --- | --- |
+| 0–5 | `Move`, `MoveToObject`, `Stop`, `Attack`, `AttackMove`, `Guard` | cell / object / none / object / cell / object, cell or none | — | units |
+| 6–8 | `DeployMcv`, `UndeployBuilding`, `SetRally` | none / none / cell | — | MCV / building / factories |
+| 9–12 | `QueueProduction`, `SuspendProduction`, `CancelProductionByType`, `PlaceReadyBuilding` | none; cell for placement | type | — |
+| 13, 14, 16–18 | `SellBuilding`, `ToggleRepair`, `UnloadPassengers`, `CaptureBuilding`, `PlantC4` | none or object | — | building / transport / engineer / units |
+| 15 | `EjectBunker` | | | `NotSupported`, as in the table today |
+| 19 | `LaunchSuperWeapon` | cell | superweapon | — |
+| 20–24 | `ToggleInfantryDeploy`, `ForceAttackCell`, `SellWallAtCell`, `Scatter`, `TogglePrimaryFactory` | none or cell | — | per row |
+| 25–27 | `Enter`, `Harvest`, `TakeProduct` | object / cell / none | factory kind 2 to 5 for 27 | units / harvester / — |
+
+The server encodes the message into the references `check_client_order` takes and maps its `Invalid` to `InvalidArgument`. Residuals of the table are the API's too and are fixed in the table, for every user of it: `Attack` also stands for the friendly interactions the native event shares (repair, defuse, Ivan bomb), raw `AttackMove` has only the cell form, and `Enter` does not ask the entry click's action rows. Rows the table lacks for a player's remaining inputs are proposed to RFC 0001's table, each from the command the game already executes:
+
+| Proposed row | From | Notes |
+| --- | --- | --- |
+| `SetOnline` | `Command::SetBuildingOnLine` | the native on-line and off-line event; the power cursor that sends it is Ares' |
+| `ArchiveObject` | `Command::ArchiveObject` | a building's move-click on an object |
+| `CancelAllProduction` | row 11 with `all` | an encoding of the existing row, not a new command |
+| `CycleProducer` | `Command::CycleProducerFocus` | which factory of a kind builds |
+
+**Plan.** Planning Mode is the game's queued orders; SC2's `queue_command` flag has no other counterpart. `ActionRawPlan{unit_tags, nodes[], commit}` appends nodes (an order kind and a cell or object each) to those units' paths and optionally commits. The server emits the game's own records, one planned record per unit per node and then PLANCOMMIT, and applies the game's limits ([finding 7](#findings)), including the 128-unit accounting the click handler checks. A plan over a limit is refused whole. Loop and node deletion are further actions on the same owner. The record builders are in the client today, so `Plan` arrives with the seat interface (phase 5).
+
+**House and session actions**, which are not orders:
+
+| Action | Through | Notes |
+| --- | --- | --- |
+| `Diplomacy{house}` | `Command::Ally` | toggles the seat's stance; admitted only where the game's own diplomacy input admits it (the receiver has no gate of its own: [open question 4](#open-questions)) |
+| `Cheer` | `Command::Cheer` | |
+| `Beacon{place or remove, cell, text}` | the beacon owner | not a command and not replayed, as in the game; between seats of one server the server relays it |
+| `Resign` | `Command::Destruct` | the seat's house leaves as a player who aborts; `ExitMatch` ends the whole scenario and is not a seat's |
+| `Chat{channel, text}` | the game's message path in a room; relayed between seats on the server | channels: all, allies |
+| `CameraMove{center}` | seat interface (phase 5) | matters only with a spatial interface or `raw_affects_selection` |
+
+The game has no autocast; the toggles it does have (repair, primary factory, deploy, on-line) are orders.
+
+**Checks.** Issue time: the house is the seat's; target and value kinds fit the row; every unit entry is the seat's object; a named target is readable ([section 6](#6-what-a-seat-may-know)); limits hold. Execution time: the receiver's checks against the state at that moment, exactly as for the same click. A unit that is gone or no longer the seat's drops out of the order; the rest proceed. Duplicate tags in one order count once.
+
+**Availability in raw mode** is a mask from static signatures (which commands a type can take) and the seat's own state (what is buildable, ready, charged). It is a hint relative to its observation, not a guarantee of admission. The exact per-unit answer the cursor gives comes with the seat interface ([section 15](#15-queries)).
+
+**Selection.** Raw orders name their units and never read the house's selection. With `raw_affects_selection` the admitted units of the last order become the seat's selection, through the game's own `Command::Select`, as if the player had boxed them; without it raw orders leave selection alone. The option arrives with the seat interface.
+
+**Limits.** Three regimes exist: a module's `order` (256 orders and 4,096 unit entries a frame), a client module's automation (a per-unit and a per-house window), and a player's own input (the command list: 128 records natively, `0x8000` in VERA's offline and network-source bounds, `sim::command_queue`). A seat is a player: its orders are admitted like local input, and one order may name any number of the seat's units, as one click commands a whole selection. A batch that would not fit the frame's capacity in its topology is refused whole (`RateLimited`), never split. The server's own cap on actions per frame per seat is part of the profile ([section 20](#20-playing-the-real-game)).
+
+**Abilities.** For tools that want SC2's shape, `ResponseData.abilities` expands the table into one ability per (command, value): `Move`, `Attack`, …, `Produce_<TypeID>`, `Place_<TypeID>`, `Launch_<SuperWeaponID>`, with target kind and the type involved. Ability ids are fixed for a rules hash.
+
+### 9. Action results
+
+- `ResponseAction.result[]` answers each action at issue time, by `action_id`: `Success`, or why it was not admitted.
+- `ResponseObservation.action_errors[]` reports refusals at execution: `action_id`, the unit where there is one, the command, the reason, the frame.
+- `ResponseObservation.actions[]` lists the seat's actions that executed since the last observation, each as it was sent, with its `action_id`, its frame and the units it applied to. In a replay it lists the observed player's executed commands, decoded as [section 17](#17-replays) describes. As in SC2, an action is reported after it executes, so the observation that carries it is later than the one it was decided on.
+
+Reasons: the protocol's own `InvalidArgument`, `InvalidTarget`, `NotSupported`, `NotParticipant`, `StepPending`, `RateLimited`, `NotPermitted`; and the receiver's, from `sim::command::CommandRefusal`: `Other`, `Gone`, `IllegalTarget`, `Prerequisite`, `QueueFull`, `CannotPlace`, `NotReady`, `Vetoed`. RFC 0001's table also names `IgnoresOrders` and `CannotAfford`, which no receiver produces today. gamemd refuses most commands silently and SC2's 214 result codes describe mechanics this game lacks, so the API reports no finer reason than the receiver has. Where a query can explain a refusal (which placement cells are blocked, whether a shooter can engage), the query does. An order can also be admitted and fail later in ways that are not refusals (the unit never arrives): the agent sees that in the unit's state, as a player does.
+
+Engine change (E4): the command step records each command's outcome for any Rust consumer, extending `FrameEffects::with_command_applied` to every command and to the refusal reason; the module events are raised from the same record.
+
+### 10. The seat interface
+
+The spatial and interface layers need what the windowed game's input code holds for the local player: a camera, a selection, order modes, the sidebar strips, and the rule that turns a click into commands. Today those live in the client crate, bound to the window and to the session's one local house. A headless seat cannot use them, and a second copy would be a defect.
+
+The plan extracts a **seat interface** into core: one owner of player-interface state and decisions, with no window, GPU or audio, constructed for a named house. The windowed game holds one for the local player and feeds it mouse and key input; the API holds one per seat and feeds it API actions. Both get the same commands out.
+
+| Part | Today (client crate) | In the seat interface |
+| --- | --- | --- |
+| Click resolution: selection + hovered object or cell + modifiers + order mode → action → commands | `app/input/context_order/*` over core queries (`Simulation::cell_move_action`, `entry_click_action_with`, …) and `ControlProjection` | Decision functions and command builders move to core, with a `ControlProjection` for any seat; scheduling, sound and cursor art stay as client adapters |
+| Cursor action | `app::types` cursor enum, `app/input/cursor.rs` | A core enum the client maps to cursor art and the API returns from a query |
+| Picking | `app/input/entity_pick.rs` ([finding 6](#findings)) | The pick and the band-box rule move to core, over draw spans the seat interface computes from simulation state; the client passes the spans of its presentation frame |
+| Selection policy: point, band box, Shift, type select, next and previous, combatants, health and veterancy navigation | `app/input/{entity_pick, dispatch/selection, selection_navigation}.rs`; the selected bit and `Command::Select` are already in the simulation | Policy moves to core |
+| Control groups: assign, add to selection, recall, center | `app/input/dispatch/control_groups.rs`; membership is in the simulation (`Command::AssignControlGroup`) | Policy moves to core |
+| Order modes: sell, repair, on-line toggle, placement, superweapon targeting, beacon, Planning Mode | `app/input/state.rs`, `app/input/planning_mode.rs`, the dispatch modules | State machine and the planned-record builders move to core |
+| Sidebar: four tabs, cameo order, per-cameo state, strip scroll, what a left or right click on a cameo does | `app/sidebar_projection.rs`, `ui/sidebar/{mod, cameo_order}.rs`, `app/input/sidebar_eva.rs` | The projection and click semantics move to core; drawing, layout and sounds stay |
+| Camera: position, tactical viewport, scroll bounds | `app/input/camera.rs` | Position and clamp in core, size given by the client or the API's camera setup |
+| World ↔ screen projection | core `map::terrain` | Used as is |
+| Radar: cell ↔ radar pixel, what the radar shows, radar events | `render/radar/{geometry, projection, visibility, events}.rs` | Projection, per-viewer visibility predicate and event admission move to core; drawing stays |
+| Announcements | `app/match_runtime/{sound_dispatch, eva_producers}.rs` | The per-viewer filter moves to core |
+
+The extraction goes one part at a time, each a chain of its own that moves the code, switches the client to it and deletes the old site. It changes no behavior of the windowed game: each chain's tests pin the commands a recorded input produces before and after. Selection and control groups stay the simulation's: the seat interface sends the same `Select` and `AssignControlGroup` commands the client sends, so they are replayed, not duplicated.
+
+Raw orders and raw observations need none of this.
+
+### 11. Spatial interface
+
+Feature layers are computed from the simulation, not rendered, and laid out the way the player's screen is, so that a click in a layer means what a click on the screen means. They serve click parity and human-like play. For learning topology the cell-frame grids of section 7 are the plainer input, and `pyvera` exposes both.
+
+**Projection.** The **screen** layers are a camera window, at zoom 1, of the game's tactical projection (`map::terrain`: `TILE_WIDTH` 60, `TILE_HEIGHT` 30, `HEIGHT_STEP` 15 pixels). The **minimap** layers are the whole map through the radar's own cell-to-pixel mapping and its inverse (`render/radar/geometry.rs`, moved to core), at the requested resolution. Neither mapping is invertible in general: height shifts a cell up the screen, and a bridge deck and the ground under it share pixels. A spatial action uses the game's own inverse: `screen_to_cell_tactical_inverse` and then the pick on the screen, the radar's inverse on the minimap.
+
+**Conventions.**
+
+- A layer is an array `[y, x]` with `y` down; an action point is `(x, y)` in the same pixels. `SpatialCameraSetup` gives the resolution `(W, H)` and the viewport in tactical pixels; bin `(i, j)` covers the half-open rectangle `[j·vw/W, (j+1)·vw/W) × [i·vh/H, (i+1)·vh/H)` of the viewport, and its sample point is its centre.
+- **Terrain layers** (categorical or scalar per cell) take the cell the game's inverse gives for the sample point. At low resolution a cell can fall between sample points and vanish; nothing is blended.
+- **Object layers** place each readable object at its screen anchor (a building over its foundation) and come as three aligned bundles by movement layer: ground, bridge deck and air. Each bundle has its own `unit_type`, `player_relative`, `hit_points` and so on. Where several objects of a bundle fall in a bin, the one nearest the sample point by the pick's distance is shown, ties by tag.
+- A layer shows what is there; **a click is resolved by the game's pick**, which returns one object or one cell and can differ from what a bundle shows where surfaces overlap. `QueryCursorAction` answers what a click at a point would do.
+- **Density layers** count the anchors that fall in the bin, per bundle. Infantry sharing a cell count separately. An anti-aliased density is left out until someone needs it.
+- Scalar layers carry their type and range in the spec, as `pysc2`'s `Feature` does.
+- The observation carries the camera's origin, viewport and a revision number; a spatial action names the revision it was aimed with and is refused as stale if the camera has moved since.
+
+**Camera setup.** The default viewport is the tactical area the game's layout owner yields for a 1024 × 768 window, read from that owner. `crop_to_playable_area` and `allow_cheating_layers` mean what they mean in SC2.
+
+**Screen layers.**
+
+| Layer | Type | Content |
+| --- | --- | --- |
+| `height_map` | scalar | terrain level |
+| `visibility_map` | categorical | shrouded, explored, in sight |
+| `land_type` | categorical | clear, road, water, rock, wall, tiberium, beach, rough, ice, railroad, tunnel, weeds |
+| `resources` | scalar | ore and gem amount |
+| `overlay` | categorical | wall, bridge, crate, other |
+| `radiation` | scalar | level |
+| `effects` | categorical | area effects of section 7 |
+| `buildable`, `pathable` | flag | terrain, for the chosen speed types |
+| `placement` | categorical | while a building is armed for placement: the foundation preview's valid and blocked cells, as the cursor shows |
+| per bundle: `player_id`, `player_relative` | categorical | owner house; self, ally, neutral, enemy |
+| per bundle: `unit_type`, `unit_category` | categorical | |
+| per bundle: `selected` | flag | |
+| per bundle: `unit_hit_points`, `unit_hit_points_ratio` | scalar | |
+| per bundle: `rank` | categorical | where the gate admits it |
+| per bundle: `unit_density` | scalar | |
+| per bundle: `cloaked` | flag | own cloaked objects, and detected ones (`show_cloaked`) |
+| ground bundle: `build_progress`, `active`, `powered`, `placeholder` | scalar, flag | buildings: working animation, on-line with power, and own buildings being placed (`show_placeholders`) |
+| per bundle: `cargo_ratio`, `storage_ratio` | scalar | own transports and harvesters |
+| per bundle: `timed_state` | categorical | iron curtain, EMP, berserk, where the gate admits it |
+
+SC2's creep, power-field, shield, energy, hallucination, blip and buff layers have no counterpart.
+
+**Minimap layers:** `height_map`, `visibility_map`, `camera`, `player_id`, `player_relative`, `selected`, `resources`, `alerts` (radar events and beacons), `buildable`, `pathable`, and `unit_type` only with cheating layers, because the radar shows no types.
+
+**Radar outage.** A house without a working radar has no minimap in the game. Its minimap layers are then zero with unchanged shape, and `radar_online` is false, unless cheating layers are allowed. The raw interface is not affected: it is what the house's sight gives.
+
+**Spatial actions** go through the seat interface, so each is the game's own input:
+
+| Action | Game input |
+| --- | --- |
+| `SelectPoint{point, mode}` | click: select, toggle (Shift), all of type on screen (double-click), all of type on map (type select) |
+| `SelectRect{rects[], add}` | band box; several rectangles are applied in turn |
+| `Order{point, on_minimap, modifiers}` | the context click on the screen or the radar; modifiers are force fire, force move, guard, attack move |
+| `UnitCommand{ability, point, on_minimap}` | a named order on the selection at a point |
+| `PlaceBuilding{point}`, `SuperWeaponTarget{point}`, `SellAt`, `RepairAt`, `ToggleOnlineAt`, `BeaconAt` | the click in that order mode |
+| `PlanNode{point}`, `PlanCommit`, `PlanDelete` | Planning Mode |
+| `CameraMove{minimap_point}`, `CameraScroll{delta}` | radar click, edge scroll |
+
+`Order` is the important one: the game decides whether the click attacks, moves, enters, captures, harvests, deploys or does nothing, exactly as for a player. SC2's `Smart` is this. Actions of one batch apply in order, so a selection and the order that depends on it may share a batch.
+
+### 12. Interface observations and actions
+
+`ObservationUI` is the state of the player's panels, from the seat interface. The panels are not exclusive: all are reported.
+
+| Panel | Content |
+| --- | --- |
+| Sidebar | four tabs (buildings; defenses with the superweapon cameos; infantry; vehicles with ships and aircraft); the active tab; each strip's cameos in the game's order with type, enabled, at build limit, progress, queued count, building, held, ready, armed; scroll row |
+| Superweapon timers | the on-screen list: owner, type, time |
+| Top bar | credits as displayed, power output and drain, radar online |
+| Modes | repair, sell, on-line toggle, placement (type), superweapon targeting (type), beacon, Planning Mode |
+| Selection | single: the unit panel (type, relation, health and maximum, rank, cargo slots); multi: up to `max_selected_units` rows; cargo and garrison contents of the selection |
+| Production | per factory kind: the item building and its progress, and the queue in order |
+| Control groups | 10 groups: leader type and count |
+| Messages | chat and trigger text lines on screen, mission timer |
+| Diplomacy | each house's relation and whether an alliance change is allowed |
+
+`ActionUI` covers the keyboard command catalog (`app/input/hotkeys/catalog.rs`: the retail `KeyboardMD.ini` commands plus VERA's, Ares' and Phobos'), so that every gameplay command a key can give has an action:
+
+| Action | Keyboard commands |
+| --- | --- |
+| `ControlGroup{action, index}`: recall, set, add the group to the selection, center | `TeamSelect_*`, `TeamCreate_*`, `TeamAddSelect_*`, `TeamCenter_*` |
+| `SelectType`, `SelectCombatants`, `SelectNext`, `SelectPrevious`, `SelectByHealth`, `SelectByVeterancy`, `Follow` | `TypeSelect`, `CombatantSelect`, `NextObject`, `PreviousObject`, `HealthNav`, `VeterancyNav`, `Follow` |
+| `Stop`, `Guard`, `Scatter`, `Deploy`, `Cheer`, `ToggleAlliance` | `StopObject`, `GuardObject`, `ScatterObject`, `DeployObject`, `AllToCheer`, `ToggleAlliance` |
+| `SidebarTab{tab}`, `SidebarScroll{rows}` | `StructureTab`, `DefenseTab`, `InfantryTab`, `UnitTab`, `SidebarUp`, `SidebarDown` |
+| `CameoClick{tab, index, button}` | left: build, resume, arm placement or targeting; right: hold, then cancel. Cancelling is by cameo; the game has no cancel by queue position |
+| `ToggleMode{repair, sell, online, beacon, planning}`, `DeleteMarked` | `ToggleRepair`, `ToggleSell`, `PlaceBeacon`, `PlanningMode`, Ares' power toggle; `Delete` (the highlighted plan node, else the selected beacon) |
+| `Camera{center_base, center_view, bookmark set and go, center on radar event}` | `CenterBase`, `CenterView`, `View1`–`View4`, `SetView1`–`SetView4`, `CenterOnRadarEvent` |
+| `MultiPanel{select, deselect, all of type, deselect all of type}` | clicks on the selection |
+| `Unload` | the deploy and unload input of a transport; it unloads the whole carrier, as the game does (SC2's unload-one-passenger has no counterpart) |
+| `Taunt{n}`, `FireTacticalSW{n}`, `AutoLoad`, formation line and lock, ferry, guard zone, rotate primary | their catalog entries, where the build has them and each produces a command |
+
+Catalog commands that only change presentation (options, screenshots, statistics overlays, art toggles) have no action. SC2's select-army, select-idle-worker, select-larva and select-warp-gates, and its control-group steal modes, have no game input here; `SelectCombatants` is the nearest to select-army and is not the same thing. A parity test lists every catalog entry as mapped or presentation-only.
+
+`Observation.abilities` lists what the current selection can do now, with whether each needs a point, from the same click-resolution code.
+
+### 13. Results, score and rewards
+
+**Results.** When a match ends, `ResponseObservation.player_result[]` gives each house a result, and the match an end reason:
+
+| Field | Values |
+| --- | --- |
+| `result` per house | `Victory`, `Defeat`, `Tie`, `Undecided` |
+| `end_reason` | `Elimination` (the house update's defeat check, with Short Game as the option sets it), `Trigger` (a map's win or lose action), `Module` (`EndFor`), `Resign`, `TimeLimit` (the episode's frame limit or `max_game_loops`), `Aborted` (an admin ended it, or the process failed) |
+| `terminated`, `truncated` | `TimeLimit` and `Aborted` truncate and leave every undecided house `Undecided`; the others terminate. An ending the game reaches on the same frame as a limit wins over the limit |
+
+Results come from the houses' own flags (`HouseState::{is_defeated, has_won, has_lost}`), not from the session's one outcome and not from the score rows, which only say who survived. Team results are the mode's, as the game decides them when the match ends. A seat whose house is eliminated while its team plays on is told so at once (`eliminated`), leaves the decision barrier, and gets its final result when the match ends; its reward is the final result. What such a seat may watch meanwhile is what the game shows a defeated player ([open question 2](#open-questions)), on an observer connection, never in the policy's input. A crashed worker yields no result: the trainer discards the episode.
+
+**Score.** `Score` has a type and the game's own numbers first, then derived ones:
+
+| Field | Source |
+| --- | --- |
+| `score` | `Economy` score (refinery deposits, kills, captures): the number the end screen starts from. It is not SC2's melee score and is not presented as one |
+| `kills`, `units_lost`, `buildings_lost`, `built` | `MatchStatistics` |
+| `credits`, `spent_credits` | `Economy` |
+| `collected_credits`, `collection_rate` | derived from the house's income |
+| `army_value`, `structure_value` | owned counts by type times the house's cost; current, not lifetime |
+| `killed_value_units`, `killed_value_structures`, `lost_value_units`, `lost_value_structures` | derived from `Killed` events of readable objects; sold buildings are not losses |
+| `damage_dealt`, `damage_taken`, `repaired` | derived from damage events of own objects; dealt only where the event names the attacker |
+| `power_output`, `power_drain`, `low_power_frames` | `PowerState` |
+| `idle_factory_frames`, `idle_harvester_frames` | derived; each idle object adds one a frame |
+| `apm`, `epm`, current and average | the seat's admitted actions a game minute, and those that changed a command, counted by the server; current is over the last game minute |
+
+Derived numbers are the server's bookkeeping from frame outputs: not simulation state, not hashed, saved only as part of the API's own checkpoint state. SC2's supply, vespene, shield and energy score rows have no counterpart.
+
+**Curriculum score.** A mini-game's map module writes the house's score with the atomic actions `SetScore` and `AddScore`, which set the game's own `Economy` score. `Score.score` reports it with `score_type = Curriculum`. This is SC2's map-set score, with the mechanism maps already have.
+
+**Rewards in `pyvera`**, as in `pysc2`: `score_index = -1` gives the outcome at the last step (+1, −1, 0); a non-negative index selects a column of `score_cumulative` (0 is `Score.score`) and gives its per-step change; unset takes the map's default (mini-games: 0; melee: −1). `score_multiplier` applies to either. The first step has reward 0 and discount 0. A terminated last step has discount 0; a last step by time limit keeps the discount unless `discount_zero_after_timeout` is set (default off). The Gymnasium adapter returns `terminated` and `truncated` separately with the final observation.
+
+### 14. Static data
+
+`RequestData` returns the categories asked for:
+
+| Table | Fields |
+| --- | --- |
+| `units` (techno types) | id, rules ID, UI name key, category, cost, build time, strength, armor, speed and speed type, movement zone, sight, tech level, owner and required houses, prerequisites, build limit, build category and sidebar tab, factory kind, the type that builds it, power, foundation and height, ammo, passengers and size, weapons, cloak, sensors, what it deploys into, roles (harvester, engineer, MCV, naval, occupiable, upgrade of a host building, …), whether the map's rules allow it |
+| `weapons` | id, rules ID, damage, rate of fire, range and minimum range, burst, projectile, warhead, what it can target (ground, air) |
+| `warheads` | id, rules ID, verses per armor, cell spread, falloff, flags |
+| `superweapons` | id, rules ID, kind, recharge time, targeting, power need, timer listed |
+| `abilities` | the expansion of [section 8](#8-raw-actions): id, name, command, value, target kinds, whether a minimap point is accepted, the type produced or placed, footprint for placement |
+| `armors`, `overlays`, `countries`, `sides`, `speed_types`, `movement_zones`, `land_types`, `missions`, `factory_kinds` | names and ids |
+| `effects`, `alerts`, `end_reasons`, `result_codes` | kinds, with a label and, for effects, a default radius where the rules give one |
+
+Values are the rules' parsed values, read through the production readers, so a mod's data is reported as the game plays it. SC2's upgrades and buffs tables, hotkeys and ability remapping (general and specific ids) have no counterpart: a command is already general, and its value makes it specific. Prerequisites are the rules' own groups, not SC2's tech aliases.
+
+**Stable ids.** A type's identity is its rules ID. Dense ids are fixed for a rules hash and must never be carried across hashes. `python -m pyvera.bin.gen_data` asks a running game for `RequestData` and writes `static_data` and the `units`, `buildings`, `superweapons` enums for that hash into the user's cache; `pyvera` loads the table matching the hash `ping` reports. Models do not consume dense ids directly: the converter maps rules IDs to a versioned vocabulary ([section 24](#24-converter)).
+
+### 15. Queries
+
+`RequestQuery` batches read-only questions. Answers come in request order, one per question, each from an existing owner, under the seat's gate, with a work bound; a question that exceeds its bound or names an object or cell contents the seat cannot read answers `Unknown`.
+
+| Query | Answer | Owner | Phase |
+| --- | --- | --- | --- |
+| `pathing{from unit or cell, to cell, movement zone}` | reachable or not (zone numbers); on request the path length in cells, or `NoPath` | `Zone.<MovementZone>`; the pathfinder through a read-only entry (to add) | 2 |
+| `placement{type, cells[]}` | per cell: valid, in build area, and the foundation's per-cell validity | `placement_preview_for_owner_with_overlays` | 2 |
+| `buildable{}` | types with enabled, cost, build limit, reason when disabled | `build_options_for_owner`, `buildable_by_player` | 2 |
+| `engage{shooter, target}` | `Ok`, `Illegal`, `OutOfRange`, `NoDamage` | `engage_check` (`sim/world/techno_ai/target_scan.rs`, to open) | 2 |
+| `threat{shooter, candidates[]}` | per candidate: whether the shooter's Hunt scan admits it, its threat score and the weapon slot it would use; `Refused` for a candidate the seat reads as something it is not (a disguise); `Unknown` for one the seat cannot read, and for every candidate of a shooter whose Hunt scan walks the rings (a structure, or a vehicle stopped against a target it could not hit). At most 256 candidates a query and 4096 a request; `engage` tells why a weapon cannot fire | `greatest_threat.rs` (`hunt_threats`: `Evaluate_Candidate @ 0x006F7CA0`, `Calculate_Threat_Score @ 0x0070CD10`, `What_Weapon_Should_I_Use @ 0x006F3330` and the `GetFireError @ 0x006FC0B0` probe), `Simulation::threat_scores_for` | 3 |
+| `superweapon_target{type, cell}` | whether the cell is a legal target | superweapon owner | 2 |
+| `abilities{unit}` | commands the unit admits now, with the unit and its type echoed | click-resolution code, per unit | 5 |
+| `cursor_action{selection, target}` | what a click would do | seat interface | 5 |
+
+SC2's "ignore resource requirements" flag is honored for `placement` and `buildable`, as a hypothetical answer.
+
+The `threat` score tells the seat one thing it does not see: whether a visible candidate is already aiming at the shooter, because that flips the sign of the `TargetEffectivenessCoefficient` term. That is a named residual of the `training` profile; the `fair` profile has no `threat` query.
+
+Object-dependent answers are given only for cells in sight, as the cursor behaves over shroud. Path answers are the one exception to "no more than sight": they come from the live map, as the unit's own pathfinder would decide, and so can reveal a change the seat has not seen, exactly as ordering a unit there does in the game. The `fair` profile has no path queries.
+
+### 16. Debug
+
+`RequestDebug` works only for an admin, in server matches created with `allow_debug`. Commands in one request apply in order, between frames. Every command that changes the simulation is applied as a recorded service input (a new `RecordedServiceInput` variant beside the scenario and cheat inputs), so a replay of a match with debug commands verifies. They use the deterministic write paths modules already have, opened to the host; `SkirmishCheat` (offline, local house only) and the non-recorded trainer flags of `sim::cheats` are not used.
+
+| Command | Through |
+| --- | --- |
+| `create_unit{type, owner, cell, count}` | atomic action `CreateObject` |
+| `kill_unit{tags}` | atomic action `Kill` |
+| `set_unit_value{tag, health, ammo, rank, owner, mission}` | the property writes of `sim::ext_modules::writes` |
+| `add_credits{house, amount}` | atomic action `AddMoney` |
+| `reveal_map{house}` | a new recorded write for one house: the reveal flag (`admit_whole_map_reveal`) and the cell reveal (`reveal_allocated_map_cells`) for that owner. The stock reveal action serves the session's represented players only, offline the local house |
+| `tech_all{house}`, `instant_build{house, kinds}` | house writes `IgnorePrerequisites`, `InstantProduction` |
+| `end_game{house, result}` | atomic action `EndFor`; without a result the house loses |
+| `set_score{house, value}` | atomic action `SetScore` |
+| `trigger_action{kind, args}` | any stock or atomic action |
+| `draw{text, lines, boxes, spheres}` | kept by the server; shown by the windowed game's overlay and `pyvera`'s renderer; no simulation effect. Text is placed in screen fractions or world leptons with a size in pixels; shapes are in leptons; colors are RGB |
+| `test_process{hang, crash, exit, delay_ms}` | the server process, for robustness tests |
+| `state_hash{owners}` | `Simulation::state_hash`, `state_hash_owners` |
+
+SC2's control-enemy, free-cost, cooldown, food and upgrade cheats have no counterpart beyond the rows above; infinite power and invincibility exist only as non-recorded trainer flags and are left out until they have a recorded form.
+
+`RequestMapCommand{data}` sends bytes to the map's module (`Command::ModuleMessage`), which is how a mini-game takes a reset or a parameter. It is an ordinary command: synchronized and replayed. A map without a module answers `NoModule`.
+
+### 17. Replays
+
+The replay is the game's (`ReplayLog`): the launch blueprint, every admitted command by frame, periodic state hashes and the ending. The API adds no second format, and extends the game's where it falls short:
+
+- **Header** gains the build identity, the topology and the API-relevant settings. **Startup** is required for a replay the API will load; segments without it (generated maps, solo campaigns, restored matches today) are refused with the reason. A blueprint may have no local player. Loading honors the recorded mod and data settings, not stock data only.
+- `save_replay` returns the replay of the match so far ([section 2](#2-processes-and-transports) says who may ask when). Matches the server creates record by default; one created with `record_replay` off answers `NotRecording`.
+- `replay_info{path or bytes}` returns the map and its digest, mode, topology, seed, players with country and result, duration in frames and game seconds, build identity and rules hash, and whether the startup and interface track are present, without loading the match. SC2's MMR has no source here and is absent; APM is computed when the replay is processed.
+- `start_replay{path or bytes, map bytes, observed_player_id or everyone, options, whole_map_view, realtime, record_replay}` rebuilds the match from the blueprint and plays the commands. The map is the override bytes if given, else the recorded source, else the installed map of that name, and its digest must match. `step` advances it; observations are built for the observed player exactly as in a live match. With `record_replay`, `save_replay` returns the replay up to the frame reached, which truncates or re-encodes it.
+- A replay from a different build is refused with both identities named; nothing is downloaded. A replay whose hashes stop matching ends with `Diverged` at that frame.
+
+**What a replay's commands are, and are not.** They are what the game admitted, not what the player intended. Some intent is lost: `SuspendProduction` keeps the category but not the cameo clicked, `Attack` also stands for repair, defuse and bomb clicks, a band box and the order that follows are separate commands, and the camera is nowhere, because lockstep does not exchange it. The built-in AI gives missions directly and leaves no commands at all. So:
+
+- **Raw labels** exist for every player-controlled house of every loadable replay: its executed commands, decoded to raw orders where the order table can express them and marked unrepresentable where it cannot, each with its execution frame. `ResponseObservation.actions[]` carries them. A computer house yields observations but no labels.
+- **The interface track** is an optional, unhashed, versioned section recorded per seat: each input with the frame it was decided on, the API action as sent, the selection before it, modifiers, camera and order mode, and links to the commands it produced or the refusal it got. The server records it for every seat. A windowed game records it for its local player when the player opts in. Spatial and interface labels exist only where the track does; a camera inferred from commands is never presented as a label. A seat's track is never given to another party.
+- **Alignment.** As in `pysc2`'s replay converter, a training sample pairs the observation *before* an action with that action; the delay to the next action is recorded separately from the delay between issue and execution. With the track, the decision frame is known; without it, only the execution frame is, and the sample says so.
+
+**Corpus.** No corpus exists yet: the game keeps the newest 20 diagnostic replays locally. Collecting human replays is opt-in, needs somewhere to send them, and is outside this RFC beyond the format; each collected replay carries a manifest (build, rules hash, map digest, provenance, track coverage, verification verdict). Skill labels are missing unless a trusted rating source exists. The first corpus is self-generated: scripted bots and agents, which act through commands.
+
+### 18. Reset, save and load
+
+Two different things, kept apart:
+
+**Seeded reset** starts a new episode. `restart_game{seed}` and `create_game` build a match from launch settings and a seed. The server does not repeat what the seed cannot change ([finding 9](#findings)): it holds one asset manager and one native rules owner for the process, as the windowed game's `ProcessAssets` does, and caches the parsed map and the scenario rules products keyed by map digest, rules hash and options. That owner moves to core and is shared with the app (E9). What still runs per episode is what the seed touches: terrain variants, house and start draws, world construction, path and zone products. `pyvera`'s `reset(seed, options)` derives every random choice of an episode (map from a list, countries, starts, opponent, delay) from a master seed and the episode's id by a versioned rule, one stream per purpose, independent of the order workers finish in, and reports the requested and the resolved setup.
+
+**Checkpoint** restores an exact state. `quick_save` / `quick_load` keep one in memory, as SC2 does; `save_state` returns bytes and `load_state` restores them.
+
+- Eligibility: server matches in the offline topology at first. Lockstep server matches follow once the in-process exchange's state can be saved with the rest. Live matches never, as loading a save is refused in a network match today (`app/persistence`).
+- A checkpoint is taken only at a committed frame with no step pending and no staged actions. It holds the `GameSnapshot`, every RNG cursor, commands sealed for later frames, the seats' interface state, the API's derived score and delivery counters, and the replay position.
+- Loading requires the same build, map, rules, seats and interface options. It is atomic and starts a new timeline epoch: pending requests are cancelled, observation and action ids of the old timeline are invalid, the replay forks instead of appending rewound frames, and each seat reads a fresh observation before it may act.
+- It must continue exactly: a test saves, plays N frames, loads, replays the same actions, and compares every hash and every observation. The stock load path may reseed streams for a loaded game; the API uses a snapshot kind that keeps them, or adds one.
+
+Phase 0 measured the reset ([results](#phase-0-results)): 0.27 to 0.32 s, nearly all of it rebuilding rules, theater and world. Checkpoint cost is measured with the checkpoint entry (phase 3).
+
+### 19. Multi-agent, built-in AI and observers
+
+- **Agent against built-in AI.** Computer seats use the game's AI at `Easy`, `Normal` or `Hard`, with any country. VERA's commander personalities become a launch-row option where the rules define them (the row has no such field yet). The AI is the game's, with whatever knowledge the game gives it.
+- **Agent against agent, and teams.** Several participants in one server process behind the decision barrier ([section 5](#5-time)). Teams, free-for-all and every mode work as the launch session defines them, up to the room limits of the map.
+- **Mixed.** Participants, computers, mod AI seats and observers in one match.
+- **Observers.** An observer connection has no house. It reads with the spectator viewer: the whole map where the match allows it, or one human player's view (`ActionObserverPlayerPerspective{player_id or everyone}`). `ActionObserverCameraMove`, `CameraFollowPlayer` and `CameraFollowUnits` move its camera; a followed unit that dies or leaves sight ends the follow. The game's camera has no distance to set. SC2's proto marks perspective and follow-units as unimplemented; here they are part of the protocol.
+- **Separate processes.** Two windowed games with `--api-listen` in one LAN or relay room are also agent against agent, in real time, over the game's own network. That is the SC2 arrangement and needs nothing more from the protocol.
+
+### 20. Playing the real game
+
+The same agent code that trained against `vera20k-server` plays the windowed game:
+
+1. **Offline Skirmish with a picture.** `vera20k --api-listen`, then `create_game` and `join_game` as on the server. The game draws the match; the API owns the clock in step mode or follows it in realtime.
+2. **Against a human on LAN or online.** A launcher starts both games into a room (`-SPAWN`, or the lobby); the agent's game was started with `--api-listen`. The operator's connection sends `join_game` with no `create_game` and takes the local player's seat, and only that seat ([section 2](#2-processes-and-transports)). The match is realtime at the room's speed with the room's command delay.
+3. **Watching.** An API observer in a room, or on a relay watch ticket, sees what a spectator sees.
+
+On the windowed game the simulation runs on its own thread ([simulation thread](../sim-thread.md)). The API reads the live world there between frames, never the presentation copy, and hands commands to the same local command path the input code uses.
+
+**Profiles.** A profile is a set of limits the *game* enforces on a seat, fixed when the seat joins and visible in `game_info`. Server matches may use either; a participant seat in a live match must use `fair` (`ProfileRequired`).
+
+| | `training` | `fair` |
+| --- | --- | --- |
+| Interfaces | any | spatial and interface, with the camera bounding what is read; raw unit details only for objects in the camera view, elsewhere what the radar shows |
+| Whole-map view, cheating layers, debug, checkpoints, action delay option | as `create_game` allows | refused |
+| Tags | creation serials | numbered per seat in the order first seen; replays and labels keep the game's serials |
+| Queries | all | placement, buildable, abilities and cursor action; no path or engage queries; static zone grids only |
+| Replay of the running match | admin only | not until the match has ended |
+| Actions | server cap only | budgets for actions per minute (sustained and burst), a minimum delay between an observation and the actions based on it, and camera moves counted as actions; values are [open question 7](#open-questions) |
+
+Each action names the `game_loop` of the observation it was based on, which is what the reaction delay is measured from; an action based on an observation older than the profile allows is refused `Stale` rather than applied late.
+
+**Automation in rooms.** In a live match an API seat is automation. It requires the room's "Allow automation" switch (`AutomationAllowed`), which every player's game agrees on through the personal-rules compatibility CRC. Without it `join_game` as a participant is refused (`AutomationNotAllowed`) and the player is told in the game. Offering the switch in the lobby is part of this work. The API seat's commands are ordinary local commands and nothing new crosses the network. A room still needs one build for every player, as today: a game of another build is refused at the build check as before, and a game rolled back to a build without the listener simply has no `--api-listen`. [Networking](../Networking.md) records this.
+
+**Deadlines.** In realtime the agent has one frame interval to answer if it wants to act on the next frame. A late action that is not stale is admitted at the frame that is open when it arrives; nothing is replayed in a burst. The server publishes per-seat latency and missed-frame counters.
+
+### 21. Rendered interface (optional)
+
+SC2's third observation is rendered pixels. Here it is optional and last: `InterfaceOptions.render` returns the tactical picture and radar as images from the windowed game's GPU readback (the path `--tactical-capture` uses), and spatial actions accept its pixel coordinates. The headless server answers `NotSupported`, and `pyvera`'s `ActionSpace.RGB` is available only against a windowed game. Nothing else in this plan depends on it.
+
+### 22. pyvera
+
+The package mirrors `pysc2` module for module, so that code and habits carry over.
+
+| `pysc2` | `pyvera` | Notes |
+| --- | --- | --- |
+| `env/environment.py` | same | `Base`, `TimeStep(step_type, reward, discount, observation)`, `StepType`; `reset`, `step`, `observation_spec`, `action_spec`, `close`, context manager; a `step` before the first `reset`, or after a last step, starts an episode and ignores its action |
+| `env/sc2_env.py` (`SC2Env`) | `env/vera_env.py` (`VeraEnv`) | arguments below |
+| `env/enums.py` | same | countries, difficulties, modes |
+| `env/base_env_wrapper.py`, `available_actions_printer.py`, `mock_sc2_env.py` | same | |
+| `env/run_loop.py` | same | `max_frames`, `max_episodes` |
+| `env/lan_sc2_env.py`, `remote_sc2_env.py`, `host_remote_agent.py` | `env/remote_env.py`, `host_remote_agent.py` | attach to a running game; launch rooms through `-SPAWN` |
+| `env/converter`, `converted_env.py` | same | [section 24](#24-converter) |
+| — | `env/gym.py` | Gymnasium and PettingZoo adapters |
+| `lib/protocol.py`, `remote_controller.py` | same | status-checked calls for every request; typed exceptions (`ConnectError`, `ProtocolError`, `RequestError`); connect timeout |
+| `lib/sc_process.py` | `lib/server_process.py` | launch, readiness, clean up of process, port and temporary files; owned process or attach |
+| `lib/run_parallel.py`, `portspicker.py` | same | |
+| `lib/features.py` | same | observation and action specs and transforms |
+| `lib/actions.py` | same | `FUNCTIONS`, `RAW_FUNCTIONS`, argument types |
+| `lib/units.py`, `upgrades.py`, `buffs.py`, `static_data.py` | `lib/units.py`, `buildings.py`, `superweapons.py`, `static_data.py` | generated per rules hash; no upgrades or buffs |
+| `lib/point.py`, `transform.py`, `named_array.py`, `colors.py`, `np_util.py` | same | plus cell ↔ tactical ↔ radar transforms |
+| `lib/renderer_human.py`, `renderer_ascii.py`, `video_writer.py` | same | pygame viewer: feature layers and raw view side by side, overlays, action history, help, pause, save replay, zoom, speed and step controls, video capture; mouse and keyboard play through the API |
+| `lib/stopwatch.py`, `metrics.py` | same | |
+| `lib/replay.py`, `lib/replay/*` | same | replay info readers, observation stream (also paired perspectives, variable strides, the terminal sample, an action-frame index), replay converter |
+| `lib/proto_diff.py`, `image_differencer.py` | same | test helpers |
+| `run_configs/` | same | finds the game binary, the game folder and builds by identity; replay and map paths |
+| `maps/` | same | registry with per-map defaults (players, episode length, `step_mul`, score index and multiplier); unknown and duplicate names are errors; [section 23](#23-maps-and-mini-games) |
+| `agents/` | `base_agent`, `no_op_agent`, `random_agent`, `scripted_agent` | scripted agents choose targets the way the game does (below) |
+| `lib/matchups.py` | none | target choice from the game's own threat scan, below |
+| `bin/` | below | |
+| `tests/` | [QA plan](#qa-plan) | |
+
+**Target choice (`lib/matchups.py`).** The game already decides, for every kind of unit, which targets a unit may attack, with which weapon, and which it prefers. Scripted agents and bots use that decision rather than a second formula of their own. The decision lives in these owners:
+
+- **Which weapon.** `What_Weapon_Should_I_Use @ 0x006F3330` and `GetWeapon @ 0x0070E140` (`sim/combat/combat_weapon.rs`). These give primary or secondary, the elite weapons, deploy fire, and an occupant's weapon in a garrison.
+  - A warhead with Verses 0 against the target's armor gives way to the other weapon.
+  - `NeverUse=` drops the secondary.
+  - A high-flying target takes the weapon whose projectile is `AA=yes`.
+  - Water targets follow `NavalTargeting=`; land cells follow `LandTargeting=`.
+- **Whether it may fire.** `GetFireError @ 0x006FC0B0` and its per-class overrides (`sim/combat/fire_error.rs`) check:
+  - air or ground by `AA=`/`AG=` (Kratos `AAOnly`), naval and land targeting, and range;
+  - cloak and sensors, and mind control, capture and bomb states;
+  - the target's other states.
+- **Which target it prefers.**
+  - Owners: `TechnoClass::Greatest_Threat @ 0x006F8DF0`, `Evaluate_Candidate @ 0x006F7CA0` and `Calculate_Threat_Score @ 0x0070CD10` (`sim/combat/greatest_threat.rs`).
+  - Before scoring, a candidate must pass:
+    - the passive-acquire gate on the selected warhead (Ares `Versus.<armor>.PassiveAcquire`);
+    - `Insignificant=`, `InvisibleInGame=`, `LegalTarget=` and movement zone;
+    - the house and mission masks;
+    - the fire-error probe.
+  - The score is 100000 plus five terms, each weighted by a coefficient of the scorer's type. Each coefficient defaults to the `[General]` key named after it with `Default` appended.
+    - its own warhead's Verses against the candidate's armor (`MyEffectivenessCoefficient`);
+    - the candidate's Verses against its armor, negative when the candidate already targets it (`TargetEffectivenessCoefficient`);
+    - the candidate's `SpecialThreatValue`, plus `[General] EnemyHouseThreatBonus` for an enemy house (`TargetSpecialThreatCoefficient`);
+    - the candidate's health ratio (`TargetStrengthCoefficient`);
+    - its distance beyond the selected weapon's range (`TargetDistanceCoefficient`).
+  - Fire suppression (`Supress=`, `[CombatDamage] FireSupress`) then halves the score near allied buildings.
+
+So the stock dog attacks infantry and nothing else. Its weapon is `BadTeeth` with warhead `ParasiteDog`, whose Verses are 100% for `none`, `flak` and `plate` and 0% for every vehicle and building armor. Every other unit's choice follows the same owners and its own rules, mods included.
+
+The plan:
+
+- **Expose the inputs.** Static data (section 14) adds, per type:
+  - the five coefficients, resolved with their `[General]` defaults;
+  - `SpecialThreatValue`, `ThreatPosed`, `GuardRange`, `NavalTargeting`, `LandTargeting`;
+  - the elite and occupant weapons;
+  - `Insignificant`, `LegalTarget`, `DetectDisguise` and passive acquisition.
+
+  Per weapon it adds `NeverUse` and the projectile's `AA`/`AG`. Per warhead it adds the Ares `Versus.*` ForceFire, Retaliate and PassiveAcquire flags.
+- **Expose the decision.** The `threat` query (section 15) answers for a batch of candidates with the game's own owners, under the seat's gate and a work bound.
+- **`lib/matchups.py`.**
+  - It ranks the visible enemies for each of the seat's units with one batched `threat` query per decision.
+  - It groups units by their chosen target, so a mixed army splits its fire the way each unit's Hunt scan would. The query scores with the Hunt scan (mask 0) whatever the unit's mission: the scan that looks at the whole map, not the Guard or Area Guard scan the unit may be running.
+  - Its static effectiveness table holds Verses both ways: what a type does to an armor, and what it takes back. It is built from the exposed data, for decisions the scan does not make, such as what to build against the enemy types seen. That table is labelled as derived from the rules, not as the game's decision.
+- **Agents.**
+  - `FocusFire` and the macro bot order each group at its best-ranked target.
+  - A unit the scan admits nothing for is not sent into the attack.
+  - With `--counters`, the macro bot weighs its production against the enemy types it has seen,
+    with the static table's damage per second per credit.
+  - Units an agent leaves alone keep the game's own auto-acquisition, which none of this changes.
+
+**`bin/` tools and what each produces.**
+
+| Tool | Output |
+| --- | --- |
+| `agent`, `agent_remote`, `play_vs_agent` | run an importable agent for a number of frames or episodes, with profiling; host and client halves for a room |
+| `play` | a person plays through `renderer_human`, or watches a replay from a chosen perspective, with optional video |
+| `replay_info`, `replay_version` | one replay's details, or a folder's as CSV; a recursive scan by build identity |
+| `replay_actions` | corpus statistics: action and unit histograms, invalid replays, crash reports |
+| `reencode_replays` | re-recorded replays through `start_replay` with `record_replay` |
+| `gen_actions`, `gen_data`, `gen_versions` | the function table as CSV and Python; static-data tables; the catalog of known builds |
+| `map_list`, `installed_maps` | the registry's maps and settings; the installation's maps (replaces `battle_net_maps`; nothing is downloaded) |
+| `valid_actions` | the action spec for given resolutions, with the flattened action count |
+| `benchmark_observe`, `benchmark_replay` | latency by interface and resolution; replay conversion throughput |
+| `compare_binaries` | observation and static-data differences between two builds |
+| `mem_leak_check`, `check_apm` | memory and CPU over episodes against a ceiling; the game's APM count against scripted action rates |
+| `run_tests` | test discovery |
+
+**`VeraEnv` arguments:** `map_name` (a name, a `Map`, or a list to draw from), `players` (`Agent(country, name)`, `Bot(country, difficulty, personality)`, each country a value or a list to draw from), `agent_interface_format` (one for all agents or one each; a raw `InterfaceOptions` is passed through unchanged), `discount`, `discount_zero_after_timeout`, `visualize`, `step_mul`, `realtime`, `save_replay_episodes`, `replay_dir`, `replay_prefix`, `game_steps_per_episode`, `score_index`, `score_multiplier`, `random_seed`, `whole_map_view`, `ensure_available_actions`, `version`, and the match options of `create_game` (`game_mode`, `options`, `mod`, `topology`, `profile`). A value given to `VeraEnv` wins over the map's default. `battle_net_map` has no counterpart. The environment also exposes `game_info`, `static_data`, `send_chat_messages`, `save_replay` and the realtime delay histogram, as `SC2Env` does.
+
+**`AgentInterfaceFormat`:** `feature_dimensions`, `rgb_dimensions`, `raw_resolution`, `action_space` (`FEATURES`, `RGB`, `RAW`), `camera_viewport`, `use_feature_units`, `use_raw_units`, `use_raw_actions`, `max_raw_actions`, `max_selected_units`, `use_unit_counts`, `use_camera_position`, `show_cloaked`, `show_placeholders`, `action_delay_fn` (a per-action delay in frames, applied by holding the action back in step mode), `send_observation_proto`, `crop_to_playable_area`, `raw_crop_to_playable_area`, `allow_cheating_layers`, `add_cargo_to_units`. No counterpart: `show_burrowed_shadows` (a tunnelling unit's surface ripple is drawn by the game and reported as its movement layer) and `hide_specific_actions` (there are no specific and general ability ids to choose between).
+
+**Observation keys.** Axis conventions follow `pysc2`; names, widths and contents are this game's and are pinned, with dtypes, in `features.py`. `n` is variable.
+
+| Key | Shape | Content |
+| --- | --- | --- |
+| `game_loop`, `map_name` | (1), (0) | |
+| `player` | (k) | house, credits, power output, power drain, low power, radar online, tech level, counts, idle harvesters, idle factories |
+| `score_cumulative` | (k) | the fields of [section 13](#13-results-score-and-rewards), `Score.score` first |
+| `score_by_category` | (c, 2) | owned, killed and lost value; units and structures |
+| `score_by_vital` | (3, 1) | damage dealt, taken and repaired; health is the only vital |
+| `available_actions`, `last_actions`, `action_result`, `alerts` | (n) | `action_result` holds late errors, as in `pysc2`; raw mode has no `available_actions` |
+| `single_select`, `multi_select`, `cargo` | (n, 7) | type, relation, health, health max, rank, cargo, build progress |
+| `cargo_slots_available`, `control_groups` | (1), (10, 2) | |
+| `build_queue`, `production_queue` | (n, 7), (n, 3) | the selected factory's queue; every factory kind's item, progress and queued count |
+| `sidebar`, `superweapons`, `superweapon_timers` | (4, n, k), (n, k), (n, 3) | |
+| `feature_screen`, `feature_minimap` | (planes, y, x) | |
+| `rgb_screen`, `rgb_minimap` | (y, x, 3) | windowed game only |
+| `feature_units`, `raw_units` | (n, k) | columns pinned in `FeatureUnit`: every unit field of section 7 the gate admits, plus `is_selected`, `is_on_screen`, screen `x`, `y`; only raw rows carry tags |
+| `feature_effects`, `raw_effects`, `radar_events` | (n, k) | |
+| `unit_counts` | (n, 2) | |
+| `camera_position`, `camera_size` | (2) | |
+| `home_country_requested`, `away_countries_requested` | (1), (n) | several opponents, unlike SC2's one |
+| raw grids of section 7 | (y, x) each | cell frame |
+| `_response_observation` | callable | with `send_observation_proto` |
+
+SC2's `upgrades` and `radar` rings have no counterpart.
+
+**Actions.** `FUNCTIONS` (spatial and interface) and `RAW_FUNCTIONS` are id- and name-indexed with typed arguments: `screen`, `minimap`, `screen2`, `control_group_act`, `control_group_id`, `select_point_act`, `select_add`, `select_unit_act`, `select_unit_id`, `sidebar_tab`, `cameo_id`; raw: `world`, `unit_tags`, `target_unit_tag`. Both have `no_op`. There is no `queued` argument: queuing is the plan functions. Function families:
+
+| Family | Functions |
+| --- | --- |
+| Context click | `Smart_screen`, `Smart_minimap`; raw `Smart_pt`, `Smart_unit` once the seat interface exists |
+| Orders | `Move`, `Attack`, `AttackMove`, `ForceFire`, `Guard`, `GuardArea`, `Stop`, `Scatter`, `Deploy`, `Enter`, `Capture`, `PlantC4`, `Harvest`, `Unload`, each as `_quick`, `_screen`, `_minimap` where it takes a point, and raw `_quick`, `_pt`, `_unit` |
+| Production | per type: `Build_<Type>_quick`, `Hold_<Type>_quick`, `Cancel_<Type>_quick`, `Place_<Type>_screen`; `TakeProduct_quick`; `Rally_screen`, `Rally_minimap`; `SetPrimary_quick`; `Sell_quick`, `Repair_quick`, `SetOnline_quick` |
+| Superweapons | per type: `Launch_<SuperWeapon>_screen`, `_minimap` |
+| Selection and groups | `select_point`, `select_rect`, `select_control_group`, `select_unit`, `select_type`, `select_combatants`, `select_next`, `select_previous` |
+| Interface | `sidebar_tab`, `sidebar_scroll`, `cameo_click`, `toggle_mode`, `plan_node`, `plan_commit`, `plan_delete`, `move_camera`, `diplomacy`, `cheer`, `beacon` |
+
+Per-type functions are generated from static data, with ids frozen for a rules hash. Where SC2's families map onto something the game has, the game's own input is used: morphing is `Deploy` and `UndeployBuilding`, a harvester's return is `Enter` on a refinery, and a building upgrade is placed like a building. SC2's patrol, hold position, halt, lift and land, burrow, research, cloak toggles, load-all and unload-one have no counterpart; `Guard` and `GuardArea` are the game's nearest to hold and patrol and are not the same.
+
+### 23. Maps and mini-games
+
+- **Melee maps** are the installation's: `available_maps` lists them with player counts and modes, and the registry names them by file. None is redistributed. There are no ladder pools to pin.
+- **Synthetic maps** (`Flat32` … counterparts) come from the existing map writer and are committed: they are ours.
+- **Random maps** come from the game's generator with a seed, for training on maps never seen twice.
+- **Mini-games** are small maps with an embedded simulation module that spawns the scenario, keeps the score, respawns and ends the episode. The seven below are this game's targets, shaped after `pysc2`'s documented definitions; they are not claimed to be equivalent tasks. Times are game seconds (15 frames each). Unit choices are provisional and tuned in phase 3 so that a scripted agent beats a random one by a wide margin; scripted and random scores are published as baselines.
+
+| Mini-game | After `pysc2`'s | Setup | Score | Ends |
+| --- | --- | --- | --- | --- |
+| `MoveToBeacon` | MoveToBeacon | one GI; a marked cell | +1 each time the GI reaches the mark, which then moves | 120 s |
+| `CollectCrates` | CollectMineralShards | two GIs; 20 crates | +1 per crate; a new 20 when all are taken | 120 s |
+| `FindAndDefeatDogs` | FindAndDefeatZerglings | three GIs, 25 attack dogs, shroud on; with a camera interface the camera matters | +1 per dog, −1 per GI lost | 180 s, or all GIs dead |
+| `DefeatRhinos` | DefeatRoaches | nine GIs against four heavy tanks | +10 per tank, −1 per GI lost; when all tanks die, five more GIs and four new tanks, survivors moved back and not healed | 120 s, or all GIs dead |
+| `DefeatConscriptsAndTerrorists` | DefeatZerglingsAndBanelings | nine GIs against six conscripts and four terrorists | +5 per kill, −1 per GI lost; when all enemies die, four more GIs and a new wave, survivors moved back and not healed | 120 s, or all GIs dead |
+| `CollectOre` | CollectMineralsAndGas | a refinery, miners, a construction yard | credits collected | 300 s |
+| `BuildGIs` | BuildMarines | a construction yard, power, credits; restricted actions | GIs built | 900 s |
+
+  Ones only this game has, added after the seven: `CaptureTechBuildings` (engineers), `GarrisonAndHold`, `PlaceBaseDefense` (placement and build area), `SuperweaponTiming` (charge and target). `NavalLanding` and `BridgeChoke` need water, cliffs and bridges, which the map writer cannot produce yet: they wait for the writer to grow or for hand-made maps.
+
+### 24. Converter
+
+The converter turns an `Observation` into fixed-shape tensors and tensors back into actions, configured once per episode by a settings message, with the two modes `pysc2`'s has:
+
+- **Raw mode**: `entities[N, F]` with `entity_valid[N]` and per-field validity, padded to a configured maximum in a fixed order (own actionable, other visible, own cargo, each by tag; then snapshots by cell); the player vector; minimap-frame and cell-frame layers; masks for function, value, unit selection and target; actions as (function, delay, unit selection as row pointers with an end marker, target unit as a row pointer, world position). An optional camera mode limits entities to a virtual camera, as `pysc2`'s raw converter can.
+- **Visual mode**: screen and minimap feature layers (not RGB), the interface panels, `available_actions`, and actions as (function, arguments, delay), where arguments include screen or minimap points and the non-point arguments of interface functions.
+
+Rules:
+
+- The settings message fixes every width: `N`, `F`, selection length, layer list and resolution, vocabulary sizes, which privileged outputs exist. Specs are computed from settings alone. Each output has a pinned dtype, shape, padding value, unknown value and mask polarity (1 means allowed).
+- `delay` is the number of frames until the agent wants its next observation, as in `pysc2`; it is not execution latency.
+- Tags stay outside model inputs. Row pointers are valid only against the observation they were produced from, and the converter refuses others.
+- Type ids are mapped from rules IDs to a versioned vocabulary file with an unknown entry. A shard and a checkpoint record the converter version, settings, vocabulary and rules hash they were made with, and loading refuses a mismatch.
+- Privileged inputs for a critic (the opponent's observation, whole-map view) are separate, named outputs, never part of the actor's signature.
+- Overflow beyond `N` is reported (`dropped_entities`), a label that points at a dropped row is masked, and for imitation data the share of labels that survive the cap is measured before a cap is chosen. Nothing in the format requires attention over all pairs of 20,000 entities.
+- It also emits the supervised target for replay data, and can force a recorded action and delay when re-running an episode.
+
+Legality and visibility are decided in the game; packing, normalization and vocabulary mapping in the Rust converter; batching and model transforms in the trainer. `converted_env.py` wraps it as a `dm_env` environment with per-agent converters and the turn bookkeeping for several players.
+
+### 25. Training facilities
+
+Built in two stages, so that nothing is engineered before it is measured.
+
+**First stage, with the raw environment (phase 3 onward).** One game process per actor over the WebSocket, one simulation thread each; a subprocess vectorized environment; a scripted macro bot through raw actions; PPO on mini-games and against built-in AI; a fixed evaluation ladder; episode logs with build identity, rules hash, map digest, seed, resolved setup, profile and converter settings; a watchdog that replaces a crashed or hung game process and discards its episode rather than inventing a result.
+
+**Second stage, where measurements call for it.**
+
+| Facility | Content |
+| --- | --- |
+| Transport | the in-process transport and shared-memory observations, if the socket and serialization show up in the profile; one match per process until construction's process-wide state is gone ([finding 10](#findings)) |
+| Inference | batched on the accelerator with a bounded wait; each trajectory records the policy version that produced it |
+| Learner | queues with back-pressure from actors; policy lag reported |
+| Opponents | built-in AI at each difficulty and country; scripted agents; frozen checkpoints; other learners |
+| Self-play and league | matchmaking over a versioned pool of checkpoints (prioritized fictitious self-play), main agents and exploiters, payoff tables, Elo and TrueSkill |
+| Imitation learning | replay corpus → filters (startup present, verifies, complete, labels supported) → `replay_actions` statistics → converted shards split by match, not by frame → supervised pretraining |
+| Reference agents | an entity-list policy (transformer over units, pointer heads for unit and target selection, spatial head); a spatial policy over feature layers |
+| Algorithms | supervised learning and a V-trace actor-learner beside PPO; the environment is framework-neutral |
+| Evaluation | maps × countries × built-in difficulties × seeds with swapped starts and held-out maps; frozen policies; the topology and profile the agent trained in; win rates with intervals computed over matches; ties, time limits and failed episodes counted separately; mini-game score tables against the published baselines |
+| Measurement | frames, decisions and samples a second; queue, serialization and inference latency percentiles; reset time; CPU and memory per worker |
+
+### 26. Determinism, safety and performance
+
+- **Reading never writes.** Building an observation, answering a query or attaching a client changes no simulation state. A test plays the same seed and actions with and without observations requested and compares every periodic hash.
+- **Actions are commands.** Everything that changes the match enters as a command or a recorded service input. That is what makes API matches replay.
+- **Process faults.** A failed frame (`FrameAdvanceError`) ends the match with an error status and keeps the process and the replay.
+- **Threads.** A training process runs one match on one simulation thread. Two matches in one process are not relied on: nothing shows it works yet, and construction shares process-wide state ([finding 10](#findings)).
+- **Budgets, to measure.** Phase 0 recorded the first baseline on the development machine: frames a second headless with one seat and one to seven computers, and reset time with the archives kept ([results](#phase-0-results)). Observation build time per seat for raw, spatial and interface, checkpoint save and load, memory per worker, and the targets for all of these are set as their code lands, starting with phase 3. The 20,000-unit, 30-house match must still answer observations within a stated share of its frame time. These are benchmark runs, made when asked for.
+- **Idle cost.** With no client attached the listener does nothing per frame and the simulation allocates nothing for it.
+- **Builds.** The API crate is not part of the browser build; a change beside it keeps the [wasm check](../wasm.md#checks).
+
+### 27. Engine work by owner
+
+What the game itself needs, grouped by the owner that changes. Each line is one or more chains in the sense of AGENTS.md.
+
+| # | Owner | Change |
+| --- | --- | --- |
+| E1 | new `vera20k-api` crate | messages, state machine, roles, listener, `vera20k-server` |
+| E2 | launch and session (`skirmish_launch`, `scenario_session`, `headless_scenario`) | lockstep sessions with an in-process exchange; launches with no local player; the commander-personality row field; fog planes for an observed computer house |
+| E3 | order table (`sim::ext_modules` orders, appendix 8.3) | an order entry for a host caller; the proposed rows and the residuals of section 8; target readability at issue |
+| E4 | command step (`sim/world/command_schedule.rs`, `frame_effects.rs`) | per-command outcomes with reasons for any consumer |
+| E5 | read gate (`sim::ext_modules::{client_reads, props}`, appendix 7) | bulk export under the gate; new properties of section 7; the `screen` class, each field with its draw site; the unimplemented house properties; the superweapon timer list for a viewer; the Fog of War difference |
+| E6 | announcements and radar events | a core per-viewer filter used by the client and the API; a house on `RadarEventRequest` |
+| E7 | pathfinding, superweapons, targeting | read-only path length, target-legality and engage queries |
+| E8 | replay (`sim::replay`) | build identity and topology in the header; host actions as recorded service inputs, with a one-house map reveal; the interface track; blueprints without a local player; loading with mod and data settings; a public load from a replay start |
+| E9 | process assets and loading | a core owner for the asset manager, native rules owner, mod and INI-root selection and the rules digest, shared by the app and the server (today `app::process_assets`, `app::rules_parts`); production headless loading of mods and launch settings; the per-digest load cache; per-load map-source and diagnostics state; checkpoints that keep RNG streams |
+| E10 | seat interface (new core module) | section 10, part by part, with the client migrated; a `ControlProjection`, Planning Mode builders and commit for any seat |
+| E11 | spatial rasterizer (API crate) | section 11 |
+| E12 | client (`app`) | `--api-listen`, servicing on the simulation thread, API-owned stepping in offline matches, the lobby's "Allow automation" switch, the opt-in interface track for the local player, the debug-draw overlay |
+| E13 | tools | `tools/api_proto`; mini-game maps on `tools/scale_map`; the writer's water, cliffs and bridges if the later mini-games are wanted |
+
+### 28. Project contract
+
+- Work happens on `feature/<topic>` branches from `origin/main`, one chain per PR, with focused regression tests and, for gameplay or online changes, the critic review.
+- Game behavior does not hide behind a build feature. The listener is in every desktop build and switched on at run time; it changes nothing a match plays.
+- Nothing the API adds changes what a match plays, so nothing new enters the rules digest. The one setting that matters between players, automation, is already in the personal-rules CRC.
+- New simulation logic (queries, properties, moved interface decisions) cites the native function it ports or the Rust owner it moves from. Moved code keeps its citations.
+- New state has one owner: the seat interface owns interface state; the server's score bookkeeping is derived and says so; the simulation gains no state that only one player's game knows.
+- Table rows the API needs are proposed to RFC 0001's tables, so client modules and the API share them.
+- Documentation: `docs/api/protocol.md` (the protocol), `docs/api/environment.md` (observations and actions, the `pysc2` `environment.md` counterpart), `docs/api/mini_games.md`, and updates to [Networking](../Networking.md) and RFC 0001's appendix.
+
+## Parity matrix
+
+Every capability of the two reference projects, and what answers it here. "None" means the game has no such concept.
+
+| SC2 / pysc2 capability | Here | Phase |
+| --- | --- | --- |
+| WebSocket endpoint, protobuf `Request`/`Response`, ids, ordered execution, status on every response, error and warning strings | section 2 | 1 |
+| State machine and legal requests per status | section 3, with its differences listed | 1 |
+| `create_game`: local map, map bytes, Battle.net cached map | installed map, path, bytes, random-map options; no online map cache | 1 |
+| Player setup: participant, computer, observer; race; difficulty; AI build; name | plus country, color, start, team, mod AI seat, personality; AI build: none | 1 |
+| `disable_fog`, `random_seed`, `realtime` | `whole_map_view`, `random_seed`, `realtime` | 1–2 |
+| `join_game`: race, observed player, interface options, ports, host ip, player name | seat token, observed player, options, name; ports and host ip: none | 1, 8 |
+| `restart_game` (with `need_hard_reset`), `leave_game`, `quit` | restart always rebuilds or restores, no hard-reset flag | 1 |
+| `game_info`: map, mods, players, `StartRaw`, options | sections 3, 7 | 1–2 |
+| `step` with count; synchronized stepping of several clients | the decision barrier | 1, 4 |
+| `observation` with `disable_fog` and realtime `game_loop` | section 5; per-request fog override: none, it is a join option | 1, 8 |
+| `PlayerCommon` (minerals, vespene, food, workers, idle workers, army, larva, warp gates) | credits, power, tech level, counts, idle harvesters and factories; vespene, food, larva, warp gates: none | 2 |
+| Raw `Unit`, every field | section 7; shields, energy, buffs, add-ons, burrow, hallucination, blips, radius, order progress: none; missions, rank, garrison, disguise, mind control, timed states, movement layer, sub-cell: added | 2 |
+| `MapState` visibility, creep | visibility, ore, overlay, radiation, terrain changes; creep: none | 2 |
+| `Event` dead units; `Effect`; `RadarRing`; `PowerSource` | events, effects; radar rings and power sources: none | 2 |
+| `PlayerRaw` camera, upgrades | camera, production, superweapons, timers; upgrades: none | 2 |
+| Raw unit command with ability, target, `queue_command` | order table; Planning Mode as `Plan` | 2; plan 5 |
+| Raw camera move; autocast toggle | camera move; autocast: none | 5 |
+| Chat action, chat received | same | 4 |
+| `ActionResult` (214 codes), immediate results and late errors | section 9 | 2 |
+| Actions echoed in observations with their loop | same, with `action_id` | 2 |
+| `RequestData` abilities, units, upgrades, buffs, effects | units, weapons, warheads, superweapons, abilities, effects, enums; upgrades, buffs: none | 2 |
+| `stableid.json`, `buildinfo/versions.json` | generated tables per rules hash; build identity | 3 |
+| `RequestQuery` pathing, abilities, placement, ignore resources | plus buildable, engage, superweapon target, cursor action | 2, 5 |
+| `RequestDebug` draw, create, kill, set value, game-state cheats, end game, set score, test process | section 16 | 3 |
+| `map_command` | message to the map module | 3 |
+| `quick_save`, `quick_load` | same, plus `save_state`, `load_state` | 3 |
+| `save_replay`, `replay_info`, `start_replay` (path, bytes, map override, observed player, record) | section 17 | 4 |
+| Replay versions and binaries by version | build identity check; `run_configs` picks the build | 4 |
+| `available_maps`, `save_map` | same, plus `generate_map` | 1 |
+| `ping` | same | 1 |
+| Observer actions: perspective, camera move, follow player, follow units | section 19 | 4 |
+| Feature layers, screen and minimap | section 11 | 6 |
+| Spatial actions: unit command, camera move, select point (four modes), select rect | section 11 | 6 |
+| UI observation: control groups, single, multi, cargo, production panels | section 12, plus sidebar and timers | 5 |
+| UI actions: control groups (with steal), select army, idle worker, larva, warp gates, multi panel, cargo unload, production cancel by index, autocast | section 12; steal, army, idle worker, larva, warp gates, unload one, cancel by index, autocast: none | 5 |
+| Rendered RGB interface and RGB actions | optional, windowed game only | 9 |
+| `Score` with details | section 13 | 3 |
+| `SC2Env`, `AgentInterfaceFormat`, `TimeStep`, specs | section 22 | 3, 6 |
+| `FUNCTIONS`, `RAW_FUNCTIONS`, argument types, `available_actions`, general and specific abilities | section 22; a command is general, its value specific | 3, 6 |
+| `step_mul`, episode length, score index and multiplier, discount, action delay | same | 3 |
+| `run_loop`, agents (base, no-op, random, scripted) | same | 3 |
+| Mini-games with defined scores and baselines | section 23 | 3 |
+| Map registry, melee and ladder maps | registry over installed, synthetic and random maps; ladder pools: none | 3 |
+| `renderer_human`, `renderer_ascii`, video writer | same | 6 |
+| Remote and LAN environments, host and remote agent, play against agent | sections 19, 20 | 8 |
+| Converter, converted environment, replay converter | section 24 | 7 |
+| Replay observation stream, replay tooling, benchmarks, leak check, APM check, binary comparison | section 22 `bin/` | 4, 7 |
+| Linux headless package | `vera20k-server` | 1 |
+| Test suite | QA plan | every phase |
+
+## QA plan
+
+The tests that define done. Rust tests follow the repository's rules (focused, through production code, retail data where INI values decide); Python tests mirror `pysc2/tests`.
+
+| Test | Property |
+| --- | --- |
+| `protocol_error_test` | wrong status, wrong role, malformed and oversized messages, unknown ids: typed errors with distinct exception classes, state unchanged, process alive; `save_replay` refused when not recording |
+| `authorization_test` | each role and profile against each request, including `save_replay` during a match; a seat cannot read or command another; a slow client is dropped |
+| `ping_test`, `versions_test` | version, build identity, rules hash reported and consistent; repeated pings; every build `run_configs` knows creates, joins and steps |
+| `determinism_test` | same seed and actions → same hashes across runs; with and without observations; step sizes 1 and N; permuted arrival order between seats |
+| `timing_test` | frame progression (phase 1); the tables of section 5 for each topology: admission, dispatch, echo and first effect frames, with and without delay (phase 2) |
+| `visibility_test` | a seat's observation never contains an object the gate hides: shroud, fog, cloak with and without sensors, disguise, mirage, submerged, in transport; compared against the whole-map view |
+| `paired_world_test` | two matches differing only in hidden state: observations and query answers equal under `fair`, and under `training` apart from its named residuals; a target that leaves sight, dies or changes owner between decision and dispatch |
+| `gate_consistency_test` | every exported property, before profile transformation, equals `client_reads::get` for the same viewer |
+| `obs_spec_test`, `obs_test` | exact keys, shapes and dtypes, also for agents with different formats and for passed-through options; layer and list values for placed units; snapshots; effects; camera and action delay |
+| `dummy_observation_test` | a fixture builder for observations with partial overrides, used by the feature tests |
+| `actions_test`, `general_actions_test` | every function encodes and executes; it decodes to itself where the command keeps its arguments, and to its canonical form where it does not (section 17); mixed selections dispatch each unit's own form |
+| `order_table_test` | every command row: admitted, executed, refused with each reason; row 15 refused `NotSupported`; duplicate and foreign tags |
+| `replay_obs_test` | replay observations and actions equal the live match's, frame for frame, modulo the named limits |
+| `replay_verify` | an API match's replay passes `vera20k --replay-verify`; one with debug commands too; one with no local player |
+| `multi_player_test`, `multi_player_env_test` | several seats: the barrier with equal and unequal steps, nobody stepping, a seat eliminated mid-step, a disconnect, a repeated step behind a pending one, assigned ids, repeated join and leave, mixed interface formats |
+| `observer_test` | an observer watches an AI match to its result while the admin steps it |
+| `debug_test` | create, kill, set values, credits, end game, in one ordered batch |
+| `checkpoint_test` | quick save and load, state bytes round trip, exact continuation of hashes and observations with delayed commands pending, timeline epoch invalidation |
+| `step_mul_override_test`, `render_test` | step spacing, the first step's ignored action; negotiated formats, layer dimensions and non-empty content |
+| `spatial_golden_test` | sample points, bundle ties, clicks against the pick, cliffs, bridges over ground, a fallen bridge, low resolution, the stale-camera refusal |
+| `random_agent_test`, soak | random actions over random formats, maps and players: no crash, no refusal the table cannot explain |
+| `easy_scripted_test` | scripted agents reach the published mini-game scores in raw, spatial and feature-unit variants, in the expected number of steps |
+| `matchups_test` | on the retail rules: the `threat` query's best admitted candidate is the live Hunt scan's pick, and asking changes no state hash; a dog's scan admits infantry and refuses a tank; the static table's values match the rules' Verses; a scripted mixed force sends no dog at the tank (`greatest_threat::tests::the_threat_query_picks_what_the_live_hunt_scan_picks`, `session::tests::a_dogs_own_scan_admits_infantry_and_refuses_a_tank`, `pyvera/tests/test_matchups.py`) |
+| `host_remote_agent_test` | agent in a windowed game against built-in AI and against another agent, both seat orders, clean teardown |
+| `keyboard_catalog_test` | every catalog command is an action or listed as presentation-only |
+| `seat_interface_parity` | recorded player input produces the same commands through the client before and after each extraction |
+| `converter_test`, `replay_converter_test` | specs from settings alone, action round trips, delays, masks, overflow counts, pointers refused against another observation, pre-action alignment, same-frame actions |
+| `scale_test` | 20,000 units: observation time within budget |
+| `mem_leak_check`, `benchmark_observe`, `benchmark_replay` | memory flat over episodes; throughput recorded |
+| wasm check | the browser build compiles |
+
+## Phases and acceptance
+
+Each phase ends with something that runs. Raw-mode training is possible from phase 3.
+
+| Phase | Content | Accepted when |
+| --- | --- | --- |
+| 0. Foundations | The in-process lockstep exchange and its send policy, pinned against a two-process LAN match by hash; what a reset repeats, measured; baseline timings; checkpoint continuation; the remaining open questions | Results written into this RFC, including the lockstep timing table. [Written](#phase-0-results); the exchange with its comparison is carried to phase 4, and the checkpoint continuation test and the budget targets to phase 3, where their code is built |
+| 1. Protocol and server | E1, the start of E9; lifecycle requests; roles; one participant against computers; `game_info`, `ping`, maps; `remote_controller`, `server_process`, `run_configs` | A no-op agent plays a Skirmish against Easy AI to its result, headless, twice, with equal hashes. [Built](#phase-1-as-built) |
+| 2. Raw interface | E3 to E7; sections 6 to 9, 14, 15 without the click queries, `Plan` and `raw_affects_selection` | `timing_test`, `visibility_test`, `paired_world_test`, `gate_consistency_test`, `order_table_test` pass; a scripted raw bot builds a base and wins against Easy AI |
+| 3. Python environment (raw) | `VeraEnv`, specs, `RAW_FUNCTIONS`, agents and their damage-effectiveness target choice (`lib/matchups.py`), the `bin` tools that need no replay or renderer, score, debug with recorded service inputs, checkpoints, the seven mini-games in raw mode and their baselines; the first stage of section 25 | `pysc2`-style agents run; `matchups_test` passes; scripted mini-game scores published; a small learner improves on `MoveToBeacon`; a restored checkpoint continues to the same hash at every frame as the match it was taken from |
+| 4. Many seats and replays | E2; the barrier, observers, chat; the rest of E8; `save_replay`, `start_replay`, `replay_info`; the raw label contract; replay tools | `multi_player_test`, `replay_obs_test`, `replay_verify` pass; replays convert to raw samples; a two-process LAN match's replay driven through the exchange reaches its recorded hashes |
+| 5. Seat interface | E10 part by part; interface observations and actions; `Plan`; `abilities` and `cursor_action` queries; `raw_affects_selection`; the interface track | `seat_interface_parity` for every part; `keyboard_catalog_test`; the windowed game plays unchanged |
+| 6. Spatial interface | E11; layers, spatial actions, `FUNCTIONS`, human renderer; the camera variants of the mini-games | Every test of the QA plan for capabilities through this phase passes (converter, live-match and RGB cases run at their own phases); a person plays a match through `renderer_human` |
+| 7. Converter and training | Section 24 and the second stage of section 25; raw mode after phase 4, visual mode after phase 6 | Imitation pretraining from a scripted corpus and self-play fine-tuning run end to end; the evaluation ladder reports |
+| 8. The real game | E12; realtime | 8a, after phase 4: a raw agent plays an offline Skirmish in the windowed game. 8b, after phase 6: an agent under the `fair` profile plays a human over LAN in a room that allows automation, and a room that does not refuses with a message |
+| 9. Rendered interface | Section 21 | Optional |
+
+### Phase 1 as built
+
+Protocol 0.1 ([`docs/api/protocol.md`](../api/protocol.md)) is the part of sections 2 to 5 and 13 that one seat against computers needs: `ping`, `available_maps`, `save_map`, `create_game`, `join_game`, `restart_game`, `leave_game`, `quit`, `game_info`, `step`, `observation` (frame and results) and `debug.state_hash`. The numbers of every later request kind are reserved. A setup with more or fewer than one participant, or with an observer, is refused with `UNSUPPORTED_PLAYER_SETUP` until the lockstep topology lands (phase 4).
+
+| Part | Where | Note |
+| --- | --- | --- |
+| Protocol | `api/proto/vera20k_api/api.proto` | Generated Rust and Python are committed; `python -m tools.api_proto --check` |
+| Server library | `api/` (`vera20k-api`): `launch` (setup to the Skirmish screen's launch), `session` (the match and each request), `server` (listener and roles) | Depends on `vera20k-core`, `prost`, `tungstenite`, `getrandom`, `log` |
+| Headless server | `vera20k-server` | One match at a time; the session runs on its own thread with the game's stack size |
+| Engine seams | `headless_scenario::load_with_launch_in` (start of E9); `ScenarioSession::outcome_request` made public | The loader with a caller-held `AssetManager`, so a server opens the archives once; the current house's admitted result, which stays after the game clears the house's win flag |
+| Python | `sdk/python`: `vera20k_api`, `pyvera.lib.{protocol, remote_controller, server_process}`, `pyvera.run_configs`, `pyvera.bin.{noop_match, timing}`, tests under `pyvera/tests` | `portspicker` waits for the many-server runs that need it: a server takes port 0 and reports its port |
+
+Acceptance: `python -m pyvera.bin.noop_match --map XMP29U2.MAP --seed 1 --repeat 2` plays "The Alamo" against one Easy computer with a seat that only steps. The computer destroys it at frame 13,481 both times, with the same state hash; the same holds on two servers (`--new-server-each-time`).
+
+What implementing changed in the plan:
+
+- **`generate_map` and random-map setups wait for E9.** The generator is in core, but everything that prepares its inputs (`app::random_map_file`, the start staging in `app::loading`, the process asset owner) is in the client. The field numbers are reserved.
+- **E2 moves to phase 4.** Phase 1 was planned with E2 (lockstep sessions with an in-process exchange, launches with no local player). One seat against computers needs neither: the Skirmish launch has its local player. E2 is built with the many-seat work that uses it.
+- **A Skirmish stops at the seat's result.** Offline, the game decides the match for its one player (`MPlayer_Defeated`'s completion flags the current house only), so the computers left standing are reported `RESULT_UNDECIDED`. With one opponent a client may read that as the opponent's win; with several it is not decided.
+- **End reasons are coarse for now**: `END_REASON_GAME` and `END_REASON_LOOP_LIMIT`. Section 13's finer reasons (elimination, trigger, module, resignation) need a source the simulation does not record yet; they arrive as added enum values.
+- **Realtime pace.** The windowed game paces an offline Skirmish in its own client loop. The headless server uses the frame rate the Game Speed gives a network match (`net::lockstep::frame_rate_for_game_speed`).
+- **Status is the server's, not the connection's**: one server holds one match, and every connection reads the same status.
+- **Random rows** are resolved by the setup screen's own state machine (`skirmish_launch::ShellRandomAssignmentState`, the port of `ProcessRandomAssignments @ 0x0069B8C0`) from a stream seeded by the match seed and a constant, so the seed alone fixes them. Cooperative, which draws countries by campaign progress in the client, is not offered.
+- **Build identity** in `ping` and `game_info` is the game version and the protocol version. The network build hash is computed by the client crate's build script and is not known to the server; a replay header's build identity (E8) needs it moved or recomputed.
+
+### Phase 2 as built
+
+Protocol 0.2 adds the raw interface to the one-seat Skirmish: `action`, `data` and `query`;
+observations with the seat's house, objects, map state, snapshots, effects, projectiles and
+numbered reports; `start_raw` in `game_info`; `allow_whole_map_view` and `action_delay_frames`.
+Its messages are in `api/proto/vera20k_api/raw.proto`.
+
+| Part | Where | Note |
+| --- | --- | --- |
+| Observation | `api/src/raw/{observe,player,map,effects,start}.rs` | Every object, other-house and cell value through `client_reads` with the seat's view; the seat's own house and sidebar from the engine's owners |
+| Actions and results | `api/src/raw/{act,ledger,reports}.rs`, `session.rs` | Issue checks through `check_client_order`; sealed by the next step for F+1+D; per-command verdicts from the receiver |
+| Events and alerts | `api/src/raw/{events,alerts}.rs` | RFC 0001's forwarded `SimEvent`s through the moved player filter; announcements through the moved per-viewer filter |
+| Data and queries | `api/src/raw/{data,query}.rs` | Tables from the parsed rules; queries through the game's own owners |
+| Python | `pyvera.lib.remote_controller` (`act`, `actions`, `data`, `query`), `pyvera.agents.scripted_raw`, `pyvera.bin.raw_bot_match` | The scripted bot wins 6 of 7 seeds tried on "The Alamo" against Easy AI, Allied and Soviet |
+
+Engine work, by owner:
+
+| # | Change |
+| --- | --- |
+| E3 | Rows 28 `SetOnline`, 29 `ArchiveObject`, 30 `CancelAllProduction`, 31 `CycleProducer` added to RFC 0001's table; `type_ref` public for the API's value encoding |
+| E4 | `FrameEffects::with_command_outcome`: every command the receiver executes, whether a player sent it, and its `CommandRefusal` (`apply_one_due_command`) |
+| E5 | 26 `own` object properties (IDs 235 to 260) and the `Armor` name kind; `ClientOutbox::player_events`, the per-player `SimEvent` filter, moved from the client; `client_reads::cell_in_sight` |
+| E6 | `sim::announcements`: whether a house's player hears an announcement, moved from `sound_dispatch.rs` and `eva_producers.rs`; `RadarEventRequest.house` where the producer names one |
+| E7 | `Simulation::engage_check_for` (one owner with the `Engage` property) and `path_length_for` (`FootClass::Find_Path`'s search without writes) |
+| Other | `FactoryRegistry::strip_visits`: the sidebar strip a seat without a window lends; the diplomacy admission gate and the dialog's Allies box moved to `house_diplomacy::{alliance_change_allowed, allies_box}`; frame-0 terrain and zones kept for `TerrainChange`; read accessors for house counts, the kills split, factories, superweapon effect state |
+
+What implementing changed in the plan, and what phase 2 leaves:
+
+- **The seat lends a sidebar strip.** gamemd's strip (`StripClass::AI @ 0x006A8DC6`) announces a
+  completed product and sends a finished unit out of its factory. A seat without the window lends
+  one listing every factory it runs, so production plays as for a player; entries within a tab are
+  in category order, not cameo order. `TakeProduct` stays available.
+- **Values are rules IDs**, not dense numbers, in `ActionRawOrder.type` and the tables' names;
+  dense `type_id`s hold for a rules hash.
+- **Reports are numbered per frame** in the order actions, refusals, events, alerts; a group
+  order whose destination the formation spread rewrites (`0x0064CDA0`) is matched by unit.
+- **Bulk export (E5)** is `client_reads::get_many`: one reference's property list, every answer
+  the one `get` gives, with the object's read decision (owner, sight, disguise) made once. An
+  observation reads an object in one call for its `seen` fields and one for its `own` fields,
+  and the event stream's per-frame readability pass in one call per object. `scale_test` (dev
+  profile, 20,132 objects, 11,255 listed for the seat): frame 314–356 ms, observation 238–249
+  ms, event pass 23 ms per frame. Reading the `seen` and `own` property lists of every listed
+  object, without building units, took 176 ms through `get_many` and 819 ms one property at a
+  time through `get`. What remains is the per-property reader (about 280 ns each: name dispatch
+  and a type lookup per property); dispatch by property ID and the budgets of section 26 are
+  phase 3's.
+- **`paired_world_test`** pins what the public engine allows: two matches from one seed observe
+  alike, and a whole-map read changes nothing. Two worlds that differ only in hidden state need the
+  debug writes of phase 3.
+- **Not delivered**: alerts `NEW_CONSTRUCTION_OPTIONS` and `NEW_RALLY_POINT` (their producers are
+  the client's sidebar and click, E10), `TIMER` (no trigger effect), beacons (phase 4) and the
+  radar's deduplication; `EFFECT_KIND_PSYCHIC_REVEAL` (no lifetime in the simulation) and the gap
+  generator's owner; an event's previous owner; the `screen` class for other houses' objects;
+  abilities' footprint and minimap fields. `RATE_LIMITED` counts one batch, not every batch staged
+  for a frame.
+- **Seat facts from the launch.** The seat's color comes from its launch row
+  (`Game_GetLinkedColor @ 0x0069A310`); an official map's title and limits come from the Choose
+  Map list.
+
+### Phase 3 as built
+
+Protocol 0.3 adds, to the one-seat raw interface:
+- the seat's score;
+- the debug commands;
+- quick save and load;
+- the `threat` query, and the static data's targeting inputs.
+
+`pyvera` adds the environment (`VeraEnv`, specs, raw functions, agents, `run_loop`), the
+Gymnasium adapter, `SubprocVecEnv` with its watchdog, a PPO learner, the evaluation ladder and
+the tools that need no replay or renderer. The seven mini-games are maps with an embedded module.
+
+| Part | Where | Note |
+| --- | --- | --- |
+| Score | `api/src/raw/score.rs` | Section 13's fields; Curriculum on a map with `[VeraMiniGame]` |
+| Debug | `src/sim/debug_service.rs`, `api/src/session.rs` | `DebugServiceInput`: each command a recorded service input (`RecordedServiceInput::Debug`, `ReplayLog::apply_debug`) through the atomic actions |
+| Checkpoints | `src/sim/checkpoint.rs`, `api/src/session.rs` | `Simulation::checkpoint` with every module's save form, controller, log and client outbox; `quick_save`/`quick_load` keep the seat's ledger, reports, events and score. A restored checkpoint reaches the same hash at every frame, a mini-game's module included |
+| Target choice | `src/sim/combat/greatest_threat.rs` (`prepare_scan`, `hunt_threats`), `Simulation::threat_scores_for`, `api/src/raw/query.rs` | The `threat` query: the shooter's own Hunt scan over named candidates, through `Greatest_Threat`'s preamble and `Evaluate_Candidate`, read-only (its Scenario draws dropped, the cell Dummy's stamps detached) |
+| Environment | `pyvera.env`, `pyvera.lib.{features,actions,matchups}`, `pyvera.maps`, `pyvera.agents`, `pyvera.bin` | [Environment](../api/environment.md) |
+| Mini-games | `sdk/examples/minigames`, `tools/minigame_maps.py`, `sdk/python/pyvera/maps/mini_games/` | [Mini-games](../api/mini_games.md), with the baselines |
+
+What implementing changed in the plan, and what phase 3 leaves:
+
+- **Mini-games as built.** The scenario was tuned so the scripted agents beat random by a wide
+  margin:
+  - The beacon lies 3 to 8 cells from the GI, which walks about 0.4 cells a second.
+  - Markers stand in for crates: parked civilian cars of the neutral house.
+  - The dogs sleep until found.
+  - The computer is kept undefeated by a `Defeat` decision, not by an object of its own.
+  - Matches run with Short Game off, so a house of units alone is not defeated.
+  - `CollectOre` counts the ore's value as miners unload it (bales × `[Riparius] Value=`), not
+    the money, which selling, refunds and production also move.
+- **Target choice is the game's.** `lib/matchups.py` asks the `threat` query instead of scoring
+  Verses itself (section 22).
+  - With it, `FocusFire`'s mean scores over the same ten episodes (`bin.agent --seed 7`) rose
+    against focusing the weakest enemy in sight: `FindAndDefeatDogs` 5.9 → 9.4, `DefeatRhinos`
+    8.7 → 14.9, `DefeatConscriptsAndTerrorists` 32.6 → 78.1.
+  - The macro bot, on 14 Alamo games (seeds 1 to 7, Allied and Soviet, cut at 54,000 frames):
+
+    | Bot | Easy | Normal | Hard |
+    | --- | --- | --- | --- |
+    | Fixed base, 12-unit waves, game's target choice | 11 | 2 | 0 |
+    | Plus base defenses, repairs, a service depot, two miners per refinery, engineers attacked first, a second refinery before the war factory, and the starting army held home until the war factory stands | 14 | 9 | 0 |
+
+    The opening hold made the difference against Normal: without it the same bot won 3 of 14.
+  - Counter production is opt-in (`raw_bot_match --counters`). It weighs damage per second per
+    credit both ways (`Matchups.best_counter`), and in practice chooses only between the tank and
+    the anti-aircraft vehicle once aircraft are seen. It changed nothing measurable (Easy 13,
+    Normal 9). Its first form, Verses alone, lost games the fixed choice won.
+- **The `threat` query's limits.**
+  - Its score tells the seat whether a visible candidate already aims at the shooter. That is
+    part of 0.3's one profile; the `fair` profile has no `threat` query.
+  - A disguised candidate is refused unscored, as the seat would expect of what it seems to be.
+  - A shooter whose Hunt scan walks the rings answers `Unknown`: that walk is not modelled.
+- **The learner** improves on `MoveToBeacon`, from a mean score of 0.44 over its first 400
+  episodes to 9.73 over its last 328, in 400,000 steps. On the ladder it scores 9.60, against
+  scripted 9.30 and random 0.30 ([mini-games](../api/mini_games.md#learner)).
+  MoveToBeacon's reward is sparse for a learner: a GI needs many consistent decisions to reach a
+  beacon. The learner trains on a coarser point grid (`point_resolution`) and longer decisions
+  (`step_mul` 16).
+- **Not delivered:**
+  - **Collected credits, collection rate and repaired value** (score fields 26 to 28) are
+    reserved. The game reports none of them: refinery income goes through `give_tiberium` and
+    repairs make no event.
+  - **`save_state`/`load_state`** (bytes) are reserved. The stock snapshot path reseeds the RNG
+    and runs the player-load resets, so it does not continue a match exactly; quick save does.
+  - **Debug `draw`** waits for a renderer (phase 6).
+  - **The server writes no replay** until phase 4, so its debug commands are recorded inputs
+    that no file holds yet.
+  - **`benchmark_observe`, `mem_leak_check` and `check_apm`** stay with the replay tooling
+    (phases 4 and 7), as the parity matrix places them.
+  - **The `fair` profile** and the per-request profile check come with phase 8.
+
+### Phase 0 results
+
+Measured on an Apple M4 Pro (12 cores, 24 GB), macOS, retail Yuri's Revenge 1.001 files, with `python -m pyvera.bin.timing --map <map> --opponents <n> --frames 6000` against a `--release` server. One seat that does nothing; the first 6,000 frames of each match. These are single runs on one machine: a baseline to compare later work with, not a target.
+
+| Match | First `create_game` | `restart_game` (median of 5) | Frames/s, `step(1)` | Frames/s, `step(8)` | Frames/s, `step(64)` | State hash |
+| --- | --- | --- | --- | --- | --- | --- |
+| The Alamo (`XMP29U2.MAP`), 1 Easy computer | 0.31 s | 0.27 s | 8,981 | 13,182 | 14,868 | 0.7 ms |
+| Anytown, Amerika (`XMP03T4.MAP`), 3 Easy computers | 0.36 s | 0.30 s | 6,669 | 8,724 | 9,607 | 1.2 ms |
+| A Path Beyond II (`XMP27T8.MAP`), 7 Easy computers | 0.34 s | 0.32 s | 6,167 | 7,906 | 8,354 | 3.5 ms |
+
+A request that does no simulation work (an `observation` in protocol 0.1) takes about 40 µs there and back, which is what separates `step(1)` from `step(64)`. The server answers its first request 6 ms after it starts (0.5 s the first time a new binary runs).
+
+**What a reset repeats.** Everything but opening the archives. With the archive owner kept (`load_with_launch_in`), a restart still reads and resolves `rulesmd.ini`, `artmd.ini` and `aimd.ini` (the rules are built twice in one load), the mode's INI, the theater's INI and tile sets, the map, the resolved terrain and the world: 0.27 to 0.32 s, of which the first load's archive opening is only about 0.03 s. At 8-frame decisions and 10,000 frames an episode, that is about a quarter of an episode's wall time on the small map. The cut E9 plans is therefore the right one: keep the resolved rules, art and theater for an unchanged setup and rebuild only the world, and after that restore a frame-0 checkpoint instead of constructing.
+
+**Checkpoints.** Read from the code, plus one exploratory measurement:
+
+- A player save is not a checkpoint. For a stock-rules session, loading resets the Scenario random stream and restarts cloak and object timers, as gamemd's load does (`GameSnapshot::restore_player_world`, the stock branch); only sessions with a non-stock rule policy or custom control grants keep them (`retains_snapshot_continuation`). The existing continuation test (`sim::snapshot::tests::header_and_session_tests::round_trip_preserves_state_hash`) passes by first aligning the reference stream with that reset.
+- The headless loader keeps neither the processed rules nor a terrain template, which `SavedScenarioResourcesRef` and the restore need, and the restore's cache and map-authority steps are crate-private. So `save_state` and `load_state` cannot be built outside core today.
+- E9 ("checkpoints that keep RNG streams") therefore adds one core entry for each direction: a checkpoint writer that needs no client resources, and a restore that always takes the continuation branch (streams, timers and continuation payload kept) into a runtime that kept its resources. Its test is the one this phase could not write: step N, checkpoint, step M, restore, step M again, equal hashes at every frame.
+- Cost is not the obstacle. A scratch run of `GameSnapshot::save_validated_with_presentation` (no presentation, no resources) in an unoptimized test build wrote 1.3 MB in 7 ms for The Alamo and 2.2 MB in 12 ms for Anytown at frame 9,000. Exploratory: one run with a scratch harness, not kept.
+
+**Lockstep in one process.** Exploratory, with the same scratch harness (unoptimized test build, not kept): two human houses that do nothing and one Easy computer on Anytown, loaded by `load_with_launch_in(…, ScenarioGameMode::Lan)` with `install_network_timing(10)` and stepped by `advance_frame_for_tooling`.
+
+- The session is a lockstep one, every frame stores a multiplayer checksum, and two runs agree in all 3,000 checksums and in the state hash. The same rows under `ScenarioGameMode::Skirmish` load too, store no checksum and reach a different state: the topology changes the match, as section 4 says.
+- Results are per seat there: the computer defeated both idle humans by frame 31,701, each got its lose flag, and `Simulation::network_match_winners` answered `Some([])`. An offline match would have stopped at the first.
+- What is missing for seats is ingress, not the frame route. An ordinary `CommandEnvelope` names an owner house but no source; source grants are checked against a native record's `house_id`, and the local identity is one per process and not rebindable. The route that already feeds several sources into one simulation is the replay cursor (`take_due_replay_commands` with a boundary that answers Dispatch), which is crate-private and marks the session as a replay. E2's exchange is that route opened for live seats: per-seat records stamped by the send policy, dispatched in source order, journaled as the replay's frames.
+
+**Lockstep timing** (read from `net::lockstep::NetworkSendPolicy`; not yet exercised by seats). T is the frame whose command tail transfers a seat's records, E the frame stamped into them. A record is dispatched in frame E's tail, after that frame's object logic, and its object first acts in frame E + 1.
+
+| Send policy | Used by | Transfers | E |
+| --- | --- | --- | --- |
+| `Local` | An online match whose roster had one human from the start and no relay clock | every frame | `max(T, 1)`: the offline timing of [section 5](#5-time) |
+| `EveryFrame` | — | every frame | `T + MaxAhead` |
+| `FrameSendRate2 { r }` | Every other LAN and online match, a LAN match of one human included | only when T is a multiple of r | `T + MaxAhead` rounded up to a multiple of r |
+
+| Game Speed | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 8 (VERA, 90/s) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Frames a second | 60 | 45 | 30 | 20 | 15 | 12 | 10 | 90 |
+| MaxAhead, online start (`wol_start_timing`) | 40 | 40 | 30 | 20 | 20 | 20 | 10 | 60 |
+| Send rate r | 10 | 10 | 5 | 5 | 5 | 5 | 5 | 10 |
+
+A LAN match starts from its measured response time instead (`initial_multiplayer_max_ahead`, protocol 2): MaxAhead is that time rounded to 5 frames, 10 at least. So an order given at a transfer frame in a LAN match on one machine executes 10 frames later, and one given just after a transfer frame up to r − 1 frames later still. A server match in lockstep topology will take the timing as part of its setup: `Local` for the least delay, or a LAN or online row to train under the delay the agent will meet.
+
+**The two-process comparison.** Phase 0's gate asks that the in-process exchange be pinned by hash against a real two-process LAN match. Half of that is done: the route is pinned, the exchange is not built.
+
+- The match: two windowed clients on one machine over the ordinary LAN service (`--shell-capture lan-live-host` and `lan-live-guest`, `--lan-isolation-seed 73`, `--lan-map XMP03T4.MAP`; [Networking](../Networking.md)), two rounds, real Move and Stop input from both players. In each round the two processes agree in all 300 recorded native frame checksums and in the 20 recorded state hashes.
+- The comparison: each process wrote a replay of each round (431 frames, about 100 recorded commands of two houses, 29 recorded state hashes). `vera20k --replay-verify` re-simulated all four in one process, feeding both houses' commands through the replay cursor into the lockstep frame route, and every recorded hash matched; the host's and the guest's replay of a round end in the same state hash.
+- What this shows: one process, given the commands of several sources, reproduces a real LAN match frame for frame. What it does not show: that an exchange which takes those commands from API seats, stamps them by a send policy and journals them does the same, because that exchange (E2) is not written. Its acceptance in phase 4 is this same comparison, with the seats' match recorded and verified, and a LAN replay driven through the exchange.
+- One run on one machine, with a build of this branch; the captures and replays were not kept.
+
+## Risks
+
+| Risk | Effect | Answer |
+| --- | --- | --- |
+| The seat-interface extraction touches the input code every player uses | A regression in the windowed game | Part-by-part chains, input-to-command parity tests, no behavior change allowed in those PRs |
+| The in-process lockstep exchange differs from a real LAN match | Multi-seat training diverges from the game | Hash parity with a two-process match: phase 0 pinned the one-process frame route that way; the exchange itself is held to it in phase 4 |
+| Offline and lockstep matches differ in timing and rules | An agent trained in one is weaker in the other | The topology is explicit, forced on request, recorded, and matched in evaluation |
+| Reset reloads rules and map every episode | Training too slow to be useful | The process-assets owner and load cache (E9), measured in phase 0 |
+| Observation cost at scale | Frames slow down in big matches | Index-driven lists, opt-in expensive fields, a scale test with a budget |
+| The gate hides what the screen shows, or shows what it does not | Agents weaker or stronger than a player | The three classes of section 6; every widening carries native evidence; the paired-world test |
+| Replays differ between builds | Old corpora stop loading | Build identity in every replay; `run_configs` keeps builds; converted shards are versioned on their own |
+| A listener in every desktop build | Attack surface, binary size | Off unless the flag is given; loopback only; roles; fuzzing; if the maintainers prefer a feature, it must be excluded from the network build hash |
+| A large additive subsystem in someone else's repository | Review load, or rejection | An RFC first; an additive crate; engine seams that are useful on their own (command outcomes, bulk gate, per-viewer filters, core process assets); a fork carries it until accepted |
+| Automation in public rooms | Unfair matches | The room switch, refused by default, visible to every player; the `fair` profile enforced by the game |
+
+## Open questions
+
+1. **The in-process exchange.** Partly answered in [phase 0](#phase-0-results): the lockstep frame route runs in one process and repeats itself checksum for checksum; one process re-simulates a real two-process LAN match to the same hashes; the send policies are tabled. Open: the per-source ingress for seats (E2) and its own comparison (phase 4).
+2. **A defeated seat.** Answered. `HouseClass::MPlayer_Defeated @ 0x004FC0B0` reveals the defeated house's own map (`reveal_entire_map`, the call at `0x004FC20F`) and turns its radar on; in a network match this holds for each defeated human house, and the player stays in the match until its result is decided. That reveal is the house's map plane, not other houses' sight. The separate LAN observer view (Observe in the abort dialog, offered only while two undefeated humans remain) sees the whole map. So a defeated seat keeps its connection and reads through its own house's planes, now revealed; it gets no spectator view. A Skirmish offers no Observe and stops at the seat's result. `ShortGame` changes when a house counts as defeated, not what it sees. Engine work this needs (E2): VERA's `reveal_entire_map` reveals for the current house only, and another defeated house gets only its map-clear flag; with several seats in one process only one house is current, so each seat's reveal must be kept for its own house.
+3. **Planning Mode through the API.** Answered in part. The plan is simulation state (`sim::world::planning`: shared nodes, a path of at most 16 nodes for each actor). Appends are MegaMission records (opcode `0x04`) with planning flag 1; connecting an actor to a node of its own path (`0x2a`) makes the loop; the commit (`0x2b`) is a bare header, starts each eligible actor and publishes flag-2 copies after the DoList pass, stamped for the next send boundary (`ScenarioSession::generated_event_frame`), not a fixed number of frames ahead. An append fans out over every live member of the tail it extends, selected or not. In a lockstep match a frame's local records pass through the 128-record OutList (`command_queue::OUT_LIST_CAPACITY`), so a plan of N units by K nodes is not sure to be admitted in one frame there: `Plan` must be staged over frames, and the action must express append, connect, delete and commit without the client's cursor and highlight state. Open: the action's exact shape (phase 5).
+4. **Diplomacy's input gate.** Answered. The gate is on the input side, in the client (`app::input::diplomacy::ally`, the port of gamemd's `Ally @ 0x00731840..0x00731877`, which checks before it queues `EVENT_ALLY`): the rule policy's manual alliances, the scenario's FixedAlliance, the rules' `AlliesAllowed` and `AllyChangeAllowed`, and the room's alliance-change option, before `Command::Ally` is queued. The mode's `must_ally` and Cooperative's shared victory act at setup and at the result, not here. The seat interface (E10) therefore moves this check into core, where the window and the API both call it.
+5. **Generated tables.** May unit and building id tables for stock Yuri's Revenge be committed, or do they stay in the user's cache? ([LEGAL](../../LEGAL.md).)
+6. **Where the Python packages live.** In this repository under `sdk/python`, beside the Rust and TypeScript SDKs, or in a repository of their own as `pysc2` is.
+7. **Fair-profile numbers.** Actions per minute, burst, reaction delay and the camera rule for matches against people.
+8. **Throughput targets.** Frames a second, observation time, reset and checkpoint time and memory on the reference machine: benchmark runs to be asked for.
+9. **Fog of War.** Whether objects on explored cells that the retail screen draws darkened become readable (the gate changes for client modules too), or the difference stays a recorded residual.
+10. **The listener in release builds.** Always compiled and off by default (this draft), or a feature excluded from the network build hash.
+11. **Protocol versioning.** `0.x` while the tables move; whether `1.0` freezes after the `fair` profile has played live matches (phase 8b) or as a named subset earlier, and whether the order and property tables freeze with RFC 0001's.
+12. **Effects.** Answered in part. The simulation holds queryable state for the lightning storm (`sim::superweapon::lightning_storm`: active, deferment, duration, cell, owner), the Psychic Dominator (status, cell, owner), the nuclear missile (a projectile; its target on the silo's house), radiation sites (`sim::radiation`: cell, radius, level, frames left), gap cover (`sim::world::gap_generator`: per building and viewer) and timed invulnerability (per object). Psychic Reveal, the Genetic Mutator and the EMP pulse are operations with an animation, not fields with a lifetime: they appear as events. Only gap cover was found to be per viewer; for the others no per-player gate was found in the drawing code, which is not yet proof that there is none. Open: the screen's gate for each effect, by reading its draw path.
+13. **Picking headless.** Answered. The pick tests a screen anchor and a vertical span (`ScreenSpan`, from `RenderPose`), never sprite pixels. Position, height, locomotor state, facing, fog, occupancy and `PixelSelectionBracketDelta` are core state. The span itself is computed in the client (`app::presentation::render_pose` through `render::locomotor_visual`), so E10 moves that projection into core; exact SHP frame bounds and voxel geometry are not needed for the pick.
+
+## Process
+
+1. **Draft.** This document, revised until the questions that block phase 1 are answered.
+2. **Phase 0.** Foundations and measurements, written back here.
+3. **Acceptance.** The maintainers accept a version, or the work proceeds on a fork with the same structure.
+4. **Preview.** `vera:api@0.x`: breaking changes allowed and logged, tables growing by phase.
+5. **Freeze.** `vera:api@1`, with every table entry implemented, tested and reported truthfully by `data` ([open question 11](#open-questions)).
+
+## Revision history
+
+| Version | Date | Change |
+| --- | --- | --- |
+| 0.1.0 | 2026-11-30 | First draft |
+| 0.2.0 | 2026-11-30 | After review against the code and the references. Added Findings. Lockstep topology for several seats. The decision barrier and the frame table. Roles and limits on the listener. The `screen` class and side-channel rules. Planning Mode, diplomacy, beacons, chat and resign taken out of the order table. Debug through recorded host actions. Results apart from score rows. Seeded reset apart from checkpoints. Replay labels and the interface track. Spatial conventions and bundles. Profiles enforced by the game. Converter contract. The listener in every desktop build. Corrected paths, visibilities and game-speed rows |
+| 0.3.0 | 2026-11-30 | Second review. Server match and live match defined, and privileged requests keyed on them. Topology explicit, forceable and recorded; the frame table limited to offline, the lockstep table left to phase 0. The barrier made total: staging, sealing, due seats, ended matches, admin-stepped matches. Replays of a running match kept from seats. Findings 1, 4, 6, 7 and 10 narrowed to what the code shows. Snapshots, mission slots and sensor fields corrected. `Plan`, `raw_affects_selection` and click queries moved to the seat interface phase. Results: time limits leave houses undecided, elimination apart from the final team result. Checkpoint eligibility. Object layers by anchor, clicks by the pick. Fair profile narrowed and its queries listed. `pyvera` keys, rewards, tools and function families corrected against `pysc2`. Training in two stages |
+| 0.3.1 | 2026-11-30 | Final pass. Command dispatch order stated as one rule. Build identity wording. The local operator's credential for the windowed seat. Batch validation apart from admission. Scope of the two visibility tests. One-house map reveal named. Phase gates for tools, tests and the raw camera |
+| 0.4.0 | 2026-12-01 | Phases 0 and 1. Protocol 0.1 implemented: the `vera20k-api` crate, `vera20k-server`, `sdk/python` (`vera20k_api`, `pyvera`). Phase 0 results added: timings, what a reset repeats, snapshot cost, the lockstep route in one process compared with a two-process LAN match, and the send-policy table. Open questions 2, 4 and 13 answered, 1, 3 and 12 in part. Phase gates moved: E2 and the exchange's LAN comparison to phase 4; the checkpoint continuation test and the budget targets to phase 3. Changes found by implementing: the protocol folder is `api/proto/vera20k_api`; `generate_map` and random-map setups wait for the process-assets owner (E9); a stopped match reports `END_REASON_GAME` or `END_REASON_LOOP_LIMIT` until the finer reasons have a source; realtime uses the network frame-rate rows; an uploaded map never replaces another map's name |
+| 0.5.0 | 2026-12-02 | Phase 2. Protocol 0.2: the raw interface for one seat (`raw.proto`; `action`, `data`, `query`; observations, reports, `start_raw`). Engine work E3 to E7 as built, the seat's sidebar strip, and the residuals [listed](#phase-2-as-built) |
+| 0.6.0 | 2026-12-03 | Phase 3. Protocol 0.3: score, debug commands as recorded service inputs, quick save and load, the `threat` query and the static data's targeting inputs. `pyvera`'s environment, Gymnasium adapter, vector environment with watchdog, PPO learner, evaluation ladder and tools; the seven mini-games with baselines. Target choice by the game's own scan (`lib/matchups.py`) added to the plan and built. Residuals [listed](#phase-3-as-built) |

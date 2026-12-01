@@ -433,6 +433,31 @@ fn gsi_04_06_simulation_rebuild_initializes_zone_grid() {
     assert_eq!(normal.zone_at(0, 0, MovementLayer::Ground), 2);
 }
 
+/// A changed map rebuilds the zones in full during a match; the frame-0
+/// baseline RFC 0002's `TerrainChange` compares against stays the map the
+/// match started from, so the change still reads as one.
+#[test]
+fn a_full_zone_rebuild_keeps_the_frame_zero_baseline() {
+    let grounds = [zone_class::GROUND, zone_class::GROUND];
+    let terrain = terrain_from_zone_classes(2, 1, &grounds, &[0, 0]);
+    let path_grid = PathGrid::from_resolved_terrain(&terrain);
+    let mut sim = crate::sim::world::Simulation::new();
+    *sim.resolved_terrain = Some(terrain);
+    sim.rebuild_zone_grid(&path_grid);
+
+    let walled = [zone_class::GROUND, zone_class::WALL];
+    let terrain = terrain_from_zone_classes(2, 1, &walled, &[0, 0]);
+    let path_grid = PathGrid::from_resolved_terrain(&terrain);
+    *sim.resolved_terrain = Some(terrain);
+    sim.rebuild_zone_grid(&path_grid);
+
+    let zones = sim.zone_grid.as_ref().unwrap();
+    assert!(
+        !zones.frame_zero_zones_unchanged(),
+        "the rebuild reads as a change from frame 0"
+    );
+}
+
 #[test]
 fn gsi_04_06_pathgrid_blocking_does_not_rewrite_cell_owned_reduced_class() {
     let terrain = terrain_from_zone_classes(

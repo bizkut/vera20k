@@ -445,7 +445,7 @@ pub enum SimSoundEvent {
     /// house is the local player (`0x004571FE`, `0x0045720E`, both
     /// `0x0050B6F0`), `CreateRadarEvent(9, cell)` runs (`0x0045722F`), and
     /// its answer gates most of the lines `effect` picks
-    /// (`eva_producers::infiltration_eva_events`). The sim cannot see the
+    /// (`crate::sim::announcements::infiltration_eva_events`). The sim cannot see the
     /// local player: it emits when either side is human-controlled and the
     /// app applies the local test.
     BuildingInfiltrated {
@@ -502,12 +502,16 @@ pub enum SimSoundEvent {
     /// MakeAlly or MakeEnemy changed `owner`'s alliance with `other` outside
     /// initialization (`sim::house_diplomacy`). With `line`, the app posts
     /// `TXT_HAS_ALLIED` / `TXT_AT_WAR` (owner, other) in the owner's
-    /// HouseType colour; `eva` is the local client's voice, if any.
+    /// HouseType colour; `voice` is the producer's `announce` gate (a break
+    /// also needs both sides to break) and `eva` is the listening client's
+    /// line, if any ([`crate::sim::announcements::alliance_eva`] against the
+    /// process's one local house).
     AllianceChanged {
         owner: InternedId,
         other: InternedId,
         formed: bool,
         line: bool,
+        voice: bool,
         eva: Option<AllianceEva>,
     },
     /// Stock ForceShield plays StartSound before its receivers (6CD176).

@@ -122,6 +122,37 @@ impl AresSuperWeaponFlags {
 }
 
 impl SuperWeaponKind {
+    /// The `Type=` token: the twelve stock names
+    /// `SuperWeaponTypeClass::ReadINI @ 0x006CEA20` compares at
+    /// `0x006CEC98..0x006CECE9` (`0x008425C0`), or the extension's own token.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::MultiMissile => "MultiMissile",
+            Self::IronCurtain => "IronCurtain",
+            Self::LightningStorm => "LightningStorm",
+            Self::ChronoSphere => "ChronoSphere",
+            Self::ChronoWarp => "ChronoWarp",
+            Self::ParaDrop => "ParaDrop",
+            Self::AmerParaDrop => "AmerParaDrop",
+            Self::PsychicDominator => "PsychicDominator",
+            Self::SpyPlane => "SpyPlane",
+            Self::GeneticConverter => "GeneticConverter",
+            Self::ForceShield => "ForceShield",
+            Self::PsychicReveal => "PsychicReveal",
+            Self::GenericWarhead => "GenericWarhead",
+            Self::UnitDelivery => "UnitDelivery",
+            Self::HunterSeeker => "HunterSeeker",
+            Self::Protect => "Protect",
+            Self::Battery => "Battery",
+            Self::SonarPulse => "SonarPulse",
+            Self::EMPulse => "EMPulse",
+            Self::Firestorm => "Firestorm",
+            Self::DropPod => "DropPod",
+            Self::IonCannon => "IonCannon",
+            Self::NoEffect => "NoEffect",
+        }
+    }
+
     /// SW_Protect::HandlesType (Ares.dll 0x10074B40) also claims the
     /// original Iron Curtain. Keep the stored kind for stock play and indices.
     pub const fn ares_handler_kind(self) -> Self {

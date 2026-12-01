@@ -1316,6 +1316,17 @@ impl HouseState {
         self.retain_base_geometry(primary, radius);
     }
 
+    /// What this House pays for `object`: `TechnoTypeClass::Cost_Of
+    /// @ 0x00711F00` ([`RuleSet::cost_of`](crate::rules::ruleset::RuleSet::cost_of))
+    /// with its own factors.
+    pub fn price_of(
+        &self,
+        rules: &crate::rules::ruleset::RuleSet,
+        object: &crate::rules::object_type::ObjectType,
+    ) -> i32 {
+        rules.cost_of(object, Some(&self.cost_factors()))
+    }
+
     /// The House factors TechnoType `Cost_Of` (`0x00711F00`) reads: its
     /// country's `Cost*Mult=` and its FactoryPlant products.
     pub(crate) fn cost_factors(&self) -> crate::rules::ruleset::HouseCostFactors {
@@ -3174,12 +3185,12 @@ pub struct MatchStatistics {
 mod statistics_tests;
 
 impl MatchStatistics {
-    #[cfg(test)]
+    /// The Kills column's two halves (RFC 0002 section 7 reports them
+    /// separately as `units_killed`/`buildings_killed`).
     pub const fn units_killed(&self) -> u32 {
         self.units_killed
     }
 
-    #[cfg(test)]
     pub const fn buildings_killed(&self) -> u32 {
         self.buildings_killed
     }

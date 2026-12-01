@@ -262,6 +262,7 @@ impl NavigationCaches<'_> {
         terrain: &ResolvedTerrainGrid,
         bridges: Option<&BridgeRuntimeState>,
     ) {
+        let previous = self.zones.take();
         *self.zones = Some(
             ZoneGrid::build_with_native_map_context(
                 &path_grid,
@@ -272,7 +273,7 @@ impl NavigationCaches<'_> {
                 bridges.and_then(BridgeRuntimeState::native_zone_source_size),
                 self.playfield_bounds,
             )
-            .into(),
+            .replacing(previous),
         );
         *self.path = Some(path_grid);
     }

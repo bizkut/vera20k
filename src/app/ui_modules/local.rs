@@ -54,10 +54,6 @@ pub(crate) const MAX_HOTKEYS: usize = 256;
 const MAX_HOTKEY_NAME: usize = 64;
 /// Events waiting for one source's module (the delivery backlog of 15.4).
 pub(crate) const MAX_PENDING_EVENTS: usize = 32_768;
-/// `EventRecord` size and the offset of its `other` field (appendix
-/// "Fixed layouts").
-const EVENT_RECORD_SIZE: usize = 120;
-const RECORD_OTHER: usize = 32;
 
 /// Modifier bits of an encoded key, as `KEYBOARDMD.INI` and the game's
 /// bindings encode them (`app::input::hotkeys`): Win32 virtual key in the
@@ -491,9 +487,7 @@ impl LocalState {
     /// The frame's simulation outbox: the notifications and simulation
     /// events for this player ([`outbox_events`]), for both modules.
     pub(crate) fn deliver_outbox(&mut self, outbox: &ClientOutbox, view: &ClientView<'_>) {
-        for event in outbox_events(outbox, view.viewer, |handle| {
-            reads::sees_object(view, handle)
-        }) {
+        for event in outbox_events(outbox, view) {
             self.push_both(event);
         }
     }
@@ -760,23 +754,35 @@ fn simple_event(kind: i32) -> ClientEvent {
     }
 }
 
-/// The outbox's events for `viewer` (RFC 10, "Notifications" and
+/// The outbox's events for `view`'s player (RFC 10, "Notifications" and
 /// "Simulation events"; appendix 4.6), notifications first:
 /// - `Notify`: those sent to the viewer's house; a spectator gets those
 ///   sent to spectators (`to` 0). A replay viewer reads as the player whose
 ///   view it shows, or as a spectator: whatever its [`Viewer`] says.
 /// - `SimEvent`: those of the viewer's house (spectators have none), with
-///   `other` zeroed when `sees(other)` says this player cannot see it.
-fn outbox_events(
-    outbox: &ClientOutbox,
-    viewer: Viewer,
-    sees: impl Fn(i64) -> bool,
-) -> Vec<ClientEvent> {
+///   `other` zeroed when the player cannot see it
+///   ([`ClientOutbox::player_events`], the simulation's own filter).
+fn outbox_events(outbox: &ClientOutbox, view: &ClientView<'_>) -> Vec<ClientEvent> {
+    let notifies = notify_events(outbox, view.viewer);
+    let sim_events = outbox
+        .player_events(view)
+        .into_iter()
+        .map(|event| ClientEvent {
+            data: event.record.to_vec(),
+            ..simple_event(client_event::SIM_EVENT)
+        });
+    notifies.chain(sim_events).collect()
+}
+
+/// The outbox's `Notify` events for `viewer` (RFC 10, "Notifications";
+/// appendix 4.6): those sent to the viewer's house; a spectator gets those
+/// sent to spectators (`to` 0).
+fn notify_events(outbox: &ClientOutbox, viewer: Viewer) -> impl Iterator<Item = ClientEvent> + '_ {
     let notify_to = if viewer.spectator { 0 } else { viewer.house };
-    let notifies = outbox
+    outbox
         .notifies
         .iter()
-        .filter(|notify| notify.to == notify_to && (viewer.spectator || viewer.house != 0))
+        .filter(move |notify| notify.to == notify_to && (viewer.spectator || viewer.house != 0))
         .map(|notify| ClientEvent {
             kind: client_event::NOTIFY,
             source: notify.source,
@@ -784,25 +790,7 @@ fn outbox_events(
             id: notify.id,
             value: 0,
             data: notify.data.clone(),
-        });
-    let sim_events = outbox
-        .sim_events
-        .iter()
-        .filter(|event| !viewer.spectator && viewer.house != 0 && event.house == viewer.house)
-        .map(|event| {
-            let mut record = event.record.to_vec();
-            debug_assert_eq!(record.len(), EVENT_RECORD_SIZE);
-            let field = RECORD_OTHER..RECORD_OTHER + 8;
-            let other = i64::from_le_bytes(record[field.clone()].try_into().unwrap_or_default());
-            if other != 0 && !sees(other) {
-                record[field].fill(0);
-            }
-            ClientEvent {
-                data: record,
-                ..simple_event(client_event::SIM_EVENT)
-            }
-        });
-    notifies.chain(sim_events).collect()
+        })
 }
 
 /// Key names (case-insensitive) and their Win32 virtual keys; the first
@@ -1042,7 +1030,7 @@ fn cell_coord(state: &AppState, x: u16, y: u16) -> Option<[i32; 3]> {
 #[cfg(all(test, tests_app))]
 mod tests {
     use super::*;
-    use crate::sim::ext_modules::{ClientNotify, ClientSimEvent};
+    use crate::sim::ext_modules::ClientNotify;
 
     fn player(house: i64) -> Viewer {
         Viewer {
@@ -1319,13 +1307,6 @@ mod tests {
         assert!(send(&mut local, 5, true, &[]));
     }
 
-    fn record(house: i64, other: i64) -> ClientSimEvent {
-        let mut record = [0u8; 120];
-        record[4..8].copy_from_slice(&7i32.to_le_bytes());
-        record[32..40].copy_from_slice(&other.to_le_bytes());
-        ClientSimEvent { house, record }
-    }
-
     fn notify(to: i64, id: i32) -> ClientNotify {
         ClientNotify {
             to,
@@ -1336,31 +1317,22 @@ mod tests {
     }
 
     #[test]
-    fn outbox_reaches_only_its_player_and_hides_unseen_others() {
+    fn notifications_reach_only_their_player() {
         let outbox = ClientOutbox {
             notifies: vec![notify(5, 1), notify(6, 2), notify(0, 3)],
-            sim_events: vec![record(5, 40), record(5, 41), record(6, 42), record(5, 0)],
+            sim_events: Vec::new(),
         };
-        let sees = |handle: i64| handle == 40;
-        let events = outbox_events(&outbox, player(5), sees);
+        let events: Vec<_> = notify_events(&outbox, player(5)).collect();
         let notifies: Vec<_> = events
             .iter()
-            .filter(|e| e.kind == client_event::NOTIFY)
-            .map(|e| (e.id, e.source, e.data.clone()))
+            .map(|e| (e.kind, e.id, e.source, e.data.clone()))
             .collect();
-        assert_eq!(notifies, vec![(1, Source::Map, vec![1])]);
-        let others: Vec<i64> = events
-            .iter()
-            .filter(|e| e.kind == client_event::SIM_EVENT)
-            .map(|e| {
-                assert_eq!(e.data.len(), 120);
-                assert_eq!(e.data[4], 7);
-                i64::from_le_bytes(e.data[32..40].try_into().unwrap())
-            })
-            .collect();
-        assert_eq!(others, vec![40, 0, 0]);
+        assert_eq!(
+            notifies,
+            vec![(client_event::NOTIFY, 1, Source::Map, vec![1])]
+        );
 
-        let events = outbox_events(&outbox, SPECTATOR, |_| true);
+        let events: Vec<_> = notify_events(&outbox, SPECTATOR).collect();
         assert_eq!(events.len(), 1);
         assert_eq!((events[0].kind, events[0].id), (client_event::NOTIFY, 3));
     }

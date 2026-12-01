@@ -242,8 +242,31 @@ impl Default for LightningStorm {
 
 impl LightningStorm {
     /// The storm's house, `0x00A9FACC`, while a storm counts down or rages.
-    pub(crate) fn owner(&self) -> Option<InternedId> {
+    pub fn owner(&self) -> Option<InternedId> {
         self.owner
+    }
+
+    /// The raging storm's cell (`0x00A9F9CC`), `None` while one only counts
+    /// down or none is due. RFC 0002 section 7 lists the storm's area from it.
+    pub fn active_cell(&self) -> Option<(u16, u16)> {
+        if !self.active || self.cell == EMPTY_CELL {
+            return None;
+        }
+        Some((
+            u16::try_from(self.cell.0).ok()?,
+            u16::try_from(self.cell.1).ok()?,
+        ))
+    }
+
+    /// Frames until the duration expires, as `LightningStorm::Process @
+    /// 0x0053A6C0` tests `start + duration < frame`. `None` for a `-1`
+    /// duration (never ends) or a storm that does not rage.
+    pub fn frames_left(&self, frame: i32) -> Option<i32> {
+        (self.active && self.duration != -1).then(|| {
+            self.start_frame
+                .wrapping_add(self.duration)
+                .wrapping_sub(frame)
+        })
     }
 
     /// CurrentLightningStorm's `Light.*`, none without one.
@@ -429,7 +452,10 @@ pub(crate) fn start(
     }
 
     sounds.emit(SimSoundEvent::RadarEvent {
-        radar: RadarEventRequest::new(RadarEventType::ImpactSilent, cell.0 as u16, cell.1 as u16),
+        radar: RadarEventRequest {
+            house: owner,
+            ..RadarEventRequest::new(RadarEventType::ImpactSilent, cell.0 as u16, cell.1 as u16)
+        },
     });
     let frame = session.binary_frame();
     let storm = &mut *lightning_storm;

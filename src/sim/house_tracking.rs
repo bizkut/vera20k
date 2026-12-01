@@ -845,7 +845,7 @@ impl HouseTracking {
     }
 
     /// `HouseClass::GetFactoryCount @ 0x00500910`: one factory counter.
-    pub(crate) const fn factory_count(&self, slot: FactorySlot) -> i32 {
+    pub const fn factory_count(&self, slot: FactorySlot) -> i32 {
         self.factories[slot as usize]
     }
 
@@ -864,7 +864,12 @@ impl HouseTracking {
         self.factories
     }
 
-    pub(crate) fn owned_count(&self, category: EntityCategory, type_id: InternedId) -> i32 {
+    /// The tracked count of one type of `category` (`0x0049FAE0` on
+    /// `+0x5500`, `+0x5514`, `+0x5528` or `+0x553C`, the per-type counters of
+    /// `HouseTracking`; native owner `HouseClass`). This is the one owner a
+    /// house's counts by type read: the raw API reports them as `TypeCount`
+    /// (RFC 0002 section 7), never from a scan of the live objects.
+    pub fn owned_count(&self, category: EntityCategory, type_id: InternedId) -> i32 {
         let counts = match category {
             EntityCategory::Unit => &self.unit_types,
             EntityCategory::Structure => &self.building_types,
@@ -963,12 +968,12 @@ impl HouseTracking {
     }
 
     /// `HouseClass+0x158`.
-    pub(crate) const fn resource_gatherers(&self) -> i32 {
+    pub const fn resource_gatherers(&self) -> i32 {
         self.resource_gatherers
     }
 
     /// `HouseClass+0x15C`.
-    pub(crate) const fn resource_destinations(&self) -> i32 {
+    pub const fn resource_destinations(&self) -> i32 {
         self.resource_destinations
     }
 
@@ -992,6 +997,30 @@ impl HouseTracking {
             EntityCategory::Structure => &self.active_building_types,
         };
         counts.get(&type_id).copied().unwrap_or(0)
+    }
+
+    /// The tracked total of one category: the wrapping sum of the per-type
+    /// counters `+0x5500`/`+0x5514`/`+0x5528`/`+0x553C`, exactly the values
+    /// [`Self::owned_count`] answers one type at a time.
+    pub fn owned_category_total(&self, category: EntityCategory) -> i32 {
+        wrapping_total(match category {
+            EntityCategory::Unit => &self.unit_types,
+            EntityCategory::Infantry => &self.infantry_types,
+            EntityCategory::Aircraft => &self.aircraft_types,
+            EntityCategory::Structure => &self.building_types,
+        })
+    }
+
+    /// The on-map total of one category: the wrapping sum of the per-type
+    /// counters `+0x5550`/`+0x5564`/`+0x5578`/`+0x558C`, exactly the values
+    /// [`Self::active_count`] answers one type at a time.
+    pub fn active_category_total(&self, category: EntityCategory) -> i32 {
+        wrapping_total(match category {
+            EntityCategory::Unit => &self.active_unit_types,
+            EntityCategory::Infantry => &self.active_infantry_types,
+            EntityCategory::Aircraft => &self.active_aircraft_types,
+            EntityCategory::Structure => &self.active_building_types,
+        })
     }
 
     /// The sum of the four on-map counters' totals (`CounterClass+0x10` of

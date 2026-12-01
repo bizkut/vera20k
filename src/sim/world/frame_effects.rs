@@ -7,7 +7,7 @@
 
 use crate::map::resolved_terrain::ResolvedTerrainGrid;
 use crate::rules::ruleset::RuleSet;
-use crate::sim::command::{CommandEnvelope, CommandRecord};
+use crate::sim::command::{CommandEnvelope, CommandRecord, CommandRefusal};
 use crate::sim::entity_store::EntityStore;
 use crate::sim::house_diplomacy::HouseAlliances;
 use crate::sim::houses::Houses;
@@ -110,6 +110,12 @@ impl<'a> ClientWorld<'a> {
 
     pub fn house_is_human_player(self, owner: InternedId) -> bool {
         super::world_orders::house_is_human_player(self.session, self.houses, owner)
+    }
+
+    /// The per-viewer announcement and radar filter for `house`
+    /// (RFC 0002 E6); `None` is an observer with no local player.
+    pub fn viewer(self, house: Option<InternedId>) -> crate::sim::announcements::Viewer<'a> {
+        crate::sim::announcements::Viewer::new(self, house)
     }
 
     pub fn local_player_defeated(self) -> bool {
@@ -308,12 +314,17 @@ pub struct FrameEffects<'a> {
     network_commands: Option<&'a mut dyn NetworkCommandBoundary>,
     before_logic: Option<&'a mut dyn FnMut(&Simulation)>,
     command_applied: Option<&'a mut dyn FnMut(&Simulation, &CommandRecord, bool)>,
+    command_outcome: Option<&'a mut CommandOutcomeObserver<'a>>,
     bounty_text:
         Option<&'a mut dyn FnMut(ClientWorld<'_>, &RuleSet, crate::sim::bounty::BountyText)>,
     production_factories: &'a [crate::sim::production::ProductionFactoryVisit],
     production_request_cleared: Option<&'a mut dyn FnMut(crate::sim::intern::InternedId)>,
     client: Option<&'a mut dyn FrameClient>,
 }
+
+/// See [`FrameEffects::with_command_outcome`].
+pub type CommandOutcomeObserver<'a> =
+    dyn FnMut(&CommandEnvelope, bool, Result<(), CommandRefusal>) + 'a;
 
 impl<'a> FrameEffects<'a> {
     pub(crate) fn exchange_commands(
@@ -336,6 +347,7 @@ impl<'a> FrameEffects<'a> {
             network_commands: None,
             before_logic: None,
             command_applied: None,
+            command_outcome: None,
             bounty_text: None,
             production_factories: &[],
             production_request_cleared: None,
@@ -355,6 +367,7 @@ impl<'a> FrameEffects<'a> {
             network_commands: self.network_commands.as_deref_mut().map(|b| b as _),
             before_logic: self.before_logic.as_deref_mut().map(|f| f as _),
             command_applied: self.command_applied.as_deref_mut().map(|f| f as _),
+            command_outcome: self.command_outcome.as_deref_mut().map(|f| f as _),
             bounty_text: self.bounty_text.as_deref_mut().map(|f| f as _),
             production_factories: self.production_factories,
             production_request_cleared: self
@@ -543,6 +556,35 @@ impl<'a> FrameEffects<'a> {
             observer(sim, command, applied);
         } else if let Some(client) = self.client.as_deref_mut() {
             client.command_applied(sim, command, applied);
+        }
+    }
+
+    /// Optional observation of every command the gameplay receiver executes
+    /// (`apply_command_with_overlays`, reached from `EventClass::Execute
+    /// @ 0x004C6CB0`'s port): the command as dispatched, whether a player
+    /// sent it (false for a module's house order), and the receiver's
+    /// verdict with its refusal reason. Unlike [`Self::with_command_applied`],
+    /// which observes native records (timing records included), this sees
+    /// semantic commands too, and the reason. Commands applied at frame
+    /// ingress (`command_uses_frame_ingress`: selection, control groups,
+    /// game speed) have no receiver verdict and are not reported. The
+    /// machine API (RFC 0002 section 9, E4) reports its seats' results from
+    /// it.
+    pub fn with_command_outcome(self, observer: &'a mut CommandOutcomeObserver<'a>) -> Self {
+        Self {
+            command_outcome: Some(observer),
+            ..self
+        }
+    }
+
+    pub(crate) fn command_outcome(
+        &mut self,
+        command: &CommandEnvelope,
+        from_player: bool,
+        outcome: Result<(), CommandRefusal>,
+    ) {
+        if let Some(observer) = self.command_outcome.as_deref_mut() {
+            observer(command, from_player, outcome);
         }
     }
 
