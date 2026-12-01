@@ -205,6 +205,12 @@ fn check_action(context: &Context<'_>, action: &proto::Action) -> Result<Checked
         }),
         proto::action::Action::Diplomacy(diplomacy) => check_diplomacy(context, action, diplomacy),
         proto::action::Action::Order(order) => check_raw_order(context, action, order),
+        // The session delivers chat itself, before this check: it is a
+        // network message, never a command (RFC 0002 section 19).
+        proto::action::Action::Chat(_) => Err(failure(
+            proto::ActionResultCode::ActionResultNotSupported,
+            "chat is delivered by the session, not checked as a command",
+        )),
     }
 }
 

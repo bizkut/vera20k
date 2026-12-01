@@ -76,6 +76,23 @@ pub const MAX_MAP_BYTES: usize = 32 * 1024 * 1024;
 /// that the administrator's `leave_game` or `quit` is not kept waiting.
 pub const MAX_STEP_COUNT: u32 = 65_536;
 
+/// The longest chat message, in UTF-8 bytes (RFC 0002 section 19).
+pub const MAX_CHAT_BYTES: usize = 256;
+
+/// Chat messages one seat may send within [`CHAT_WINDOW_FRAMES`]: a bound on
+/// flooding another connection, not a game rule.
+pub const CHAT_MESSAGES_PER_WINDOW: u32 = 20;
+
+/// The window chat is counted over: one game minute.
+pub const CHAT_WINDOW_FRAMES: u64 = 900;
+
+/// The most chat messages one connection's inbox keeps; the oldest are
+/// dropped first.
+const MAX_CHAT_INBOX: usize = 256;
+
+/// The most observer connections one match admits.
+pub const MAX_OBSERVERS: usize = 8;
+
 /// The longest action delay a match accepts, in frames: about 17 seconds at
 /// the game's top speed; a longer one is not a latency anyone plays at.
 pub const MAX_ACTION_DELAY_FRAMES: u32 = 1024;
@@ -120,7 +137,7 @@ pub enum Handled {
         game_loop: u64,
         generation: u64,
         options: ObservationOptions,
-        seat: Option<usize>,
+        view: ObservationView,
     },
     /// A lockstep join parked until every participant has joined: ask
     /// [`Session::parked_join`] again once the match has started.
@@ -147,6 +164,90 @@ pub struct ObservationOptions {
     pub projectiles: bool,
 }
 
+/// Whose observation a connection reads: its seat's (with its reports), or
+/// an observer's (with its perspective and chat). Neither is the
+/// administrator's view of the first seat.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ObservationView {
+    pub seat: Option<usize>,
+    /// The observer's connection: resolved to its index when the answer is
+    /// built, so a waiter never indexes an observer that left.
+    pub observer: Option<ConnId>,
+}
+
+/// Whose view an observer reads (RFC 0002 section 19).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Perspective {
+    /// Everyone's: the whole map, allowed only by `allow_whole_map_view`.
+    Everyone,
+    /// One human player's house, read with that seat's gate.
+    House(u32),
+    /// Neither is available: the match allows no whole map and has no human
+    /// player. The observer reads nothing until one exists.
+    Unavailable,
+}
+
+/// What an observer's camera follows; the camera itself is API bookkeeping.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+enum FollowTarget {
+    #[default]
+    None,
+    Player(u32),
+    Units(Vec<u64>),
+}
+
+/// An observer's camera: where it was last moved, and what it follows. The
+/// game's camera has no distance to set (RFC 0002 section 19).
+#[derive(Debug, Clone, Default)]
+struct CameraState {
+    center: Option<proto::Point>,
+    follow: FollowTarget,
+}
+
+/// How many messages a connection sent in the current chat window.
+#[derive(Debug, Clone, Copy, Default)]
+struct ChatWindow {
+    start: Option<u64>,
+    count: u32,
+}
+
+impl ChatWindow {
+    /// The messages this connection sent in the window holding `game_loop`.
+    fn count_in(&self, game_loop: u64) -> u32 {
+        match self.start {
+            Some(start) if game_loop < start.saturating_add(CHAT_WINDOW_FRAMES) => self.count,
+            _ => 0,
+        }
+    }
+
+    /// Whether one more message at `game_loop`, beside `pending` already
+    /// accepted in the same batch, would exceed the bound.
+    fn is_full(&self, game_loop: u64, pending: u32) -> bool {
+        self.count_in(game_loop).saturating_add(pending) >= CHAT_MESSAGES_PER_WINDOW
+    }
+
+    fn record(&mut self, game_loop: u64) {
+        match self.start {
+            Some(start) if game_loop < start.saturating_add(CHAT_WINDOW_FRAMES) => {
+                self.count += 1;
+            }
+            _ => {
+                self.start = Some(game_loop);
+                self.count = 1;
+            }
+        }
+    }
+}
+
+/// One observer connection of a match: no house, its own perspective and
+/// camera, and the chat it has not read yet.
+struct Observer {
+    connection: Option<ConnId>,
+    perspective: Perspective,
+    camera: CameraState,
+    chat: Vec<proto::ChatMessage>,
+}
+
 /// The bookkeeping one seat's reports and score come from.
 #[derive(Clone, Default)]
 struct SeatBook {
@@ -162,6 +263,10 @@ struct SeatBook {
     observe_first: bool,
     /// Detachments this seat has not read yet.
     detach_reports: Vec<proto::SeatDetached>,
+    /// Chat this seat has not read yet.
+    chat: Vec<proto::ChatMessage>,
+    /// How much chat this seat sent in the current window.
+    chat_sent: ChatWindow,
 }
 
 /// One seat of a match: the house a connection plays and its bookkeeping. A
@@ -221,6 +326,9 @@ struct Setup {
     lockstep_timing: Option<LockstepTiming>,
     /// Lockstep only: how long a seat that owes a step may take.
     seat_timeout: Option<Duration>,
+    /// The match's observer token: `join_game` with it joins as an observer
+    /// (RFC 0002 section 19).
+    observer_token: String,
 }
 
 struct Game {
@@ -229,6 +337,8 @@ struct Game {
     /// The match's seats, in participant row order. A Skirmish and a replay
     /// hold one.
     seats: Vec<Seat>,
+    /// The match's observer connections. They own no house and never vote.
+    observers: Vec<Observer>,
     /// Set when the last participant joins: the match is being played from
     /// then on.
     started: bool,
@@ -356,6 +466,10 @@ impl Session {
         let Some(game) = &mut self.game else {
             return;
         };
+        if let Some(index) = game.observer_index(connection) {
+            game.observers.remove(index);
+            return;
+        }
         let Some(index) = game.seat_index(connection) else {
             return;
         };
@@ -562,7 +676,10 @@ impl Session {
                 return self.request_observation(id, connection, admin, &request);
             }
             request::Request::Action(request) => self.action(id, connection, &request),
-            request::Request::Step(request) => return self.step(id, connection, &request),
+            request::Request::Step(request) => return self.step(id, connection, admin, &request),
+            request::Request::ObsAction(request) => {
+                self.obs_action(id, connection, admin, &request)
+            }
             request::Request::Data(request) => self.data(id, connection, admin, &request),
             request::Request::Query(request) => self.query(id, connection, &request),
             request::Request::Debug(request) => {
@@ -589,21 +706,37 @@ impl Session {
 
     /// The current frame's observation, for a waiter [`Handled::AwaitLoop`]
     /// parked in match `generation`; a waiter whose match is gone, or was
-    /// restarted, is told so. `seat` says whether the seat asked, whose
-    /// reports the answer takes.
+    /// restarted, is told so. `view` says whose view the answer takes: a
+    /// seat's with its reports, or an observer's with its chat.
     pub fn observation(
         &mut self,
         id: u32,
         generation: u64,
         options: ObservationOptions,
-        seat: Option<usize>,
+        view: ObservationView,
     ) -> proto::Response {
         let current = generation == self.generation;
-        match &mut self.game {
-            Some(game) if current => {
-                let observation = game.observation(options, seat, seat.is_some());
-                self.reply(id, response::Response::Observation(observation))
+        if current
+            && let Some(game) = self.game.as_ref()
+            && let Some(connection) = view.observer
+        {
+            let Some(index) = game.observer_index(connection) else {
+                return self.refuse(id, "the observer's connection left the match");
+            };
+            if !options.disable_fog && game.observers[index].perspective == Perspective::Unavailable
+            {
+                return self.refuse(
+                    id,
+                    "the match shows observers no perspective: it allows no whole-map view and \
+                     has no human player to watch",
+                );
             }
+        }
+        match &mut self.game {
+            Some(game) if current => match game.observation(options, view) {
+                Ok(observation) => self.reply(id, response::Response::Observation(observation)),
+                Err(reason) => self.refuse(id, reason),
+            },
             _ => self.refuse(id, "the match ended before the frame was reached"),
         }
     }
@@ -787,6 +920,7 @@ impl Session {
                     seat_tokens: game.seats.iter().map(|seat| seat.token.clone()).collect(),
                     topology: game.setup.topology as i32,
                     random_seed: game.setup.seed,
+                    observer_token: game.setup.observer_token.clone(),
                 };
                 self.set_game(Some(game));
                 response
@@ -912,6 +1046,7 @@ impl Session {
             topology,
             lockstep_timing: timing,
             seat_timeout: timeout,
+            observer_token: seat_token().map_err(|error| (Error::LoadFailed, error))?,
         };
         if setup.action_delay_frames > MAX_ACTION_DELAY_FRAMES {
             return Err((
@@ -1075,8 +1210,11 @@ impl Session {
         Ok(Game {
             scenario,
             setup,
+            // A match with no participant has nobody to wait for: the
+            // administrator steps it, or it runs in realtime.
+            started: started || seats.is_empty(),
             seats,
-            started,
+            observers: Vec::new(),
             end: None,
             frame,
             start_raw,
@@ -1110,6 +1248,7 @@ impl Session {
             .seats
             .iter()
             .any(|seat| seat.connection == Some(connection))
+            || game.observer_index(connection).is_some()
         {
             return Handled::Reply(self.reply(
                 id,
@@ -1117,20 +1256,31 @@ impl Session {
                     error: Error::AlreadyJoined as i32,
                     error_details: "this connection already holds a seat".to_owned(),
                     player_id: 0,
+                    observer: false,
                 }),
             ));
         }
+        let token = request.seat_token.as_str();
         let Some(index) = game
             .seats
             .iter()
-            .position(|seat| same_bytes(seat.token.as_bytes(), request.seat_token.as_bytes()))
+            .position(|seat| same_bytes(seat.token.as_bytes(), token.as_bytes()))
         else {
+            // Not a seat: an observer token joins as an observer, which owns
+            // no house and never votes (RFC 0002 section 19).
+            if !token.is_empty()
+                && !game.setup.observer_token.is_empty()
+                && same_bytes(game.setup.observer_token.as_bytes(), token.as_bytes())
+            {
+                return Handled::Reply(self.join_observer(id, connection));
+            }
             return Handled::Reply(self.reply(
                 id,
                 response::Response::JoinGame(proto::ResponseJoinGame {
                     error: Error::InvalidSeatToken as i32,
-                    error_details: "no seat has this token".to_owned(),
+                    error_details: "no seat or observer has this token".to_owned(),
                     player_id: 0,
+                    observer: false,
                 }),
             ));
         };
@@ -1151,12 +1301,14 @@ impl Session {
                     error: error as i32,
                     error_details,
                     player_id: 0,
+                    observer: false,
                 }),
             ));
         }
         // A lockstep match starts when every participant has joined; a join
         // before that parks until the last one does. A Skirmish's one seat
-        // always starts it.
+        // always starts it, and a match with no participant is already
+        // started.
         let all_joined = game.seats.iter().all(|seat| seat.connection.is_some());
         game.started |= all_joined;
         if game.started {
@@ -1169,6 +1321,42 @@ impl Session {
                 generation: self.generation,
             }
         }
+    }
+
+    /// A connection that joined with the observer token: it adds an observer
+    /// to the match, which owns no house and does not wait for a start.
+    fn join_observer(&mut self, id: u32, connection: ConnId) -> proto::Response {
+        use proto::response_join_game::Error;
+        let Some(game) = &mut self.game else {
+            return self.wrong_status(id, "join_game");
+        };
+        if game.observers.len() >= MAX_OBSERVERS {
+            return self.reply(
+                id,
+                response::Response::JoinGame(proto::ResponseJoinGame {
+                    error: Error::TooManyObservers as i32,
+                    error_details: format!("the match admits at most {MAX_OBSERVERS} observers"),
+                    player_id: 0,
+                    observer: false,
+                }),
+            );
+        }
+        let perspective = game.default_perspective();
+        game.observers.push(Observer {
+            connection: Some(connection),
+            perspective,
+            camera: CameraState::default(),
+            chat: Vec::new(),
+        });
+        self.reply(
+            id,
+            response::Response::JoinGame(proto::ResponseJoinGame {
+                error: Error::Unspecified as i32,
+                error_details: String::new(),
+                player_id: 0,
+                observer: true,
+            }),
+        )
     }
 
     fn restart_game(&mut self, id: u32, request: &proto::RequestRestartGame) -> proto::Response {
@@ -1184,7 +1372,10 @@ impl Session {
             return self.refuse(id, "a replay is played again with start_replay");
         }
         let Some(Game {
-            mut setup, seats, ..
+            mut setup,
+            seats,
+            observers,
+            ..
         }) = self.game.take()
         else {
             return self.wrong_status(id, "restart_game");
@@ -1198,8 +1389,10 @@ impl Session {
         let response = match self.load_game(setup, tokens, connections, true) {
             Ok(mut game) => {
                 // The match is the same match again: it stays started even
-                // while a seat's connection is away.
+                // while a seat's connection is away, and its observers keep
+                // watching.
                 game.started = true;
+                game.observers = observers;
                 self.set_game(Some(game));
                 proto::ResponseRestartGame {
                     error: Error::Unspecified as i32,
@@ -1221,9 +1414,18 @@ impl Session {
     }
 
     fn leave_game(&mut self, id: u32, connection: ConnId, admin: bool) -> proto::Response {
-        let Some(game) = &self.game else {
+        let Some(game) = &mut self.game else {
             return self.wrong_status(id, "leave_game");
         };
+        // An observer leaving takes its own connection out of the match; the
+        // match goes on for everyone else.
+        if let Some(index) = game.observer_index(connection) {
+            game.observers.remove(index);
+            return self.reply(
+                id,
+                response::Response::LeaveGame(proto::ResponseLeaveGame {}),
+            );
+        }
         if !admin && game.seat_index(connection).is_none() {
             return self.refuse(
                 id,
@@ -1239,8 +1441,8 @@ impl Session {
 
     // --- reading and advancing ---------------------------------------------
 
-    /// The match, for a connection that may read it: its seat's or the
-    /// administrator's.
+    /// The match, for a connection that may read it: its seat's, an
+    /// observer's, or the administrator's.
     fn readable_game(
         &self,
         id: u32,
@@ -1251,10 +1453,13 @@ impl Session {
         let Some(game) = &self.game else {
             return Err(self.wrong_status(id, kind));
         };
-        if !admin && game.seat_index(connection).is_none() {
+        if !admin
+            && game.seat_index(connection).is_none()
+            && game.observer_index(connection).is_none()
+        {
             return Err(self.refuse(
                 id,
-                format!("{kind} needs a seat's connection or the administrator's"),
+                format!("{kind} needs a seat's or an observer's connection or the administrator's"),
             ));
         }
         Ok(game)
@@ -1289,8 +1494,23 @@ impl Session {
         }
         // An administrator without a seat reads the first seat's view
         // without taking its reports, as a Skirmish's administrator always
-        // has; a seat reads its own and takes them.
-        let seat = game.seat_index(connection);
+        // has; a seat reads its own and takes them; an observer reads its
+        // perspective and takes its chat.
+        let view = ObservationView {
+            seat: game.seat_index(connection),
+            observer: game.observer_index(connection).map(|_| connection),
+        };
+        if let Some(connection) = view.observer
+            && let Some(index) = game.observer_index(connection)
+            && !request.disable_fog
+            && game.observers[index].perspective == Perspective::Unavailable
+        {
+            return Handled::Reply(self.refuse(
+                id,
+                "the match shows observers no perspective: it allows no whole-map view and \
+                 has no human player to watch",
+            ));
+        }
         let options = ObservationOptions {
             disable_fog: request.disable_fog,
             projectiles: request.projectiles,
@@ -1302,15 +1522,17 @@ impl Session {
                     game_loop,
                     generation: self.generation,
                     options,
-                    seat,
+                    view,
                 }
             }
-            _ => Handled::Reply(self.observation(id, self.generation, options, seat)),
+            _ => Handled::Reply(self.observation(id, self.generation, options, view)),
         }
     }
 
     /// The game's command table and house actions for the seat (RFC 0002
-    /// section 8): checked now, sealed by the seat's next step.
+    /// section 8): checked now, sealed by the seat's next step. A chat action
+    /// is checked and delivered now; it is a network message, never a staged
+    /// command.
     fn action(
         &mut self,
         id: u32,
@@ -1333,28 +1555,134 @@ impl Session {
             );
         }
         let player_id = game.seats[index].player_id;
-        let result = match raw::act::check_actions(&game.scenario, player_id, &request.actions) {
-            Ok(checked) => {
-                let result = checked
-                    .iter()
-                    .map(|checked| proto::ActionResult {
-                        action_id: checked.action.action_id,
+        // The batch is admitted whole or not at all: a refused chat or
+        // command rejects every action of it.
+        let mut results: Vec<Option<proto::ActionResult>> = vec![None; request.actions.len()];
+        let mut chats: Vec<(usize, proto::ChatMessage)> = Vec::new();
+        let mut refused: Option<(usize, proto::ActionResultCode, String)> = None;
+        for (position, action) in request.actions.iter().enumerate() {
+            let Some(proto::action::Action::Chat(chat)) = &action.action else {
+                continue;
+            };
+            match check_chat(game, index, chat, chats.len() as u32) {
+                Ok(message) => chats.push((position, message)),
+                Err((code, details)) => {
+                    refused = Some((position, code, details));
+                    break;
+                }
+            }
+        }
+        let raw_positions: Vec<usize> = request
+            .actions
+            .iter()
+            .enumerate()
+            .filter(|(_, action)| !matches!(action.action, Some(proto::action::Action::Chat(_))))
+            .map(|(position, _)| position)
+            .collect();
+        let raw_actions: Vec<proto::Action> = raw_positions
+            .iter()
+            .map(|&position| request.actions[position].clone())
+            .collect();
+        let checked = raw::act::check_actions(&game.scenario, player_id, &raw_actions);
+        if refused.is_none()
+            && let Err(raw_results) = &checked
+        {
+            for (position, result) in raw_positions.iter().zip(raw_results) {
+                results[*position] = Some(result.clone());
+            }
+        }
+        if refused.is_none() && checked.is_ok() {
+            let game_loop = game.game_loop();
+            for (position, message) in chats {
+                game.seats[index].book.chat_sent.record(game_loop);
+                results[position] = Some(proto::ActionResult {
+                    action_id: request.actions[position].action_id,
+                    code: proto::ActionResultCode::ActionResultSuccess as i32,
+                    details: String::new(),
+                });
+                game.deliver_chat(index, message);
+            }
+            if let Ok(checked) = checked {
+                for position in raw_positions {
+                    results[position] = Some(proto::ActionResult {
+                        action_id: request.actions[position].action_id,
                         code: proto::ActionResultCode::ActionResultSuccess as i32,
                         details: String::new(),
-                    })
-                    .collect();
-                let game_loop = game.game_loop();
+                    });
+                }
                 let seat = &mut game.seats[index];
                 seat.book.score.admitted(checked.len(), game_loop);
                 seat.book.ledger.stage(checked);
-                result
             }
-            Err(result) => result,
-        };
+        } else {
+            if let Some((position, code, details)) = refused {
+                results[position] = Some(proto::ActionResult {
+                    action_id: request.actions[position].action_id,
+                    code: code as i32,
+                    details,
+                });
+            }
+            for (position, action) in request.actions.iter().enumerate() {
+                results[position].get_or_insert_with(|| proto::ActionResult {
+                    action_id: action.action_id,
+                    code: proto::ActionResultCode::ActionResultBatchRejected as i32,
+                    details: "another action in this batch was refused".to_owned(),
+                });
+            }
+        }
+        let result = results.into_iter().map(Option::unwrap_or_default).collect();
         self.reply(
             id,
             response::Response::Action(proto::ResponseAction { result }),
         )
+    }
+
+    /// `obs_action` (RFC 0002 section 19): an observer's perspective and
+    /// camera, or a replay connection's. It changes no simulation state.
+    fn obs_action(
+        &mut self,
+        id: u32,
+        connection: ConnId,
+        admin: bool,
+        request: &proto::RequestObsAction,
+    ) -> proto::Response {
+        let status = self.status();
+        let Some(game) = self.game.as_mut() else {
+            return self.wrong_status(id, "obs_action");
+        };
+        let outcome: Result<Vec<proto::ObsActionResult>, String> = if game.playback.is_some() {
+            if status != proto::Status::InReplay {
+                Err(format!(
+                    "obs_action is not possible in status {}",
+                    status.as_str_name()
+                ))
+            } else if !admin && game.seat_index(connection).is_none() {
+                Err("obs_action needs the replay's connection or the administrator's".to_owned())
+            } else {
+                Ok(game.obs_action_replay(request))
+            }
+        } else if let Some(index) = game.observer_index(connection) {
+            if status != proto::Status::InGame {
+                Err(format!(
+                    "obs_action is not possible in status {}",
+                    status.as_str_name()
+                ))
+            } else {
+                Ok(game.obs_action_observer(index, request))
+            }
+        } else {
+            Err(
+                "obs_action needs an observer's connection: join_game with the observer token"
+                    .to_owned(),
+            )
+        };
+        match outcome {
+            Ok(result) => self.reply(
+                id,
+                response::Response::ObsAction(proto::ResponseObsAction { result }),
+            ),
+            Err(reason) => self.refuse(id, reason),
+        }
     }
 
     /// The rules' static tables (RFC 0002 section 14), for the match's rules.
@@ -1390,17 +1718,22 @@ impl Session {
         self.reply(id, response::Response::Query(answer))
     }
 
-    fn step(&mut self, id: u32, connection: ConnId, request: &proto::RequestStep) -> Handled {
+    fn step(
+        &mut self,
+        id: u32,
+        connection: ConnId,
+        admin: bool,
+        request: &proto::RequestStep,
+    ) -> Handled {
         if !matches!(
             self.status(),
             proto::Status::InGame | proto::Status::InReplay
         ) {
             return Handled::Reply(self.wrong_status(id, "step"));
         }
-        let Some(index) = self.seat_of(connection) else {
-            return Handled::Reply(self.refuse(id, "step needs a seat's connection"));
+        let Some(game) = self.game.as_ref() else {
+            return Handled::Reply(self.wrong_status(id, "step"));
         };
-        let game = self.game.as_ref().expect("a match in this status");
         if game.setup.realtime {
             return Handled::Reply(self.refuse(
                 id,
@@ -1415,6 +1748,9 @@ impl Session {
         }
         let frames = u64::from(request.count.max(1));
         if game.playback.is_some() {
+            if self.seat_of(connection).is_none() {
+                return Handled::Reply(self.refuse(id, "step needs a seat's connection"));
+            }
             return match self.advance_replay(frames) {
                 Ok(game_loop) => Handled::Reply(self.reply(
                     id,
@@ -1423,6 +1759,26 @@ impl Session {
                 Err(error) => Handled::Reply(self.refuse(id, error)),
             };
         }
+        if game.lockstep() && game.seats.is_empty() {
+            // A match with no participant is stepped by the administrator
+            // (RFC 0002 section 5); observers never vote.
+            if !admin {
+                return Handled::Reply(self.refuse(
+                    id,
+                    "this match has no participant: the administrator steps it",
+                ));
+            }
+            return match self.advance(frames) {
+                Ok(game_loop) => Handled::Reply(self.reply(
+                    id,
+                    response::Response::Step(proto::ResponseStep { game_loop }),
+                )),
+                Err(error) => Handled::Reply(self.refuse(id, error)),
+            };
+        }
+        let Some(index) = self.seat_of(connection) else {
+            return Handled::Reply(self.refuse(id, "step needs a seat's connection"));
+        };
         if game.lockstep() {
             return self.step_lockstep(id, connection, index, frames);
         }
@@ -1732,15 +2088,19 @@ impl Session {
                     Err(why) => return self.refuse(id, format!("debug command {index}: {why}")),
                 },
             };
-            let Some(first) = game.seats.first() else {
-                return self.refuse(id, "this match has no seat to lend a strip to debug");
-            };
+            // A match with no participant has no strip to lend; the command
+            // still applies, as a map script's service input does.
             let strip = game
-                .scenario
-                .sim()
-                .production()
-                .factories()
-                .strip_visits(first.house);
+                .seats
+                .first()
+                .map(|first| {
+                    game.scenario
+                        .sim()
+                        .production()
+                        .factories()
+                        .strip_visits(first.house)
+                })
+                .unwrap_or_default();
             let mut clear_request = |_: vera20k_core::sim::intern::InternedId| {};
             let mut effects = FrameEffects::default()
                 .with_production_strip(&strip)
@@ -1894,6 +2254,447 @@ impl Game {
             .position(|seat| seat.connection == Some(connection))
     }
 
+    /// The observer `connection` holds.
+    fn observer_index(&self, connection: ConnId) -> Option<usize> {
+        self.observers
+            .iter()
+            .position(|observer| observer.connection == Some(connection))
+    }
+
+    /// The perspective a new observer starts with: the whole map when the
+    /// match allows it, else the first human player's view. A match with
+    /// neither (only computers, no whole map) leaves the observer without a
+    /// view rather than showing it the whole map (RFC 0002 section 4).
+    fn default_perspective(&self) -> Perspective {
+        if self.setup.allow_whole_map_view {
+            return Perspective::Everyone;
+        }
+        first_human_house(&self.scenario).map_or(Perspective::Unavailable, Perspective::House)
+    }
+
+    /// Whether `player_id` names a human player's house an observer may read
+    /// (RFC 0002 section 19). A computer house has no fog planes of its own
+    /// (E2), so it is not one.
+    fn human_perspective(&self, player_id: u32) -> bool {
+        human_house(&self.scenario, player_id)
+    }
+
+    /// The reader an observer's perspective uses.
+    fn perspective_reader(perspective: Perspective) -> Option<Reader> {
+        match perspective {
+            Perspective::Everyone => Some(Reader::WholeMap),
+            Perspective::House(player_id) => Some(Reader::Seat(player_id)),
+            Perspective::Unavailable => None,
+        }
+    }
+
+    /// Drop followed units that died or left the observer's sight; a follow
+    /// with no units left ends (RFC 0002 section 19).
+    fn prune_observer_follows(&mut self, index: usize) {
+        let Some(reader) = Self::perspective_reader(self.observers[index].perspective) else {
+            return;
+        };
+        let camera = &mut self.observers[index].camera;
+        if let FollowTarget::Units(tags) = &mut camera.follow {
+            tags.retain(|&tag| followed_unit_seen(&self.scenario, reader, tag));
+            if tags.is_empty() {
+                camera.follow = FollowTarget::None;
+            }
+        }
+    }
+
+    /// Drop the replay connection's followed units that died or left its
+    /// observed view.
+    fn prune_replay_follows(&mut self) {
+        let Some(playback) = self.playback.as_ref() else {
+            return;
+        };
+        let reader = playback.observed.map_or(Reader::WholeMap, Reader::Seat);
+        if !matches!(playback.camera.follow, FollowTarget::Units(_)) {
+            return;
+        }
+        let playback = self.playback.as_mut().expect("a replay");
+        if let FollowTarget::Units(tags) = &mut playback.camera.follow {
+            tags.retain(|&tag| followed_unit_seen(&self.scenario, reader, tag));
+            if tags.is_empty() {
+                playback.camera.follow = FollowTarget::None;
+            }
+        }
+    }
+
+    /// Why `player_id` is not a live observer's perspective, if it is not.
+    fn perspective_refusal(&self, player_id: u32) -> Option<proto::ObsActionResult> {
+        if self.human_perspective(player_id) {
+            return None;
+        }
+        let exists = self
+            .scenario
+            .sim()
+            .houses()
+            .order()
+            .get(player_id as usize)
+            .is_some();
+        Some(if exists {
+            obs_result(
+                proto::ActionResultCode::ActionResultNotSupported,
+                "a computer house has no fog planes of its own to read; watch a human player \
+                 or the whole map",
+            )
+        } else {
+            obs_result(
+                proto::ActionResultCode::ActionResultInvalidArgument,
+                format!("house {player_id} is not in this match"),
+            )
+        })
+    }
+
+    /// Apply one `obs_action` request to a live observer.
+    fn obs_action_observer(
+        &mut self,
+        index: usize,
+        request: &proto::RequestObsAction,
+    ) -> Vec<proto::ObsActionResult> {
+        request
+            .actions
+            .iter()
+            .map(|action| {
+                use proto::obs_action::Action;
+                match action.action.as_ref() {
+                    None => obs_result(
+                        proto::ActionResultCode::ActionResultInvalidArgument,
+                        "the action carries no action",
+                    ),
+                    Some(Action::PlayerPerspective(perspective)) => {
+                        self.observer_perspective(index, perspective)
+                    }
+                    Some(Action::CameraMove(move_)) => self.observer_camera_move(index, move_),
+                    Some(Action::CameraFollowPlayer(follow)) => {
+                        self.observer_follow_player(index, follow)
+                    }
+                    Some(Action::CameraFollowUnits(follow)) => {
+                        self.observer_follow_units(index, follow)
+                    }
+                }
+            })
+            .collect()
+    }
+
+    fn observer_perspective(
+        &mut self,
+        index: usize,
+        perspective: &proto::ActionObserverPlayerPerspective,
+    ) -> proto::ObsActionResult {
+        use proto::action_observer_player_perspective::Perspective as Asked;
+        match perspective.perspective {
+            None => obs_result(
+                proto::ActionResultCode::ActionResultInvalidArgument,
+                "the action names no perspective",
+            ),
+            Some(Asked::Everyone(_)) => {
+                if !self.setup.allow_whole_map_view {
+                    return obs_result(
+                        proto::ActionResultCode::ActionResultNotPermitted,
+                        "this match does not allow the whole-map view",
+                    );
+                }
+                let observer = &mut self.observers[index];
+                observer.perspective = Perspective::Everyone;
+                observer.camera.follow = FollowTarget::None;
+                obs_success()
+            }
+            Some(Asked::PlayerId(player_id)) => {
+                if let Some(refusal) = self.perspective_refusal(player_id) {
+                    return refusal;
+                }
+                let observer = &mut self.observers[index];
+                observer.perspective = Perspective::House(player_id);
+                observer.camera.follow = FollowTarget::None;
+                obs_success()
+            }
+        }
+    }
+
+    fn observer_camera_move(
+        &mut self,
+        index: usize,
+        move_: &proto::ActionObserverCameraMove,
+    ) -> proto::ObsActionResult {
+        let Some(pos) = move_.pos else {
+            return obs_result(
+                proto::ActionResultCode::ActionResultInvalidArgument,
+                "the camera move names no point",
+            );
+        };
+        let camera = &mut self.observers[index].camera;
+        camera.center = Some(pos);
+        camera.follow = FollowTarget::None;
+        obs_success()
+    }
+
+    fn observer_follow_player(
+        &mut self,
+        index: usize,
+        follow: &proto::ActionObserverCameraFollowPlayer,
+    ) -> proto::ObsActionResult {
+        if let Some(refusal) = self.perspective_refusal(follow.player_id) {
+            return refusal;
+        }
+        self.observers[index].camera.follow = FollowTarget::Player(follow.player_id);
+        obs_success()
+    }
+
+    fn observer_follow_units(
+        &mut self,
+        index: usize,
+        follow: &proto::ActionObserverCameraFollowUnits,
+    ) -> proto::ObsActionResult {
+        let Some(reader) = Self::perspective_reader(self.observers[index].perspective) else {
+            return obs_result(
+                proto::ActionResultCode::ActionResultNotPermitted,
+                "the observer has no perspective to follow units in",
+            );
+        };
+        if follow.unit_tags.is_empty() {
+            return obs_result(
+                proto::ActionResultCode::ActionResultInvalidArgument,
+                "follow_units names no unit",
+            );
+        }
+        if let Some(missing) = follow
+            .unit_tags
+            .iter()
+            .find(|&&tag| !followed_unit_seen(&self.scenario, reader, tag))
+        {
+            return obs_result(
+                proto::ActionResultCode::ActionResultInvalidTarget,
+                format!("unit {missing} is not in sight"),
+            );
+        }
+        self.observers[index].camera.follow = FollowTarget::Units(follow.unit_tags.clone());
+        obs_success()
+    }
+
+    /// Apply one `obs_action` request to a replay's connection: its
+    /// perspective is the replay's observed house, or everyone. A replay's
+    /// perspective may name any non-passive house the replay played, as
+    /// `start_replay` does.
+    fn obs_action_replay(
+        &mut self,
+        request: &proto::RequestObsAction,
+    ) -> Vec<proto::ObsActionResult> {
+        request
+            .actions
+            .iter()
+            .map(|action| {
+                use proto::obs_action::Action;
+                match action.action.as_ref() {
+                    None => obs_result(
+                        proto::ActionResultCode::ActionResultInvalidArgument,
+                        "the action carries no action",
+                    ),
+                    Some(Action::PlayerPerspective(perspective)) => {
+                        self.replay_perspective(perspective)
+                    }
+                    Some(Action::CameraMove(move_)) => self.replay_camera_move(move_),
+                    Some(Action::CameraFollowPlayer(follow)) => self.replay_follow_player(follow),
+                    Some(Action::CameraFollowUnits(follow)) => self.replay_follow_units(follow),
+                }
+            })
+            .collect()
+    }
+
+    fn replay_perspective(
+        &mut self,
+        perspective: &proto::ActionObserverPlayerPerspective,
+    ) -> proto::ObsActionResult {
+        use proto::action_observer_player_perspective::Perspective as Asked;
+        match perspective.perspective {
+            None => obs_result(
+                proto::ActionResultCode::ActionResultInvalidArgument,
+                "the action names no perspective",
+            ),
+            Some(Asked::Everyone(_)) => {
+                if !self.setup.allow_whole_map_view {
+                    return obs_result(
+                        proto::ActionResultCode::ActionResultNotPermitted,
+                        "the replay was started without whole_map_view",
+                    );
+                }
+                self.repoint_replay_seat(None);
+                obs_success()
+            }
+            Some(Asked::PlayerId(player_id)) => {
+                let valid = self
+                    .scenario
+                    .sim()
+                    .houses()
+                    .order()
+                    .get(player_id as usize)
+                    .is_some_and(|&house| {
+                        self.scenario
+                            .sim()
+                            .houses()
+                            .get(&house)
+                            .is_some_and(|state| !state.multiplay_passive())
+                    });
+                if !valid {
+                    return obs_result(
+                        proto::ActionResultCode::ActionResultInvalidArgument,
+                        format!("player {player_id} is not a player of the replay"),
+                    );
+                }
+                self.repoint_replay_seat(Some(player_id));
+                obs_success()
+            }
+        }
+    }
+
+    /// Point the replay's seat at the house to observe, as `start_replay`
+    /// does: its reports, events, alerts, labels and score become that
+    /// house's from here on (its report book starts fresh at the switch).
+    /// The lent strip stays the recording house's, so the played frames do
+    /// not change.
+    fn repoint_replay_seat(&mut self, observed: Option<u32>) {
+        let (house, player_id) = match observed {
+            Some(player_id) => {
+                let Some(&house) = self.scenario.sim().houses().order().get(player_id as usize)
+                else {
+                    return;
+                };
+                (house, player_id)
+            }
+            None => {
+                let playback = self.playback.as_ref().expect("a replay");
+                (playback.recording_house, playback.recording_player_id)
+            }
+        };
+        let playback = self.playback.as_mut().expect("a replay");
+        playback.observed = observed;
+        playback.camera.follow = FollowTarget::None;
+        let seat = &mut self.seats[0];
+        seat.house = house;
+        seat.player_id = player_id;
+        seat.book = SeatBook::default();
+        seat.pledge = None;
+        seat.step_answer = None;
+    }
+
+    fn replay_camera_move(
+        &mut self,
+        move_: &proto::ActionObserverCameraMove,
+    ) -> proto::ObsActionResult {
+        let Some(pos) = move_.pos else {
+            return obs_result(
+                proto::ActionResultCode::ActionResultInvalidArgument,
+                "the camera move names no point",
+            );
+        };
+        let camera = &mut self.playback.as_mut().expect("a replay").camera;
+        camera.center = Some(pos);
+        camera.follow = FollowTarget::None;
+        obs_success()
+    }
+
+    fn replay_follow_player(
+        &mut self,
+        follow: &proto::ActionObserverCameraFollowPlayer,
+    ) -> proto::ObsActionResult {
+        let valid = self
+            .scenario
+            .sim()
+            .houses()
+            .order()
+            .get(follow.player_id as usize)
+            .is_some_and(|&house| {
+                self.scenario
+                    .sim()
+                    .houses()
+                    .get(&house)
+                    .is_some_and(|state| !state.multiplay_passive())
+            });
+        if !valid {
+            return obs_result(
+                proto::ActionResultCode::ActionResultInvalidArgument,
+                format!("player {} is not a player of the replay", follow.player_id),
+            );
+        }
+        self.playback.as_mut().expect("a replay").camera.follow =
+            FollowTarget::Player(follow.player_id);
+        obs_success()
+    }
+
+    fn replay_follow_units(
+        &mut self,
+        follow: &proto::ActionObserverCameraFollowUnits,
+    ) -> proto::ObsActionResult {
+        if follow.unit_tags.is_empty() {
+            return obs_result(
+                proto::ActionResultCode::ActionResultInvalidArgument,
+                "follow_units names no unit",
+            );
+        }
+        let observed = self.playback.as_ref().expect("a replay").observed;
+        let reader = observed.map_or(Reader::WholeMap, Reader::Seat);
+        if let Some(missing) = follow
+            .unit_tags
+            .iter()
+            .find(|&&tag| !followed_unit_seen(&self.scenario, reader, tag))
+        {
+            return obs_result(
+                proto::ActionResultCode::ActionResultInvalidTarget,
+                format!("unit {missing} is not in sight"),
+            );
+        }
+        self.playback.as_mut().expect("a replay").camera.follow =
+            FollowTarget::Units(follow.unit_tags.clone());
+        obs_success()
+    }
+
+    /// Deliver a chat message to the seats and observers it is for (RFC 0002
+    /// section 19). The sender reads its own message; observers read every
+    /// message, whatever its scope.
+    fn deliver_chat(&mut self, sender: usize, message: proto::ChatMessage) {
+        use proto::ChatScope;
+        let scope = ChatScope::try_from(message.scope).unwrap_or(ChatScope::Unspecified);
+        let sender_house = self.seats[sender].house;
+        let included: Vec<usize> = {
+            let sim = self.scenario.sim();
+            let alliances = sim.house_alliances();
+            self.seats
+                .iter()
+                .enumerate()
+                .filter(|&(index, seat)| {
+                    if index == sender {
+                        return true;
+                    }
+                    match scope {
+                        ChatScope::Everyone => true,
+                        ChatScope::Allies => {
+                            alliances.is_allied(sim.interner(), sender_house, seat.house)
+                                && alliances.is_allied(sim.interner(), seat.house, sender_house)
+                        }
+                        ChatScope::Player => message.to_player_id == Some(seat.player_id),
+                        ChatScope::Unspecified => false,
+                    }
+                })
+                .map(|(index, _)| index)
+                .collect()
+        };
+        for index in included {
+            let inbox = &mut self.seats[index].book.chat;
+            inbox.push(message.clone());
+            if inbox.len() > MAX_CHAT_INBOX {
+                inbox.remove(0);
+            }
+        }
+        for observer in &mut self.observers {
+            observer.chat.push(message.clone());
+            if observer.chat.len() > MAX_CHAT_INBOX {
+                observer.chat.remove(0);
+            }
+        }
+    }
+
     /// The seats the barrier waits for: joined, not detached, and their
     /// house still playing.
     fn active_seats(&self) -> Vec<usize> {
@@ -1916,11 +2717,22 @@ impl Game {
             .is_none_or(HouseState::is_defeated)
     }
 
+    /// Whether the house at `player_id` is out of the match (defeated, or
+    /// gone).
+    fn house_defeated_id(&self, player_id: u32) -> bool {
+        let sim = self.scenario.sim();
+        sim.houses()
+            .order()
+            .get(player_id as usize)
+            .is_none_or(|&house| sim.houses().get(&house).is_none_or(HouseState::is_defeated))
+    }
+
     fn join_response(&self, index: usize) -> proto::ResponseJoinGame {
         proto::ResponseJoinGame {
             error: proto::response_join_game::Error::Unspecified as i32,
             error_details: String::new(),
             player_id: self.seats[index].player_id,
+            observer: false,
         }
     }
 
@@ -2064,24 +2876,52 @@ impl Game {
     fn observation(
         &mut self,
         options: ObservationOptions,
+        view: ObservationView,
+    ) -> Result<proto::ResponseObservation, String> {
+        if let Some(connection) = view.observer {
+            let Some(index) = self.observer_index(connection) else {
+                return Err("the observer's connection left the match".to_owned());
+            };
+            return self.observer_observation(options, index);
+        }
+        Ok(self.seat_observation(options, view.seat))
+    }
+
+    fn seat_observation(
+        &mut self,
+        options: ObservationOptions,
         seat: Option<usize>,
-        deliver: bool,
     ) -> proto::ResponseObservation {
+        if self.playback.is_some() {
+            self.prune_replay_follows();
+        }
         let view = seat.or_else(|| (!self.seats.is_empty()).then_some(0));
         let (mut player_result, end_reason) = match &self.end {
             Some(end) => (end.results.clone(), end.reason),
             None => (Vec::new(), proto::EndReason::Unspecified),
         };
-        // Everyone's view of a replay is the whole map's.
-        let everyone = self
-            .playback
-            .as_ref()
-            .is_some_and(|playback| playback.observed.is_none());
-        let reader = match view {
-            Some(index) if !options.disable_fog && !everyone => {
-                Reader::Seat(self.seats[index].player_id)
-            }
-            _ => Reader::WholeMap,
+        // A replay reads the house its connection observes (which
+        // `obs_action` can switch), or everyone's whole map. A live seat
+        // reads its own house, or the whole map when asked.
+        let playback_observed = self.playback.as_ref().map(|playback| playback.observed);
+        let (reader, score_seat, outcome_player) = match playback_observed {
+            Some(observed) => match observed {
+                Some(player_id) if !options.disable_fog => {
+                    let score_seat = self
+                        .seats
+                        .iter()
+                        .position(|seat| seat.player_id == player_id);
+                    (Reader::Seat(player_id), score_seat, Some(player_id))
+                }
+                _ => (Reader::WholeMap, None, None),
+            },
+            None => match view {
+                Some(index) if !options.disable_fog => {
+                    let player_id = self.seats[index].player_id;
+                    (Reader::Seat(player_id), Some(index), Some(player_id))
+                }
+                _ => (Reader::WholeMap, None, None),
+            },
         };
         let (mut player_common, mut raw_data) =
             raw::observe::observe(&self.scenario, reader, self.frame, options.projectiles);
@@ -2089,7 +2929,7 @@ impl Game {
         if let Some(common) = &mut player_common {
             common.color = color;
         }
-        let score = view.and_then(|index| {
+        let score = score_seat.and_then(|index| {
             player_common.as_ref().map(|_| {
                 self.seats[index].book.score.score(
                     &self.scenario,
@@ -2100,26 +2940,29 @@ impl Game {
         });
         // A seat whose house is defeated while the match runs sees its own
         // defeat; the other houses' results are not its business until the
-        // match stops.
+        // match stops. A replay's observed house reads its defeat the same
+        // way.
         if self.end.is_none()
-            && let Some(index) = view
-            && self.house_defeated(index)
+            && let Some(player_id) = outcome_player
+            && self.house_defeated_id(player_id)
         {
             player_result = vec![proto::PlayerResult {
-                player_id: self.seats[index].player_id,
+                player_id,
                 result: proto::Result::Defeat as i32,
             }];
         }
-        let (delivery, detached) = if deliver {
+        let deliver = seat.is_some();
+        let (delivery, detached, chat) = if deliver {
             let index = view.expect("delivering observation has a seat");
             let book = &mut self.seats[index].book;
             book.observe_first = false;
             (
                 book.reports.deliver(),
                 std::mem::take(&mut book.detach_reports),
+                std::mem::take(&mut book.chat),
             )
         } else {
-            (Delivery::default(), Vec::new())
+            (Delivery::default(), Vec::new(), Vec::new())
         };
         raw_data.events = delivery.events;
         raw_data.alerts = delivery.alerts;
@@ -2136,7 +2979,102 @@ impl Game {
             action_errors: delivery.errors,
             report: deliver.then_some(delivery.range),
             detached,
+            chat,
         }
+    }
+
+    /// An observer's observation: its perspective's view, and the chat it has
+    /// not read. It has no house, no reports and no score of its own.
+    fn observer_observation(
+        &mut self,
+        options: ObservationOptions,
+        index: usize,
+    ) -> Result<proto::ResponseObservation, String> {
+        self.prune_observer_follows(index);
+        let perspective = self.observers[index].perspective;
+        let reader = if options.disable_fog {
+            Reader::WholeMap
+        } else {
+            match perspective {
+                Perspective::Everyone => Reader::WholeMap,
+                Perspective::House(player_id) => Reader::Seat(player_id),
+                // Never silently replaced by the whole map (RFC 0002
+                // section 4): the request paths refuse this before here.
+                Perspective::Unavailable => {
+                    return Err(
+                        "the match shows observers no perspective: it allows no whole-map view \
+                         and has no human player to watch"
+                            .to_owned(),
+                    );
+                }
+            }
+        };
+        let (mut player_result, end_reason) = match &self.end {
+            Some(end) => (end.results.clone(), end.reason),
+            None => (Vec::new(), proto::EndReason::Unspecified),
+        };
+        let (mut player_common, raw_data) =
+            raw::observe::observe(&self.scenario, reader, self.frame, options.projectiles);
+        let observed_house = match reader {
+            Reader::Seat(player_id) => Some(player_id),
+            Reader::WholeMap => None,
+        };
+        let color = observed_house
+            .and_then(|player_id| {
+                self.seats
+                    .iter()
+                    .position(|seat| seat.player_id == player_id)
+            })
+            .map(|seat| self.seat_color(seat))
+            .unwrap_or_default();
+        if let Some(common) = &mut player_common {
+            common.color = color;
+        }
+        let score = observed_house.and_then(|player_id| {
+            let seat = self
+                .seats
+                .iter()
+                .position(|seat| seat.player_id == player_id)?;
+            player_common.as_ref().map(|_| {
+                self.seats[seat]
+                    .book
+                    .score
+                    .score(&self.scenario, player_id, self.game_loop())
+            })
+        });
+        // A watched player's own defeat shows while the match runs, as the
+        // player's seat reads it.
+        if self.end.is_none()
+            && let Some(player_id) = observed_house
+            && let Some(&house) = self.scenario.sim().houses().order().get(player_id as usize)
+            && self
+                .scenario
+                .sim()
+                .houses()
+                .get(&house)
+                .is_some_and(|state| state.is_defeated() || state.has_lost())
+        {
+            player_result = vec![proto::PlayerResult {
+                player_id,
+                result: proto::Result::Defeat as i32,
+            }];
+        }
+        let chat = std::mem::take(&mut self.observers[index].chat);
+        Ok(proto::ResponseObservation {
+            observation: Some(proto::Observation {
+                game_loop: self.game_loop(),
+                score,
+                player_common,
+                raw_data: Some(raw_data),
+            }),
+            player_result,
+            end_reason: end_reason as i32,
+            actions: Vec::new(),
+            action_errors: Vec::new(),
+            report: None,
+            detached: Vec::new(),
+            chat,
+        })
     }
 
     /// A seat's `[Colors]` scheme: its launch row's color priority, mapped
@@ -2462,6 +3400,143 @@ fn advance_lockstep(game: &mut Game, frames: u64) -> Result<u64, String> {
         game.end = game.ended();
     }
     Ok(game.game_loop())
+}
+
+/// A successful `obs_action` result.
+fn obs_success() -> proto::ObsActionResult {
+    proto::ObsActionResult {
+        code: proto::ActionResultCode::ActionResultSuccess as i32,
+        details: String::new(),
+    }
+}
+
+/// A refused `obs_action` result.
+fn obs_result(code: proto::ActionResultCode, details: impl Into<String>) -> proto::ObsActionResult {
+    proto::ObsActionResult {
+        code: code as i32,
+        details: details.into(),
+    }
+}
+
+/// The first human house that is not an observer's, by house index.
+fn first_human_house(scenario: &HeadlessScenario) -> Option<u32> {
+    let sim = scenario.sim();
+    sim.houses()
+        .order()
+        .iter()
+        .enumerate()
+        .find(|&(_, &house)| {
+            sim.houses().get(&house).is_some_and(|state| {
+                state.is_human()
+                    && !state.multiplay_passive()
+                    && !sim.session().is_observer_house(house)
+            })
+        })
+        .map(|(index, _)| index as u32)
+}
+
+/// Whether `player_id` names a human player's house an observer may read
+/// (RFC 0002 section 19). A computer house has no fog planes of its own
+/// (E2), so it is not one.
+fn human_house(scenario: &HeadlessScenario, player_id: u32) -> bool {
+    let sim = scenario.sim();
+    sim.houses()
+        .order()
+        .get(player_id as usize)
+        .is_some_and(|&house| {
+            sim.houses().get(&house).is_some_and(|state| {
+                state.is_human()
+                    && !state.multiplay_passive()
+                    && !sim.session().is_observer_house(house)
+            })
+        })
+}
+
+/// Whether a followed unit is alive and in `reader`'s sight now; a follow
+/// ends when it is not (RFC 0002 section 19).
+fn followed_unit_seen(scenario: &HeadlessScenario, reader: Reader, tag: u64) -> bool {
+    let alive = scenario
+        .sim()
+        .entities()
+        .get(tag)
+        .is_some_and(|entity| entity.is_alive());
+    if !alive {
+        return false;
+    }
+    let view = raw::seat_view(scenario, reader);
+    vera20k_core::sim::ext_modules::client_reads::sees_object(&view, tag as i64)
+}
+
+/// Check a chat action for the seat: a message within the byte bound and the
+/// seat's rate, addressed to a scope that exists. The message it delivers is
+/// stamped with the committed frame it was sent at.
+fn check_chat(
+    game: &Game,
+    seat: usize,
+    chat: &proto::ActionChat,
+    pending: u32,
+) -> Result<proto::ChatMessage, (proto::ActionResultCode, String)> {
+    use proto::ActionResultCode as Code;
+    let invalid = |details: String| (Code::ActionResultInvalidArgument, details);
+    let scope = proto::ChatScope::try_from(chat.scope).map_err(|_| {
+        invalid(format!(
+            "chat scope {} is not one this version knows",
+            chat.scope
+        ))
+    })?;
+    if scope == proto::ChatScope::Unspecified {
+        return Err(invalid("the message names no chat scope".to_owned()));
+    }
+    if chat.message.trim().is_empty() {
+        return Err(invalid("the message is empty".to_owned()));
+    }
+    if chat.message.len() > MAX_CHAT_BYTES {
+        return Err(invalid(format!(
+            "the message is {} bytes; chat is at most {MAX_CHAT_BYTES}",
+            chat.message.len()
+        )));
+    }
+    let to_player_id = match scope {
+        proto::ChatScope::Player => {
+            let Some(player_id) = chat.player_id else {
+                return Err(invalid(
+                    "a player-scoped message needs the house it is for".to_owned(),
+                ));
+            };
+            if !game.seats.iter().any(|seat| seat.player_id == player_id) {
+                return Err(invalid(format!(
+                    "player {player_id} is not a participant of this match"
+                )));
+            }
+            Some(player_id)
+        }
+        proto::ChatScope::Everyone | proto::ChatScope::Allies => {
+            if chat.player_id.is_some() {
+                return Err(invalid(
+                    "player_id is only for a player-scoped message".to_owned(),
+                ));
+            }
+            None
+        }
+        proto::ChatScope::Unspecified => unreachable!("checked above"),
+    };
+    if game.seats[seat]
+        .book
+        .chat_sent
+        .is_full(game.game_loop(), pending)
+    {
+        return Err((
+            Code::ActionResultRateLimited,
+            format!("at most {CHAT_MESSAGES_PER_WINDOW} chat messages a game minute"),
+        ));
+    }
+    Ok(proto::ChatMessage {
+        from_player_id: game.seats[seat].player_id,
+        message: chat.message.clone(),
+        game_loop: game.game_loop(),
+        scope: scope as i32,
+        to_player_id,
+    })
 }
 
 /// A house's result as the game holds it: the win and lose flags
@@ -3935,7 +5010,10 @@ mod tests {
             .unwrap()
             .units
             .iter()
-            .find(|unit| unit.owner == player_id && unit.unit_type.ends_with("MCV"))
+            .find(|unit| {
+                unit.owner == player_id
+                    && (unit.unit_type.ends_with("MCV") || unit.unit_type == "PCV")
+            })
             .unwrap_or_else(|| panic!("player {player_id} starts with its MCV"))
             .tag
     }
@@ -4769,6 +5847,762 @@ mod tests {
             assert_eq!(
                 observe(&mut session).end_reason(),
                 proto::EndReason::ReplayEnd
+            );
+        });
+    }
+
+    // --- observers and chat (RFC 0002 section 19) --------------------------
+
+    const OBSERVER: ConnId = 4;
+
+    fn computer(difficulty: proto::Difficulty) -> PlayerSetup {
+        PlayerSetup {
+            r#type: PlayerType::Computer as i32,
+            difficulty: difficulty as i32,
+            ..Default::default()
+        }
+    }
+
+    /// A match with no participant: two computers play and the
+    /// administrator steps it.
+    fn ai_only(seed: u32, allow_whole_map_view: bool, allow_debug: bool) -> request::Request {
+        request::Request::CreateGame(RequestCreateGame {
+            map: Some(request_create_game::Map::InstalledMap(
+                "XMP29U2.MAP".to_owned(),
+            )),
+            player_setup: vec![
+                computer(proto::Difficulty::Easy),
+                computer(proto::Difficulty::Easy),
+            ],
+            random_seed: Some(seed),
+            allow_debug,
+            allow_whole_map_view,
+            ..Default::default()
+        })
+    }
+
+    fn created(session: &mut Session, request: request::Request) -> proto::ResponseCreateGame {
+        let Some(response::Response::CreateGame(created)) = send(session, true, request).response
+        else {
+            panic!("create_game was refused");
+        };
+        assert_eq!(created.error_details, "");
+        created
+    }
+
+    fn join_observer(
+        session: &mut Session,
+        connection: ConnId,
+        token: &str,
+    ) -> proto::ResponseJoinGame {
+        let request = proto::Request {
+            id: 25,
+            request: Some(request::Request::JoinGame(proto::RequestJoinGame {
+                seat_token: token.to_owned(),
+            })),
+        };
+        let Handled::Reply(response) = session.handle(connection, false, request) else {
+            panic!("an observer join never parks");
+        };
+        let Some(response::Response::JoinGame(joined)) = response.response else {
+            panic!("join_game was answered with {:?}", response.response);
+        };
+        joined
+    }
+
+    fn admin_step(session: &mut Session, count: u32) -> u64 {
+        let request = proto::Request {
+            id: 31,
+            request: Some(request::Request::Step(proto::RequestStep { count })),
+        };
+        let Handled::Reply(response) = session.handle(ADMIN, true, request) else {
+            panic!("the administrator's step never parks");
+        };
+        match response.response {
+            Some(response::Response::Step(step)) => step.game_loop,
+            other => panic!("step was answered with {other:?}"),
+        }
+    }
+
+    fn obs_action_on(
+        session: &mut Session,
+        connection: ConnId,
+        actions: Vec<proto::ObsAction>,
+    ) -> Vec<proto::ObsActionResult> {
+        let request = proto::Request {
+            id: 40,
+            request: Some(request::Request::ObsAction(proto::RequestObsAction {
+                actions,
+            })),
+        };
+        let Handled::Reply(response) = session.handle(connection, false, request) else {
+            panic!("obs_action never parks");
+        };
+        match response.response {
+            Some(response::Response::ObsAction(action)) => action.result,
+            other => panic!("obs_action was answered with {other:?}"),
+        }
+    }
+
+    fn perspective(player_id: u32) -> proto::ObsAction {
+        proto::ObsAction {
+            action: Some(proto::obs_action::Action::PlayerPerspective(
+                proto::ActionObserverPlayerPerspective {
+                    perspective: Some(
+                        proto::action_observer_player_perspective::Perspective::PlayerId(player_id),
+                    ),
+                },
+            )),
+        }
+    }
+
+    fn everyone() -> proto::ObsAction {
+        proto::ObsAction {
+            action: Some(proto::obs_action::Action::PlayerPerspective(
+                proto::ActionObserverPlayerPerspective {
+                    perspective: Some(
+                        proto::action_observer_player_perspective::Perspective::Everyone(true),
+                    ),
+                },
+            )),
+        }
+    }
+
+    fn camera_move(x: i32, y: i32) -> proto::ObsAction {
+        proto::ObsAction {
+            action: Some(proto::obs_action::Action::CameraMove(
+                proto::ActionObserverCameraMove {
+                    pos: Some(proto::Point { x, y, z: 0 }),
+                },
+            )),
+        }
+    }
+
+    fn follow_units(tags: Vec<u64>) -> proto::ObsAction {
+        proto::ObsAction {
+            action: Some(proto::obs_action::Action::CameraFollowUnits(
+                proto::ActionObserverCameraFollowUnits { unit_tags: tags },
+            )),
+        }
+    }
+
+    fn code(result: &proto::ObsActionResult) -> proto::ActionResultCode {
+        result.code()
+    }
+
+    /// The units of `player_id` an observation lists, by tag.
+    fn owned_tags(
+        observation: &proto::ResponseObservation,
+        player_id: u32,
+    ) -> std::collections::BTreeSet<u64> {
+        observation
+            .observation
+            .as_ref()
+            .unwrap()
+            .raw_data
+            .as_ref()
+            .unwrap()
+            .units
+            .iter()
+            .filter(|unit| unit.owner == player_id)
+            .map(|unit| unit.tag)
+            .collect()
+    }
+
+    fn chat_action(
+        action_id: u32,
+        message: &str,
+        scope: proto::ChatScope,
+        player_id: Option<u32>,
+    ) -> proto::Action {
+        proto::Action {
+            action_id,
+            action: Some(proto::action::Action::Chat(proto::ActionChat {
+                message: message.to_owned(),
+                scope: scope as i32,
+                player_id,
+            })),
+        }
+    }
+
+    fn say(
+        session: &mut Session,
+        connection: ConnId,
+        action_id: u32,
+        message: &str,
+        scope: proto::ChatScope,
+        player_id: Option<u32>,
+    ) -> proto::ActionResult {
+        let request = proto::Request {
+            id: 41,
+            request: Some(request::Request::Action(proto::RequestAction {
+                actions: vec![chat_action(action_id, message, scope, player_id)],
+            })),
+        };
+        let Handled::Reply(response) = session.handle(connection, false, request) else {
+            panic!("action never parks");
+        };
+        match response.response {
+            Some(response::Response::Action(action)) => action.result.into_iter().next().unwrap(),
+            other => panic!("action was answered with {other:?}"),
+        }
+    }
+
+    /// An observer reads a match with no participant to its result while the
+    /// administrator steps it; it sees the whole map and cannot step itself.
+    #[test]
+    #[ignore = "requires the retail install: an AI-only lockstep match"]
+    fn an_observer_watches_an_ai_only_match_to_its_result() {
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            let created = created(&mut session, ai_only(23, true, true));
+            assert!(created.seat_tokens.is_empty());
+            assert!(!created.observer_token.is_empty());
+            assert_eq!(created.topology(), proto::Topology::Lockstep);
+            // The match has nobody to wait for: it is already playing.
+            assert_eq!(session.status(), proto::Status::InGame);
+            let joined = join_observer(&mut session, OBSERVER, &created.observer_token);
+            assert_eq!(
+                joined.error,
+                proto::response_join_game::Error::Unspecified as i32
+            );
+            assert!(joined.observer);
+            assert_eq!(joined.player_id, 0);
+            let whole = observe_on(&mut session, OBSERVER);
+            assert!(
+                whole.observation.as_ref().unwrap().player_common.is_none(),
+                "the observer's default view is the whole map"
+            );
+            assert!(
+                !whole
+                    .observation
+                    .as_ref()
+                    .unwrap()
+                    .raw_data
+                    .as_ref()
+                    .unwrap()
+                    .units
+                    .is_empty()
+            );
+            // An observer never votes: its step is refused and the match
+            // stays where it was.
+            let observer_step = proto::Request {
+                id: 42,
+                request: Some(request::Request::Step(proto::RequestStep { count: 4 })),
+            };
+            let Handled::Reply(refused) = session.handle(OBSERVER, false, observer_step) else {
+                panic!("an observer's step never parks");
+            };
+            assert!(refused.response.is_none());
+            assert!(!refused.error.is_empty());
+            // The administrator steps the AI-vs-AI match. Two Easy
+            // computers do not settle The Alamo in seconds of a debug build,
+            // so after a short run the game's own completion is reached by
+            // killing one side's units; the other side is left standing.
+            admin_step(&mut session, 32);
+            if session.status() != proto::Status::Ended {
+                let info = {
+                    let request = proto::Request {
+                        id: 43,
+                        request: Some(request::Request::GameInfo(proto::RequestGameInfo {})),
+                    };
+                    let Handled::Reply(response) = session.handle(ADMIN, true, request) else {
+                        panic!("game_info never parks");
+                    };
+                    match response.response {
+                        Some(response::Response::GameInfo(info)) => info,
+                        other => panic!("game_info was answered with {other:?}"),
+                    }
+                };
+                let playing: Vec<u32> = info
+                    .player_info
+                    .iter()
+                    .filter(|player| player.r#type() == PlayerType::Computer && !player.passive)
+                    .map(|player| player.player_id)
+                    .collect();
+                assert_eq!(playing.len(), 2);
+                let doomed: Vec<u64> = observe_on(&mut session, OBSERVER)
+                    .observation
+                    .as_ref()
+                    .unwrap()
+                    .raw_data
+                    .as_ref()
+                    .unwrap()
+                    .units
+                    .iter()
+                    .filter(|unit| unit.owner == playing[0])
+                    .map(|unit| unit.tag)
+                    .collect();
+                assert!(!doomed.is_empty());
+                debug_batch(
+                    &mut session,
+                    vec![proto::DebugCommand {
+                        command: Some(proto::debug_command::Command::KillUnit(
+                            proto::DebugKillUnit { tags: doomed },
+                        )),
+                    }],
+                );
+                admin_step(&mut session, 8);
+            }
+            assert_eq!(session.status(), proto::Status::Ended);
+            let ended = observe_on(&mut session, OBSERVER);
+            assert_eq!(ended.end_reason(), proto::EndReason::Game);
+            let results: Vec<_> = ended
+                .player_result
+                .iter()
+                .map(|result| result.result())
+                .collect();
+            assert_eq!(results.len(), 2, "{results:?}");
+            assert!(results.contains(&proto::Result::Defeat));
+            // No house is a human's, so the network completion flags no
+            // winner: the computer left standing is undecided (RFC 0002
+            // section 13's rule for the houses left standing).
+            assert!(session.game_loop().unwrap() > 0);
+            // The AI-only match's replay is recordable (E8), and a replay's
+            // connection takes `obs_action` too: everyone's view, then one
+            // computer's.
+            let info = {
+                let request = proto::Request {
+                    id: 46,
+                    request: Some(request::Request::GameInfo(proto::RequestGameInfo {})),
+                };
+                let Handled::Reply(response) = session.handle(ADMIN, true, request) else {
+                    panic!("game_info never parks");
+                };
+                match response.response {
+                    Some(response::Response::GameInfo(info)) => info,
+                    other => panic!("game_info was answered with {other:?}"),
+                }
+            };
+            let playing: Vec<u32> = info
+                .player_info
+                .iter()
+                .filter(|player| player.r#type() == PlayerType::Computer && !player.passive)
+                .map(|player| player.player_id)
+                .collect();
+            assert_eq!(playing.len(), 2);
+            let saved = save_replay(&mut session, true);
+            assert_eq!(saved.error_details, "");
+            send(
+                &mut session,
+                true,
+                request::Request::LeaveGame(proto::RequestLeaveGame {}),
+            );
+            start_replay(&mut session, saved.data, None);
+            let result = obs_action_on(&mut session, ADMIN, vec![everyone()]);
+            assert_eq!(
+                code(&result[0]),
+                proto::ActionResultCode::ActionResultSuccess
+            );
+            let result = obs_action_on(&mut session, ADMIN, vec![perspective(playing[0])]);
+            assert_eq!(
+                code(&result[0]),
+                proto::ActionResultCode::ActionResultSuccess
+            );
+            step(&mut session, 1);
+            let seen = observe_on(&mut session, ADMIN);
+            assert!(
+                seen.observation
+                    .as_ref()
+                    .unwrap()
+                    .raw_data
+                    .as_ref()
+                    .unwrap()
+                    .units
+                    .iter()
+                    .any(|unit| unit.owner == playing[0]),
+                "the replay's observer reads the house it chose"
+            );
+        });
+    }
+
+    /// A waiting observation names its observer's connection, so one that
+    /// leaves while the answer waits is refused instead of reading the
+    /// observer that took its place.
+    #[test]
+    #[ignore = "requires the retail install: two seats and two observers"]
+    fn a_waiting_observers_observation_is_refused_after_it_leaves() {
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            let created = create_lockstep(&mut session, 47, 0, None);
+            join_two(&mut session, &created);
+            join_observer(&mut session, OBSERVER, &created.observer_token);
+            let other: ConnId = 5;
+            join_observer(&mut session, other, &created.observer_token);
+            let generation = session.generation();
+            let view = ObservationView {
+                seat: None,
+                observer: Some(OBSERVER),
+            };
+            let answer = session.observation(50, generation, ObservationOptions::default(), view);
+            assert!(answer.response.is_some());
+            // The first observer leaves and the second shifts into its
+            // vector slot.
+            let leave = proto::Request {
+                id: 51,
+                request: Some(request::Request::LeaveGame(proto::RequestLeaveGame {})),
+            };
+            let Handled::Reply(reply) = session.handle(OBSERVER, false, leave) else {
+                panic!("leave_game never parks");
+            };
+            assert!(reply.response.is_some());
+            let refused = session.observation(52, generation, ObservationOptions::default(), view);
+            assert!(
+                refused.response.is_none(),
+                "the left observer's answer is gone"
+            );
+            assert!(refused.error[0].contains("left"));
+            // A closed observer's waiter is refused the same way.
+            let view = ObservationView {
+                seat: None,
+                observer: Some(other),
+            };
+            assert!(
+                session
+                    .observation(53, generation, ObservationOptions::default(), view)
+                    .response
+                    .is_some()
+            );
+            session.connection_closed(other);
+            let refused = session.observation(54, generation, ObservationOptions::default(), view);
+            assert!(refused.response.is_none());
+        });
+    }
+
+    /// A batch cannot send more chat than a game minute allows: the messages
+    /// accepted earlier in the same batch count.
+    #[test]
+    #[ignore = "requires the retail install: two seats and an observer"]
+    fn a_chat_batch_cannot_exceed_the_rate() {
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            let created = create_lockstep(&mut session, 53, 0, None);
+            join_two(&mut session, &created);
+            join_observer(&mut session, OBSERVER, &created.observer_token);
+            let actions: Vec<proto::Action> = (0..=CHAT_MESSAGES_PER_WINDOW)
+                .map(|index| chat_action(index, "flood", proto::ChatScope::Everyone, None))
+                .collect();
+            let request = proto::Request {
+                id: 55,
+                request: Some(request::Request::Action(proto::RequestAction { actions })),
+            };
+            let Handled::Reply(response) = session.handle(SEAT_A, false, request) else {
+                panic!("action never parks");
+            };
+            let Some(response::Response::Action(answer)) = response.response else {
+                panic!("action was answered with {:?}", response.response);
+            };
+            assert_eq!(
+                answer.result[0].code(),
+                proto::ActionResultCode::ActionResultBatchRejected
+            );
+            assert_eq!(
+                answer.result.last().unwrap().code(),
+                proto::ActionResultCode::ActionResultRateLimited
+            );
+            assert!(
+                observe_on(&mut session, OBSERVER).chat.is_empty(),
+                "a refused batch delivers nothing"
+            );
+        });
+    }
+
+    /// Switching a replay's perspective points its seat at the new house, so
+    /// its labels, reports and score are that house's.
+    #[test]
+    #[ignore = "requires the retail install: two seats and their replay"]
+    fn a_replay_perspective_switch_repoints_its_reports() {
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            let created = create_lockstep(&mut session, 43, 3, None);
+            let (first, second) = join_two(&mut session, &created);
+            deploy_on(&mut session, SEAT_A, first, 41);
+            deploy_on(&mut session, SEAT_B, second, 42);
+            step_both(&mut session, 6);
+            let saved = save_replay(&mut session, true);
+            assert_eq!(saved.error_details, "");
+            send(
+                &mut session,
+                true,
+                request::Request::LeaveGame(proto::RequestLeaveGame {}),
+            );
+            start_replay(&mut session, saved.data, Some(first));
+            let result = obs_action_on(&mut session, ADMIN, vec![perspective(second)]);
+            assert_eq!(
+                code(&result[0]),
+                proto::ActionResultCode::ActionResultSuccess
+            );
+            assert_eq!(
+                session.game.as_ref().unwrap().seats[0].player_id,
+                second,
+                "the replay's seat reports the observed house"
+            );
+            let mut labels = Vec::new();
+            for _ in 0..8 {
+                if session.status() == proto::Status::Ended {
+                    break;
+                }
+                step(&mut session, 1);
+                labels.extend(observe_on(&mut session, ADMIN).actions);
+            }
+            assert!(
+                labels.iter().any(|action| action.player_id == Some(second)),
+                "{labels:?}"
+            );
+            assert!(
+                labels
+                    .iter()
+                    .all(|action| action.player_id.is_none() || action.player_id == Some(second)),
+                "another house's label leaked: {labels:?}"
+            );
+        });
+    }
+
+    /// An observer reads one human player's view, switches it, and is never
+    /// given the whole map without `allow_whole_map_view`.
+    #[test]
+    #[ignore = "requires the retail install: two seats and an observer"]
+    fn an_observer_switches_perspective_and_is_refused_the_whole_map() {
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            let created = create_lockstep(&mut session, 29, 0, None);
+            assert!(!created.observer_token.is_empty());
+            let (first, second) = join_two(&mut session, &created);
+            let joined = join_observer(&mut session, OBSERVER, &created.observer_token);
+            assert!(joined.observer);
+            // The default perspective is the first human player's; ask for
+            // each explicitly and read what it shows.
+            let result = obs_action_on(&mut session, OBSERVER, vec![perspective(first)]);
+            assert_eq!(
+                code(&result[0]),
+                proto::ActionResultCode::ActionResultSuccess
+            );
+            let seen = observe_on(&mut session, OBSERVER);
+            let own = observe_on(&mut session, SEAT_A);
+            assert_eq!(owned_tags(&seen, first), owned_tags(&own, first));
+            assert!(owned_tags(&seen, second).is_empty(), "the enemy is in fog");
+            let result = obs_action_on(&mut session, OBSERVER, vec![perspective(second)]);
+            assert_eq!(
+                code(&result[0]),
+                proto::ActionResultCode::ActionResultSuccess
+            );
+            let seen = observe_on(&mut session, OBSERVER);
+            let own = observe_on(&mut session, SEAT_B);
+            assert_eq!(owned_tags(&seen, second), owned_tags(&own, second));
+            assert!(!owned_tags(&seen, second).is_empty());
+            assert!(owned_tags(&seen, first).is_empty());
+            // The whole map is refused, and an explicit whole-map request
+            // with it: neither is replaced by a perspective.
+            let result = obs_action_on(&mut session, OBSERVER, vec![everyone()]);
+            assert_eq!(
+                code(&result[0]),
+                proto::ActionResultCode::ActionResultNotPermitted
+            );
+            let request = proto::Request {
+                id: 44,
+                request: Some(request::Request::Observation(proto::RequestObservation {
+                    disable_fog: true,
+                    ..Default::default()
+                })),
+            };
+            let Handled::Reply(refused) = session.handle(OBSERVER, false, request) else {
+                panic!("observation never parks");
+            };
+            assert!(refused.response.is_none());
+            assert!(refused.error[0].contains("allow_whole_map_view"));
+            // Observers neither act nor vote.
+            let action = proto::Request {
+                id: 45,
+                request: Some(request::Request::Action(proto::RequestAction {
+                    actions: vec![chat_action(1, "hello", proto::ChatScope::Everyone, None)],
+                })),
+            };
+            let Handled::Reply(refused) = session.handle(OBSERVER, false, action) else {
+                panic!("an observer's action never parks");
+            };
+            assert!(refused.response.is_none());
+            assert!(refused.error[0].contains("seat"));
+            assert_eq!(session.status(), proto::Status::InGame);
+        });
+    }
+
+    /// Chat reaches everyone, the sender's allies or one player, depending
+    /// on its scope; it is length-bounded, rate-bounded, leaves the state
+    /// hash alone and is not recorded in a replay.
+    #[test]
+    #[ignore = "requires the retail install: two seats and an observer"]
+    fn chat_reaches_its_scope_and_never_enters_the_match() {
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            let created = create_lockstep(&mut session, 31, 0, None);
+            let (first, second) = join_two(&mut session, &created);
+            let joined = join_observer(&mut session, OBSERVER, &created.observer_token);
+            assert!(joined.observer);
+            // Everyone: both seats and the observer read it.
+            let result = say(
+                &mut session,
+                SEAT_A,
+                1,
+                "unique-chat-token everyone",
+                proto::ChatScope::Everyone,
+                None,
+            );
+            assert_eq!(result.code(), proto::ActionResultCode::ActionResultSuccess);
+            for connection in [SEAT_A, SEAT_B, OBSERVER] {
+                let chat = observe_on(&mut session, connection).chat;
+                assert_eq!(chat.len(), 1, "connection {connection}");
+                assert_eq!(chat[0].from_player_id, first);
+                assert_eq!(chat[0].scope(), proto::ChatScope::Everyone);
+                assert_eq!(chat[0].game_loop, 0);
+            }
+            // Allies: the sender and the observer read it; the enemy seat
+            // does not.
+            let result = say(
+                &mut session,
+                SEAT_A,
+                2,
+                "unique-chat-token allies",
+                proto::ChatScope::Allies,
+                None,
+            );
+            assert_eq!(result.code(), proto::ActionResultCode::ActionResultSuccess);
+            assert!(observe_on(&mut session, SEAT_B).chat.is_empty());
+            assert_eq!(
+                observe_on(&mut session, SEAT_A).chat[0].scope(),
+                proto::ChatScope::Allies
+            );
+            assert_eq!(observe_on(&mut session, OBSERVER).chat.len(), 1);
+            // One player: the target and the observer read it.
+            let result = say(
+                &mut session,
+                SEAT_A,
+                3,
+                "unique-chat-token player",
+                proto::ChatScope::Player,
+                Some(second),
+            );
+            assert_eq!(result.code(), proto::ActionResultCode::ActionResultSuccess);
+            let chat = observe_on(&mut session, SEAT_B).chat;
+            assert_eq!(chat.len(), 1);
+            assert_eq!(chat[0].scope(), proto::ChatScope::Player);
+            assert_eq!(chat[0].to_player_id, Some(second));
+            assert_eq!(observe_on(&mut session, OBSERVER).chat.len(), 1);
+            // A message longer than 256 UTF-8 bytes is refused.
+            let long = "x".repeat(MAX_CHAT_BYTES + 1);
+            let result = say(
+                &mut session,
+                SEAT_A,
+                4,
+                &long,
+                proto::ChatScope::Everyone,
+                None,
+            );
+            assert_eq!(
+                result.code(),
+                proto::ActionResultCode::ActionResultInvalidArgument
+            );
+            assert!(observe_on(&mut session, SEAT_B).chat.is_empty());
+            assert!(observe_on(&mut session, OBSERVER).chat.is_empty());
+            // Chat is not simulation state: the hash does not move.
+            let before = state_hash(&mut session);
+            say(
+                &mut session,
+                SEAT_A,
+                5,
+                "unique-chat-token hash",
+                proto::ChatScope::Everyone,
+                None,
+            );
+            assert_eq!(state_hash(&mut session), before);
+            // It is not recorded: the replay's bytes do not carry it.
+            let saved = save_replay(&mut session, true);
+            assert_eq!(saved.error_details, "");
+            assert!(
+                !saved
+                    .data
+                    .windows(18)
+                    .any(|window| window == b"unique-chat-token"),
+                "a replay records no chat"
+            );
+            // The rate bound: a seat may send a bounded number a game minute.
+            let mut refused = None;
+            // One more than the bound: the last one is refused.
+            for index in 0..=CHAT_MESSAGES_PER_WINDOW {
+                let result = say(
+                    &mut session,
+                    SEAT_B,
+                    100 + index,
+                    "rate",
+                    proto::ChatScope::Everyone,
+                    None,
+                );
+                if result.code() != proto::ActionResultCode::ActionResultSuccess {
+                    refused = Some(result);
+                    break;
+                }
+            }
+            let refused = refused.expect("the rate bound refuses one message");
+            assert_eq!(
+                refused.code(),
+                proto::ActionResultCode::ActionResultRateLimited
+            );
+        });
+    }
+
+    /// A followed unit ends its follow when it dies, and a camera move ends
+    /// the follow too.
+    #[test]
+    #[ignore = "requires the retail install: two seats and an observer"]
+    fn an_observer_follow_ends_when_its_unit_dies() {
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            let created = create_lockstep(&mut session, 37, 0, None);
+            let (first, _second) = join_two(&mut session, &created);
+            join_observer(&mut session, OBSERVER, &created.observer_token);
+            let result = obs_action_on(&mut session, OBSERVER, vec![perspective(first)]);
+            assert_eq!(
+                code(&result[0]),
+                proto::ActionResultCode::ActionResultSuccess
+            );
+            let mcv = seat_mcv(&observe_on(&mut session, SEAT_A), first);
+            let result = obs_action_on(&mut session, OBSERVER, vec![follow_units(vec![mcv])]);
+            assert_eq!(
+                code(&result[0]),
+                proto::ActionResultCode::ActionResultSuccess
+            );
+            assert_eq!(
+                session.game.as_ref().unwrap().observers[0].camera.follow,
+                FollowTarget::Units(vec![mcv])
+            );
+            // A camera move ends a follow too.
+            obs_action_on(&mut session, OBSERVER, vec![camera_move(10, 10)]);
+            assert_eq!(
+                session.game.as_ref().unwrap().observers[0].camera.follow,
+                FollowTarget::None
+            );
+            assert_eq!(
+                session.game.as_ref().unwrap().observers[0].camera.center,
+                Some(proto::Point { x: 10, y: 10, z: 0 })
+            );
+            // Follow again, then let the unit die: the next observation ends
+            // the follow.
+            let result = obs_action_on(&mut session, OBSERVER, vec![follow_units(vec![mcv])]);
+            assert_eq!(
+                code(&result[0]),
+                proto::ActionResultCode::ActionResultSuccess
+            );
+            debug_batch(
+                &mut session,
+                vec![proto::DebugCommand {
+                    command: Some(proto::debug_command::Command::KillUnit(
+                        proto::DebugKillUnit { tags: vec![mcv] },
+                    )),
+                }],
+            );
+            observe_on(&mut session, OBSERVER);
+            assert_eq!(
+                session.game.as_ref().unwrap().observers[0].camera.follow,
+                FollowTarget::None
             );
         });
     }

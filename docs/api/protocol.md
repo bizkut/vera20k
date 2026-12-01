@@ -72,7 +72,11 @@ cannot read is answered too, with `Response.error` set.
 | --- | --- | --- |
 | Administrator | `Authorization: Bearer <token>` in the handshake | Everything but `step`, which is the seat's |
 | Seat | `join_game` with one of the tokens from `ResponseCreateGame.seat_tokens`; a lockstep match has one seat per participant, each on its own connection | `step`, `action`, `query`, `observation`, `data`, `game_info`, `leave_game`, and what anyone may |
+| Observer | `join_game` with `ResponseCreateGame.observer_token`; it owns no house and never votes | `obs_action`, `observation`, `data`, `game_info`, `leave_game`, and what anyone may |
 | Anyone | — | `ping`, `available_maps`, `join_game` |
+
+Every match returns an observer token: one token for all its observers, each on its own
+connection (at most 8). An observer reads committed frames only.
 
 One connection can be both: the administrator's connection that `pyvera`'s `ServerProcess`
 opens can create the match and then join its seat, as the [SDK's example](../../sdk/python/README.md#a-match)
@@ -85,7 +89,7 @@ Every `Response.status` is the server's status after the request.
 | Status | Meaning |
 | --- | --- |
 | `STATUS_LAUNCHED` | No match |
-| `STATUS_INIT_GAME` | A match is built, at frame 0, and waits for its seats to join (a lockstep match: all of them) |
+| `STATUS_INIT_GAME` | A match is built, at frame 0, and waits for its seats to join (a lockstep match: all of them; a match with no participant is already `IN_GAME`) |
 | `STATUS_IN_GAME` | The match is being played |
 | `STATUS_IN_REPLAY` | A replay is being played |
 | `STATUS_ENDED` | The match has its result or reached its loop limit; it can still be read |
@@ -98,14 +102,15 @@ Every `Response.status` is the server's status after the request.
 | `ping` | anyone | any | The game's version, the protocol version, whether this connection is the administrator's |
 | `available_maps` | anyone | any | The maps the Skirmish screen's Choose Map lists, with their start positions and modes |
 | `save_map` | administrator | any | Keeps a map file in the server's map folder, where `installed_map` and `available_maps` find it, and returns the name to use: `<stem>.map`, or `<stem>-<first 8 hex digits of its SHA-256>.map` when one of the game's maps or another file already holds that name. Nothing is replaced, and the same bytes sent again reuse the kept file |
-| `create_game` | administrator | `LAUNCHED`, `ENDED` | Builds the match at frame 0 and returns one seat token per participant, the seed and the topology |
-| `join_game` | holder of a token | `INIT_GAME`, or later when the seat's connection has closed | Gives this connection the seat; a connection holds at most one (`ALREADY_JOINED`). A lockstep match starts when every participant has joined; a join before that is answered then, and is refused if its connection closes first |
+| `create_game` | administrator | `LAUNCHED`, `ENDED` | Builds the match at frame 0 and returns one seat token per participant, the observer token, the seed and the topology |
+| `join_game` | holder of a token | `INIT_GAME`, or later when the seat's connection has closed | Gives this connection the seat (or, with the observer token, an observer); a connection holds at most one (`ALREADY_JOINED`). A lockstep match starts when every participant has joined; a join before that is answered then, and is refused if its connection closes first. An observer join never waits and does not start the match |
 | `restart_game` | administrator | `IN_GAME`, `ENDED` | Builds the same setup again at frame 0; the seats stay joined. With no seed it is the same match again. A match still waiting for its seats (`INIT_GAME`) is refused |
 | `leave_game` | a seat or administrator | a match exists | Drops the match |
 | `game_info` | seat or administrator | a match exists | Map, mode, seed, options, houses, rules hash, versions, and the map at frame 0 (`start_raw`) |
-| `step` | seat | `IN_GAME`, stepped matches; `IN_REPLAY` | Seals the seat's staged actions, then runs `count` frames (at most 65,536), or fewer when the match stops; returns the frame reached. In a lockstep match it runs when every seat has stepped (see [Lockstep matches](#lockstep-matches)). In a replay, runs its recorded frames |
+| `step` | seat; the administrator in a match with no participant | `IN_GAME`, stepped matches; `IN_REPLAY` | Seals the seat's staged actions, then runs `count` frames (at most 65,536), or fewer when the match stops; returns the frame reached. In a lockstep match it runs when every seat has stepped (see [Lockstep matches](#lockstep-matches)); a match with no participant is stepped by the administrator's `step`, and an observer never steps. In a replay, runs its recorded frames |
 | `action` | seat | `IN_GAME` | Checks a batch of actions and stages it for the next `step` (in a realtime match, the next frame) |
-| `observation` | seat or administrator | `IN_GAME`, `IN_REPLAY`, `ENDED` | What the seat sees now and its reports since its previous observation; the seats that detached since it, and once the match has stopped, every playing house's result and why it stopped |
+| `observation` | seat, observer or administrator | `IN_GAME`, `IN_REPLAY`, `ENDED` | What the seat sees now and its reports since its previous observation; what an observer's perspective sees and the chat it has not read; the seats that detached since it, and once the match has stopped, every playing house's result and why it stopped |
+| `obs_action` | observer; a replay's connection | `IN_GAME` observers; `IN_REPLAY` | The observer's perspective and camera (see [Observers and chat](#observers-and-chat)) |
 | `data` | seat or administrator | a match exists | The rules' static tables: types, weapons, warheads, superweapons, names, abilities |
 | `query` | seat | `IN_GAME`, `IN_REPLAY`, `ENDED` | Pathing, placement, buildable, engage, threat and superweapon-target answers |
 | `debug` | administrator | matches created with `allow_debug` | `state_hash` (the hash of the whole match state, and of each part of it on request) and the [debug commands](#debug-commands) |
@@ -134,14 +139,17 @@ value was wrong.
   map folder first).
 - **A mode**: an id from the game's mode list (`MPModesMD.ini`); left out, Battle. Team Alliance
   needs a team on every row, and Free For All allows none, as on the screen.
-- **Rows** (`player_setup`): one or more `PARTICIPANT` rows and any number of `COMPUTER` rows. An
-  OFFLINE match has exactly one participant and at least one computer; a LOCKSTEP match has at
-  least one participant, each its own seat. Observer rows are refused (`UNSUPPORTED_PLAYER_SETUP`)
-  until the observer chain. Each row may name a country, color, start position and team; what is
-  left out is the screen's Random, Auto or none. Random rows are resolved by the screen's own
-  rule (humans, then computers; country before color; a color is redrawn until free) from a
-  stream seeded by `random_seed`. Participant names are made distinct from each other and from
-  the loader's houses, so a seat can be told apart in `game_info`.
+- **Rows** (`player_setup`): any number of `PARTICIPANT`, `COMPUTER` and `OBSERVER` rows. An
+  OFFLINE match has exactly one participant and at least one computer; a LOCKSTEP match has
+  participants, computers, or both, and one seat per participant row. A LOCKSTEP match with no
+  participant row is an AI-only match: the administrator steps it and observers watch it.
+  An `OBSERVER` row owns no house, claims no start position and changes no simulation state;
+  its country, color, start and team are ignored. Each other row may name a country, color,
+  start position and team; what is left out is the screen's Random, Auto or none. Random rows
+  are resolved by the screen's own rule (humans, then computers; country before color; a color
+  is redrawn until free) from a stream seeded by `random_seed`. Participant names are made
+  distinct from each other and from the loader's houses, so a seat can be told apart in
+  `game_info`.
 - **Options**: any of the screen's options; what is left out keeps the game's default.
   `game_info` reports the values the match plays with.
 - `random_seed`, `realtime`, `max_game_loops`, `allow_debug`, `allow_whole_map_view` (lets
@@ -149,9 +157,9 @@ value was wrong.
   [Timing](#timing), at most 1024; in a lockstep match it is MaxAhead) and `record_replay`
   (left out: the match keeps its [replay](#replays)).
 - `topology`: `OFFLINE`, `LOCKSTEP`, or left out/`UNSPECIFIED` (one participant: OFFLINE;
-  several: LOCKSTEP). A lockstep match also takes `seat_timeout_ms` (default 30000, 0 for no
-  timeout) and `lockstep_timing` (`max_ahead_frames`, default 10; `send_rate`, absent for every
-  frame). `realtime` is refused for LOCKSTEP: a stepped match advances as it is stepped.
+  several or none: LOCKSTEP). A lockstep match also takes `seat_timeout_ms` (default 30000, 0
+  for no timeout) and `lockstep_timing` (`max_ahead_frames`, default 10; `send_rate`, absent for
+  every frame). `realtime` is refused for LOCKSTEP: a stepped match advances as it is stepped.
 
 Two matches created from the same request with the same `random_seed`, on the same build and
 game files, are the same match frame for frame: `debug.state_hash` shows it.
@@ -202,6 +210,44 @@ simulation:
   and one detached seat has no network completion and stops only at `max_game_loops`.
 - **Replays.** A lockstep match records the game's own replay, and `start_replay` plays it
   back; a LAN replay reaches the same state hashes (`ReplayRunner`).
+
+### Observers and chat
+
+`ResponseCreateGame.observer_token` joins a connection as an observer. It has no house, no
+reports and no score, takes no step and sends no `action`; it reads committed frames only.
+
+- **Perspective.** An observer reads with the core's spectator viewer (`client_reads::Viewer`):
+  the whole map when the match allows it (`allow_whole_map_view`), else one human player's view,
+  by default the first human player's house. `obs_action` `ActionObserverPlayerPerspective`
+  switches between `player_id` (one human participant's house) and `everyone` (the whole map).
+  `everyone` is refused `NOT_PERMITTED` unless the match allows the whole-map view, and a
+  computer house's perspective is refused `NOT_SUPPORTED`: its fog planes are not kept (RFC 0002
+  section 4, E2). A perspective is never silently replaced by the whole map. A match with no
+  human player and no whole-map view shows an observer nothing, and its `observation` is
+  refused rather than answered with the whole map. A perspective's `observation` reports that
+  player's house and units as the read gate shows them, and its score while it is a seat's; it
+  carries no reports.
+- **Camera.** `ActionObserverCameraMove` stores a point; `ActionObserverCameraFollowPlayer` and
+  `ActionObserverCameraFollowUnits` store a follow. A followed unit that dies or leaves the
+  observer's sight ends its follow, and a camera move or perspective change ends any follow. The
+  camera is API bookkeeping: it changes nothing simulated and is not part of an observation. The
+  game's camera has no distance to set, so the protocol has none.
+- **Replays.** `obs_action` is also valid on the connection that started a replay: it switches
+  the replay's observed house, or everyone's view when the replay was started with
+  `whole_map_view`, and its camera. The replay's seat reports the chosen house from the switch
+  on (its reports, labels, events and score start there); the lent production strip stays the
+  recording seat's, so the frames played do not change.
+- **Chat.** A seat sends `ActionChat{message, scope}` in a normal `action` batch; it is delivered
+  when the request is answered, not sealed by a step and never turned into a command. `scope` is
+  `EVERYONE` (every participant's seat), `ALLIES` (the seats whose houses are mutually allied
+  with the sender's) or `PLAYER` (one `player_id`); an observer reads every message whatever its
+  scope. `ResponseObservation.chat` carries each connection's unread messages with their sender,
+  committed frame, scope and (for `PLAYER`) target. A message is at most 256 UTF-8 bytes, and a
+  seat may send 20 a game minute (900 frames), the messages already accepted in the same batch
+  included; a longer or too-frequent message is refused `INVALID_ARGUMENT` or `RATE_LIMITED`,
+  and the whole batch is rejected. Chat is a network
+  message the API delivers between this server's connections: it never enters the simulation,
+  the state hash or a replay.
 
 ### Time
 
@@ -402,8 +448,9 @@ ends. The windowed game writes the same file for a match it plays, and `vera20k
   on `step`, checking every recorded hash. `observed_player_id` chooses the house whose seat
   view the observations take (with `whole_map_view`, `disable_fog` is allowed too); left out,
   the observations are everyone's: the whole map. `map_data` supplies the map when the server
-  does not have it; it must be the recorded file. With `record_replay`, `save_replay` returns
-  the replay up to the frame reached.
+  does not have it; it must be the recorded file. `obs_action` switches the observed house and
+  the camera while it plays (see [Observers and chat](#observers-and-chat)). With
+  `record_replay`, `save_replay` returns the replay up to the frame reached.
 - **Labels.** A replay observation's `actions` are the observed house's commands that executed
   since the previous observation (everyone's view: every house's), as the order table's rows,
   with `action_id` 0, `player_id` set and `game_loop` the frame the command executed. A

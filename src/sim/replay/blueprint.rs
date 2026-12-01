@@ -221,8 +221,22 @@ impl MatchStartBlueprint {
             "only a Cooperative or scripted lockstep replay can inherit a campaign record"
         );
         anyhow::ensure!(
-            facts.local_player_index < facts.humans.len()
-                && facts.humans.len() + facts.opponents.len() <= SKIRMISH_MAX_SLOT_COUNT
+            // A LAN match may have no human row at all (RFC 0002 section 4,
+            // E8): the computers play and observers watch, so there is no
+            // local player; the loader takes index 0 then. An offline
+            // Skirmish's local player still indexes its human rows.
+            (facts.humans.is_empty()
+                && facts.local_player_index == 0
+                && self.admitted.execution_topology().is_lockstep())
+                || facts.local_player_index < facts.humans.len(),
+            "invalid replay launch seats"
+        );
+        anyhow::ensure!(
+            !facts.humans.is_empty() || !facts.opponents.is_empty(),
+            "a replay launch seats no player"
+        );
+        anyhow::ensure!(
+            facts.humans.len() + facts.opponents.len() <= SKIRMISH_MAX_SLOT_COUNT
                 && facts.options.ai_players >= 0
                 && facts.options.ai_players as usize <= SKIRMISH_MAX_SLOT_COUNT,
             "invalid replay launch seats"

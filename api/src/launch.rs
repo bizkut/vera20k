@@ -31,7 +31,7 @@ pub(crate) struct LockstepTiming {
 }
 
 /// The topology a request asks for: its own, or the one its rows imply
-/// (one participant: the Skirmish rules; several: the network rules).
+/// (one participant: the Skirmish rules; several or none: the network rules).
 pub(crate) fn request_topology(request: &RequestCreateGame) -> Result<Topology, Refusal> {
     let participants = request
         .player_setup
@@ -39,9 +39,9 @@ pub(crate) fn request_topology(request: &RequestCreateGame) -> Result<Topology, 
         .filter(|row| row.r#type() == PlayerType::Participant)
         .count();
     match request.topology {
-        // UNSPECIFIED: one participant is a Skirmish, several are a network
-        // match.
-        0 if participants > 1 => Ok(Topology::Lockstep),
+        // UNSPECIFIED: one participant is a Skirmish, several or none are a
+        // network match.
+        0 if participants != 1 => Ok(Topology::Lockstep),
         0 => Ok(Topology::Offline),
         1 => Ok(Topology::Offline),
         2 => Ok(Topology::Lockstep),
@@ -323,8 +323,10 @@ fn participant_names(rows: &[PlayerSetup], computers: usize) -> Vec<String> {
 /// Topology OFFLINE runs the Skirmish rules: exactly one row is a
 /// participant and the others are computers (RFC 0002 phase 1).
 /// TOPOLOGY_LOCKSTEP runs the network rules: every participant row is a seat
-/// and the computer rows play beside them. The first participant is the
-/// launch's local player, whichever row it is.
+/// and the computer rows play beside them; a launch with no participant is
+/// the network rules' AI-only match (RFC 0002 section 4). Observer rows own
+/// no house and never enter the launch; their gameplay fields are ignored.
+/// The first participant is the launch's local player, whichever row it is.
 pub(crate) fn launch_session(
     request: &RequestCreateGame,
     mode: SkirmishLaunchMode,
@@ -343,19 +345,13 @@ pub(crate) fn launch_session(
         match row.r#type() {
             PlayerType::Participant => participants += 1,
             PlayerType::Computer => computers += 1,
-            PlayerType::Observer => {
-                return refuse(
-                    Error::UnsupportedPlayerSetup,
-                    format!(
-                        "player_setup[{index}]: observers come later; this version seats \
-                         participants and computers only"
-                    ),
-                );
-            }
+            PlayerType::Observer => {}
             PlayerType::Unspecified | PlayerType::MapHouse => {
                 return refuse(
                     Error::InvalidPlayerSetup,
-                    format!("player_setup[{index}]: type must be participant or computer"),
+                    format!(
+                        "player_setup[{index}]: type must be participant, computer or observer"
+                    ),
                 );
             }
         }
@@ -370,10 +366,10 @@ pub(crate) fn launch_session(
                 ),
             );
         }
-        Topology::Lockstep if participants == 0 => {
+        Topology::Lockstep if participants == 0 && computers == 0 => {
             return refuse(
                 Error::InvalidPlayerSetup,
-                "a lockstep match needs at least one participant",
+                "a lockstep match needs a participant or a computer that plays",
             );
         }
         _ => {}
@@ -384,13 +380,12 @@ pub(crate) fn launch_session(
             "a Skirmish needs at least one computer",
         );
     }
-    if rows.len() > start_count {
+    // Observers own no house and claim no start.
+    let seating = participants + computers;
+    if seating > start_count {
         return refuse(
             Error::InvalidPlayerSetup,
-            format!(
-                "{} players on a map with {start_count} start positions",
-                rows.len()
-            ),
+            format!("{seating} players on a map with {start_count} start positions"),
         );
     }
     let participant_count = participants;
@@ -408,6 +403,11 @@ pub(crate) fn launch_session(
     let mut starts = Vec::new();
     let mut teams = Vec::new();
     for (index, row) in rows.iter().enumerate() {
+        // An observer's fields describe no house: what it asks for is not
+        // checked and not drawn.
+        if row.r#type() == PlayerType::Observer {
+            continue;
+        }
         let read = read_row(index, row, &mode, start_count)?;
         if let Some(color) = read.color {
             if colors.contains(&color) {
@@ -581,6 +581,49 @@ mod tests {
             [Some(0), Some(1), Some(2)]
         );
         assert_eq!(session.opponents[0].raw_slot_index, 3);
+    }
+
+    #[test]
+    fn observer_rows_own_no_house_and_an_ai_only_lockstep_setup_is_admitted() {
+        // An observer row changes none of the game's rows: a Skirmish with
+        // one participant and one computer still has those two houses.
+        let with_observer = RequestCreateGame {
+            player_setup: vec![
+                row(PlayerType::Participant),
+                row(PlayerType::Observer),
+                row(PlayerType::Computer),
+            ],
+            ..Default::default()
+        };
+        let topology = request_topology(&with_observer).unwrap();
+        assert_eq!(topology, Topology::Offline);
+        let session = launch_session(&with_observer, battle(), "map.map", 4, 3, topology).unwrap();
+        assert_eq!(session.humans.len(), 1);
+        assert_eq!(session.opponents.len(), 1);
+        // Two computers and nobody else is a lockstep match with no local
+        // player (RFC 0002 section 4).
+        let ai_only = RequestCreateGame {
+            player_setup: vec![row(PlayerType::Computer), row(PlayerType::Observer)],
+            ..Default::default()
+        };
+        let topology = request_topology(&ai_only).unwrap();
+        assert_eq!(topology, Topology::Lockstep);
+        let session = launch_session(&ai_only, battle(), "map.map", 4, 3, topology).unwrap();
+        assert!(session.humans.is_empty());
+        assert_eq!(session.opponents.len(), 1);
+        assert_eq!(session.local_player_index, 0);
+        // A lockstep match with nothing that plays is refused.
+        let empty = RequestCreateGame {
+            player_setup: vec![row(PlayerType::Observer)],
+            topology: Topology::Lockstep as i32,
+            ..Default::default()
+        };
+        assert_eq!(
+            launch_session(&empty, battle(), "map.map", 4, 3, Topology::Lockstep)
+                .unwrap_err()
+                .0,
+            Error::InvalidPlayerSetup
+        );
     }
 
     #[test]

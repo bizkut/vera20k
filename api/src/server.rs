@@ -29,7 +29,8 @@ use tungstenite::{Message, WebSocket};
 
 use crate::proto;
 use crate::session::{
-    ConnId, Handled, MAX_MAP_BYTES, ObservationOptions, Session, SessionConfig, same_bytes,
+    ConnId, Handled, MAX_MAP_BYTES, ObservationOptions, ObservationView, Session, SessionConfig,
+    same_bytes,
 };
 
 /// The path a client connects to: `ws://127.0.0.1:<port>/veraapi`.
@@ -97,8 +98,9 @@ struct Waiter {
     game_loop: u64,
     generation: u64,
     options: ObservationOptions,
-    /// The seat that asked, whose reports the answer takes.
-    seat: Option<usize>,
+    /// Whose view the answer takes: a seat's with its reports, or an
+    /// observer's with its chat.
+    view: ObservationView,
     reply: Sender<proto::Response>,
 }
 
@@ -237,13 +239,13 @@ fn serve_session(mut session: Session, inbox: Receiver<Event>) -> bool {
                     game_loop,
                     generation,
                     options,
-                    seat,
+                    view,
                 } => waiters.push(Waiter {
                     id,
                     game_loop,
                     generation,
                     options,
-                    seat,
+                    view,
                     reply,
                 }),
                 Handled::AwaitJoin {
@@ -278,9 +280,10 @@ fn serve_session(mut session: Session, inbox: Receiver<Event>) -> bool {
             }
             None => {}
         }
-        // A connection that closed takes its parked answer with it.
+        // A connection that closed takes its parked answers with it.
         if let Some(connection) = closed {
             parked.retain(|parked| parked.connection != connection);
+            waiters.retain(|waiter| waiter.view.observer != Some(connection));
         }
         if let (Some(frame), Some(due)) = (session.realtime_frame(), next_frame)
             && Instant::now() >= due
@@ -327,7 +330,7 @@ fn serve_session(mut session: Session, inbox: Receiver<Event>) -> bool {
                     waiter.id,
                     waiter.generation,
                     waiter.options,
-                    waiter.seat,
+                    waiter.view,
                 ));
             }
             !ready

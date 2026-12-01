@@ -218,8 +218,18 @@ class RemoteController:
 
     @valid_status(pb.STATUS_INIT_GAME, pb.STATUS_IN_GAME, pb.STATUS_ENDED)
     def join_game(self, seat_token: str) -> pb.ResponseJoinGame:
+        """Join a seat, or with `ResponseCreateGame.observer_token` as an
+        observer, which owns no house and never votes."""
         request = pb.RequestJoinGame(seat_token=seat_token)
         return _check_error(self._client.send(join_game=request), 'join_game')
+
+    @valid_status(pb.STATUS_INIT_GAME, pb.STATUS_IN_GAME, pb.STATUS_ENDED)
+    def join_observer(self, observer_token: str) -> pb.ResponseJoinGame:
+        """Join the match as an observer with its observer token."""
+        answer = self.join_game(observer_token)
+        if not answer.observer:
+            raise ValueError('the token did not join this connection as an observer')
+        return answer
 
     @valid_status(pb.STATUS_IN_GAME, pb.STATUS_ENDED)
     def restart(self, random_seed: int | None = None) -> pb.ResponseRestartGame:
@@ -293,6 +303,25 @@ class RemoteController:
                    for index, order in enumerate(orders)]
         return self.actions(actions)
 
+    def chat(self, message: str, *, scope: int = raw_pb2.CHAT_SCOPE_EVERYONE,
+             player_id: int | None = None,
+             action_id: int = 0) -> raw_pb2.ResponseAction:
+        """Send a chat message as this seat. `scope` is `everyone`, `allies`
+        or one player (`player_id`). Chat is delivered by the API, never
+        enters the match, and is not recorded in a replay."""
+        chat = raw_pb2.ActionChat(message=message, scope=scope)
+        if player_id is not None:
+            chat.player_id = player_id
+        return self.actions([raw_pb2.Action(action_id=action_id, chat=chat)])
+
+    @valid_status(pb.STATUS_IN_GAME, pb.STATUS_IN_REPLAY)
+    def obs_action(self, actions: Iterable[pb.ObsAction]) -> pb.ResponseObsAction:
+        """An observer's perspective and camera (RFC 0002 section 19). Each
+        action answers in order; a refused one names why and changes
+        nothing."""
+        request = pb.RequestObsAction(actions=list(actions))
+        return self._client.send(obs_action=request)
+
     @valid_status(pb.STATUS_INIT_GAME, pb.STATUS_IN_GAME, pb.STATUS_IN_REPLAY,
                   pb.STATUS_ENDED)
     def data(self, *, unit_types: bool = True, weapons: bool = False,
@@ -362,6 +391,35 @@ class RemoteController:
         """The whole match state's hash (administrator, `allow_debug` matches)."""
         command = pb.DebugCommand(state_hash=pb.DebugStateHash(owners=owners))
         return self.debug([command]).result[0].state_hash
+
+
+def observer_perspective(player_id: int | None = None) -> pb.ObsAction:
+    """Watch one human player's view, or the whole map when `player_id` is
+    None (which needs `allow_whole_map_view`)."""
+    if player_id is None:
+        return pb.ObsAction(player_perspective=pb.ActionObserverPlayerPerspective(
+            everyone=True))
+    return pb.ObsAction(player_perspective=pb.ActionObserverPlayerPerspective(
+        player_id=player_id))
+
+
+def observer_camera_move(x: int, y: int, z: int = 0) -> pb.ObsAction:
+    """Move the observer's camera; a camera move ends a follow."""
+    return pb.ObsAction(camera_move=pb.ActionObserverCameraMove(
+        pos=raw_pb2.Point(x=x, y=y, z=z)))
+
+
+def observer_follow_player(player_id: int) -> pb.ObsAction:
+    """Follow one human player's units."""
+    return pb.ObsAction(camera_follow_player=pb.ActionObserverCameraFollowPlayer(
+        player_id=player_id))
+
+
+def observer_follow_units(tags: Iterable[int]) -> pb.ObsAction:
+    """Follow units in sight now; a followed unit that dies or leaves sight
+    ends the follow."""
+    return pb.ObsAction(camera_follow_units=pb.ActionObserverCameraFollowUnits(
+        unit_tags=list(tags)))
 
 
 def join_seats(controllers: Sequence['RemoteController'],

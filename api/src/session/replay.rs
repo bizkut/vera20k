@@ -17,6 +17,7 @@ use std::sync::Arc;
 use vera20k_core::headless_scenario::{HeadlessScenario, SIM_TICK_MS, load_replay_start};
 use vera20k_core::rules::ruleset::RuleSet;
 use vera20k_core::sim::debug_service::{DebugOutcome, DebugServiceInput};
+use vera20k_core::sim::intern::InternedId;
 use vera20k_core::sim::replay::{
     ReplayBuild, ReplayHeader, ReplayHouseOutcome, ReplayHouseResult, ReplayLaunchInput, ReplayLog,
     ReplayPlayback, ReplayStartOptions, ReplayStartup,
@@ -25,7 +26,10 @@ use vera20k_core::sim::world::{FrameEffects, SimFrameOutput, Simulation};
 use vera20k_core::skirmish_launch::{AiDifficulty, SkirmishLaunchSession};
 use vera20k_core::util::fixed_math::RA2_LOGIC_FRAMES_PER_SECOND;
 
-use super::{ConnId, Game, MAX_MAP_BYTES, Seat, SeatBook, Session, Setup, StoreError, panic_text};
+use super::{
+    CameraState, ConnId, Game, MAX_MAP_BYTES, Seat, SeatBook, Session, Setup, StoreError,
+    panic_text,
+};
 use crate::proto::{self, response};
 use crate::raw;
 
@@ -100,9 +104,16 @@ pub(super) struct Playback {
     log: Option<Arc<ReplayLog>>,
     /// The observed house's `player_id`; `None` for everyone's view.
     pub(super) observed: Option<u32>,
+    /// The house whose seat recorded the replay: its sidebar strip is the
+    /// one lent to played frames, whatever house is observed now.
+    pub(super) recording_house: InternedId,
+    pub(super) recording_player_id: u32,
     /// Labels read from commands already admitted, waiting for the frame
     /// they execute.
     pending: Vec<proto::ExecutedAction>,
+    /// The replay connection's camera (RFC 0002 section 19): API
+    /// bookkeeping, never simulation state.
+    pub(super) camera: CameraState,
 }
 
 /// The replay `log` finished at `sim`'s frame, as file bytes.
@@ -467,6 +478,7 @@ impl Session {
             topology: topology(startup),
             lockstep_timing: None,
             seat_timeout: None,
+            observer_token: String::new(),
         };
         Ok(Game {
             scenario,
@@ -481,6 +493,7 @@ impl Session {
                 step_answer: None,
                 book: SeatBook::default(),
             }],
+            observers: Vec::new(),
             started: true,
             end: None,
             frame,
@@ -491,7 +504,10 @@ impl Session {
                 cursor,
                 log: request.record_replay.then_some(log),
                 observed,
+                recording_house: house,
+                recording_player_id: seat_index as u32,
                 pending: Vec::new(),
+                camera: Default::default(),
             }),
             exchange: None,
             barrier_since: None,
@@ -534,7 +550,10 @@ impl Session {
                 // drops the ones it issues again (`take_due_replay_commands`).
                 // Another observed house has no strip.
                 let sim = game.scenario.sim();
-                let seat_house = game.seats[0].house;
+                // The lent strip is the recording seat's, not the observed
+                // house's: switching the observed house must not change what
+                // the played frames simulate.
+                let seat_house = game.playback.as_ref().expect("a replay").recording_house;
                 let strip = (sim.session().current_house() == Some(seat_house))
                     .then(|| sim.production().factories().strip_visits(seat_house))
                     .unwrap_or_default();
