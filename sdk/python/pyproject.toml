@@ -13,11 +13,16 @@ dependencies = [
     # refuse an older runtime.
     "protobuf>=7.35.1,<8",
     "websocket-client>=1.6",
+    "numpy>=1.26",
 ]
 
 [project.optional-dependencies]
 # What regenerating vera20k_api (python -m tools.api_proto) and the tests need.
 dev = ["grpcio-tools>=1.86,<1.87", "pytest>=8"]
+# The Gymnasium adapter (pyvera.env.gym).
+gym = ["gymnasium>=1.0"]
+# The example learner (pyvera.agents.ppo).
+learn = ["torch>=2.2", "gymnasium>=1.0"]
 
 [tool.setuptools.packages.find]
 include = ["pyvera*", "vera20k_api*"]

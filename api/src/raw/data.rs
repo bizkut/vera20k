@@ -174,7 +174,15 @@ fn abilities(rules: &RuleSet) -> Vec<proto::Ability> {
         };
         let target = ability_target(target);
         match (row, value) {
-            (9, ValueSpec::Techno) => {
+            // Every row that names a techno type has one ability per type the
+            // rules could build: queue, hold, cancel one, cancel all.
+            (_, ValueSpec::Techno) => {
+                let prefix = match row {
+                    9 => "Produce",
+                    10 => "Hold",
+                    11 => "Cancel",
+                    _ => "CancelAll",
+                };
                 for object in rules.all_objects() {
                     if object.tech_level < 0 {
                         continue;
@@ -183,7 +191,7 @@ fn abilities(rules: &RuleSet) -> Vec<proto::Ability> {
                         &mut abilities,
                         row,
                         target,
-                        format!("Produce_{}", object.id),
+                        format!("{prefix}_{}", object.id),
                         object.id.clone(),
                         0,
                     );
@@ -282,6 +290,7 @@ fn push_ability(
     factory_kind: u32,
 ) {
     let ability_id = u32::try_from(abilities.len()).unwrap_or(u32::MAX);
+    let takes_units = row_spec(command).is_some_and(|(_, _, units)| units);
     abilities.push(proto::Ability {
         ability_id,
         name,
@@ -289,6 +298,7 @@ fn push_ability(
         r#type,
         factory_kind,
         target,
+        takes_units,
     });
 }
 

@@ -693,7 +693,8 @@ message ResponseData {
 }
 
 // One (command, value) of the order table: `Move`, `Produce_GAPOWR`,
-// `Place_GAPOWR`, `Launch_NukeSpecial`, ...
+// `Hold_GAPOWR`, `Cancel_GAPOWR`, `CancelAll_GAPOWR`, `Place_GAPOWR`,
+// `Launch_NukeSpecial`, ...
 message Ability {
   // Fixed for `rules_hash`.
   uint32 ability_id = 1;
@@ -705,6 +706,8 @@ message Ability {
   string type = 4;
   uint32 factory_kind = 5;
   AbilityTarget target = 6;
+  // The row acts on the seat's units (`ActionRawOrder.unit_tags`).
+  bool takes_units = 7;
 }
 
 enum AbilityTarget {

@@ -852,7 +852,8 @@ pub struct ResponseData {
     pub abilities: ::prost::alloc::vec::Vec<Ability>,
 }
 /// One (command, value) of the order table: `Move`, `Produce_GAPOWR`,
-/// `Place_GAPOWR`, `Launch_NukeSpecial`, ...
+/// `Hold_GAPOWR`, `Cancel_GAPOWR`, `CancelAll_GAPOWR`, `Place_GAPOWR`,
+/// `Launch_NukeSpecial`, ...
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct Ability {
     /// Fixed for `rules_hash`.
@@ -871,6 +872,9 @@ pub struct Ability {
     pub factory_kind: u32,
     #[prost(enumeration = "AbilityTarget", tag = "6")]
     pub target: i32,
+    /// The row acts on the seat's units (`ActionRawOrder.unit_tags`).
+    #[prost(bool, tag = "7")]
+    pub takes_units: bool,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct UnitTypeData {

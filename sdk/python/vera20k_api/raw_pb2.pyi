@@ -920,20 +920,22 @@ class ResponseData(_message.Message):
     def __init__(self, rules_hash: _Optional[int] = ..., unit_types: _Optional[_Iterable[_Union[UnitTypeData, _Mapping]]] = ..., weapons: _Optional[_Iterable[_Union[WeaponData, _Mapping]]] = ..., warheads: _Optional[_Iterable[_Union[WarheadData, _Mapping]]] = ..., superweapons: _Optional[_Iterable[_Union[SuperWeaponData, _Mapping]]] = ..., names: _Optional[_Iterable[_Union[NameTable, _Mapping]]] = ..., abilities: _Optional[_Iterable[_Union[Ability, _Mapping]]] = ...) -> None: ...
 
 class Ability(_message.Message):
-    __slots__ = ("ability_id", "name", "command", "type", "factory_kind", "target")
+    __slots__ = ("ability_id", "name", "command", "type", "factory_kind", "target", "takes_units")
     ABILITY_ID_FIELD_NUMBER: _ClassVar[int]
     NAME_FIELD_NUMBER: _ClassVar[int]
     COMMAND_FIELD_NUMBER: _ClassVar[int]
     TYPE_FIELD_NUMBER: _ClassVar[int]
     FACTORY_KIND_FIELD_NUMBER: _ClassVar[int]
     TARGET_FIELD_NUMBER: _ClassVar[int]
+    TAKES_UNITS_FIELD_NUMBER: _ClassVar[int]
     ability_id: int
     name: str
     command: int
     type: str
     factory_kind: int
     target: AbilityTarget
-    def __init__(self, ability_id: _Optional[int] = ..., name: _Optional[str] = ..., command: _Optional[int] = ..., type: _Optional[str] = ..., factory_kind: _Optional[int] = ..., target: _Optional[_Union[AbilityTarget, str]] = ...) -> None: ...
+    takes_units: bool
+    def __init__(self, ability_id: _Optional[int] = ..., name: _Optional[str] = ..., command: _Optional[int] = ..., type: _Optional[str] = ..., factory_kind: _Optional[int] = ..., target: _Optional[_Union[AbilityTarget, str]] = ..., takes_units: _Optional[bool] = ...) -> None: ...
 
 class UnitTypeData(_message.Message):
     __slots__ = ("type_id", "name", "ui_name", "category", "cost", "strength", "armor", "speed", "speed_type", "movement_zone", "sight", "tech_level", "owners", "required_houses", "forbidden_houses", "prerequisites", "build_limit", "factory_kind", "power", "foundation", "ammo", "passengers", "size", "primary_weapon", "secondary_weapon", "cloakable", "sensors", "deploys_into", "harvester", "engineer", "naval", "construction_yard", "refinery")
