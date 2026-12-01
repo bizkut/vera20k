@@ -61,10 +61,10 @@ static SCORE: AtomicI64 = AtomicI64::new(0);
 /// The agent's units, and the enemies, alive at the previous frame.
 static OWN: AtomicI64 = AtomicI64::new(0);
 static FOES: AtomicI64 = AtomicI64::new(0);
-/// CollectOre: the money and the ore the miners carried at the previous
-/// frame.
-static MONEY: AtomicI64 = AtomicI64::new(0);
+/// CollectOre: the bales the miners carried at the previous frame, and the
+/// credits a bale of the field's ore is worth.
 static CARGO: AtomicI64 = AtomicI64::new(0);
+static BALE_VALUE: AtomicI64 = AtomicI64::new(0);
 /// The last frame the counters are set rather than scored: the start frame
 /// and the next.
 static PRIMED: AtomicI64 = AtomicI64::new(i64::MAX);
@@ -352,6 +352,18 @@ fn defeat(mut decision: DefeatDecision) {
     }
 }
 
+/// A bale's credits: `[Riparius] Value=`, the ore the map's field holds
+/// (overlays TIB01 to TIB20), before the house's income multiplier.
+fn bale_value() -> i64 {
+    let mut buf = [0u8; 16];
+    match Rules::get("Riparius", "Value", &mut buf) {
+        Ok(text) => {
+            parse(text).unwrap_or_else(|| fail("mini-game: [Riparius] Value= is malformed"))
+        }
+        Err(_) => fail("mini-game: the rules hold no [Riparius] Value="),
+    }
+}
+
 /// The bales the agent's miners carry (`Storage`).
 fn cargo() -> i64 {
     let mut total = 0;
@@ -469,7 +481,7 @@ fn tick() {
     if i64::from(frame()) <= ld(&PRIMED) {
         st(&OWN, own_units());
         st(&FOES, foes());
-        st(&MONEY, vera20k_sdk::get(seat(), Prop::Money).unwrap_or(0));
+        st(&BALE_VALUE, bale_value());
         st(&CARGO, cargo());
         let _ = Action::set_score(seat(), 0);
         return;
@@ -508,15 +520,13 @@ fn tick() {
             st(&FOES, foes_now);
         }
         Game::CollectOre => {
-            // Credits count when a miner unloads: the money's rise on a
-            // frame the miners' cargo fell. Selling and refunds raise the
-            // money with no cargo unloaded, and do not count.
-            let money = vera20k_sdk::get(seat(), Prop::Money).unwrap_or(0);
+            // The ore's value as the miners unload it: each bale their cargo
+            // loses is worth the ore's `Value=`. Selling, refunds and what
+            // production spends move the money but unload nothing, so the
+            // money itself is not the tally. No miner dies in this game, so
+            // cargo falls only by unloading.
             let cargo = cargo();
-            if cargo < ld(&CARGO) {
-                score += (money - ld(&MONEY)).max(0);
-            }
-            st(&MONEY, money);
+            score += (ld(&CARGO) - cargo).max(0) * ld(&BALE_VALUE);
             st(&CARGO, cargo);
         }
         Game::BuildGIs => {

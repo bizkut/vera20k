@@ -26,8 +26,10 @@ from typing import Callable, Iterable, Mapping, Sequence
 
 from vera20k_api import raw_pb2
 
-# A `threat` query names at most this many candidates.
+# A `threat` query names at most this many candidates, and one request at
+# most MAX_PAIRS over all its `threat` queries.
 MAX_CANDIDATES = 256
+MAX_PAIRS = 4096
 
 Query = Callable[[Sequence[raw_pb2.Query]], raw_pb2.ResponseQuery]
 
@@ -35,26 +37,31 @@ Query = Callable[[Sequence[raw_pb2.Query]], raw_pb2.ResponseQuery]
 def threats(query: Query, shooters: Iterable[int], candidates: Sequence[int]
             ) -> dict[int, list[tuple[int, int, int]]]:
     """Each shooter's admitted candidates as (score, target tag, weapon
-    slot), best first, from one batched `threat` query. Candidates past
-    `MAX_CANDIDATES` are not asked about."""
+    slot), best first, from `threat` queries batched so that no request
+    passes `MAX_PAIRS`. Candidates past `MAX_CANDIDATES` are not asked
+    about."""
     shooters = list(shooters)
     candidates = list(candidates)[:MAX_CANDIDATES]
     if not shooters or not candidates:
         return {shooter: [] for shooter in shooters}
-    reply = query([
-        raw_pb2.Query(threat=raw_pb2.QueryThreat(shooter_tag=shooter,
-                                                 candidate_tags=candidates))
-        for shooter in shooters])
+    per_request = max(1, MAX_PAIRS // len(candidates))
+    results = []
+    for start in range(0, len(shooters), per_request):
+        reply = query([
+            raw_pb2.Query(threat=raw_pb2.QueryThreat(shooter_tag=shooter,
+                                                     candidate_tags=candidates))
+            for shooter in shooters[start:start + per_request]])
+        results.extend(reply.results)
     ranked: dict[int, list[tuple[int, int, int]]] = {}
-    for shooter, result in zip(shooters, reply.results):
+    for shooter, result in zip(shooters, results):
         admitted = []
         if result.HasField('threat'):
             admitted = [
                 (candidate.score, candidate.tag, candidate.weapon_slot)
                 for candidate in result.threat.candidates
                 if candidate.verdict == raw_pb2.THREAT_VERDICT_ADMITTED]
-        # Highest score first; on a tie the candidate listed first, as the
-        # scan keeps the first of equal scores.
+        # Highest score first; a tie goes to the candidate listed first,
+        # which need not be the one the scan's own walk order would keep.
         order = {tag: index for index, tag in enumerate(candidates)}
         admitted.sort(key=lambda entry: (-entry[0], order[entry[1]]))
         ranked[shooter] = admitted

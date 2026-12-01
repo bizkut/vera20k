@@ -2,7 +2,7 @@
 
 | | |
 | --- | --- |
-| RFC version | 0.5.0 |
+| RFC version | 0.6.0 |
 | Status | Draft. Phases 1 to 3 are implemented as protocol 0.3 (one seat against computers, raw interface, the `pyvera` environment and the mini-games: [protocol](../api/protocol.md), [environment](../api/environment.md), [mini-games](../api/mini_games.md)); each phase's residuals are listed below its as-built section ([2](#phase-2-as-built), [3](#phase-3-as-built)). Phase 0 is measured and written [below](#phase-0-results). Still open from phase 0: the exchange for several seats (phase 4) and the budgets' targets (observation time, checkpoint save and load, memory per worker), which are benchmark runs made when asked for |
 | Created | 2026-11-30 |
 | APIs | `vera:api@0.2` (preview) |
@@ -644,7 +644,7 @@ Values are the rules' parsed values, read through the production readers, so a m
 | `placement{type, cells[]}` | per cell: valid, in build area, and the foundation's per-cell validity | `placement_preview_for_owner_with_overlays` | 2 |
 | `buildable{}` | types with enabled, cost, build limit, reason when disabled | `build_options_for_owner`, `buildable_by_player` | 2 |
 | `engage{shooter, target}` | `Ok`, `Illegal`, `OutOfRange`, `NoDamage` | `engage_check` (`sim/world/techno_ai/target_scan.rs`, to open) | 2 |
-| `threat{shooter, candidates[]}` | per candidate: whether the shooter's own target scan admits it (and the fire error when not), the weapon slot it would use, and its threat score; `Unknown` for a candidate the seat cannot read | `greatest_threat.rs` (`Evaluate_Candidate @ 0x006F7CA0`, `Calculate_Threat_Score @ 0x0070CD10`), `combat_weapon.rs` (`What_Weapon_Should_I_Use @ 0x006F3330`), `fire_error.rs` (`GetFireError @ 0x006FC0B0`), through a read-only entry (to add) | 3 |
+| `threat{shooter, candidates[]}` | per candidate: whether the shooter's Hunt scan admits it, its threat score and the weapon slot it would use; `Refused` for a candidate the seat reads as something it is not (a disguise); `Unknown` for one the seat cannot read, and for every candidate of a shooter whose Hunt scan walks the rings (a structure, or a vehicle stopped against a target it could not hit). At most 256 candidates a query and 4096 a request; `engage` tells why a weapon cannot fire | `greatest_threat.rs` (`hunt_threats`: `Evaluate_Candidate @ 0x006F7CA0`, `Calculate_Threat_Score @ 0x0070CD10`, `What_Weapon_Should_I_Use @ 0x006F3330` and the `GetFireError @ 0x006FC0B0` probe), `Simulation::threat_scores_for` | 3 |
 | `superweapon_target{type, cell}` | whether the cell is a legal target | superweapon owner | 2 |
 | `abilities{unit}` | commands the unit admits now, with the unit and its type echoed | click-resolution code, per unit | 5 |
 | `cursor_action{selection, target}` | what a click would do | seat interface | 5 |
@@ -1073,7 +1073,7 @@ The tests that define done. Rust tests follow the repository's rules (focused, t
 | `spatial_golden_test` | sample points, bundle ties, clicks against the pick, cliffs, bridges over ground, a fallen bridge, low resolution, the stale-camera refusal |
 | `random_agent_test`, soak | random actions over random formats, maps and players: no crash, no refusal the table cannot explain |
 | `easy_scripted_test` | scripted agents reach the published mini-game scores in raw, spatial and feature-unit variants, in the expected number of steps |
-| `matchups_test` | on the retail rules, the `threat` query agrees with the shooter's Hunt-mask `Greatest_Threat` choice in the same state, and a dog's scan admits infantry and refuses vehicles and buildings. The static table's values match the rules' Verses. A scripted mixed army orders each unit only at targets its own scan admits |
+| `matchups_test` | on the retail rules: the `threat` query's best admitted candidate is the live Hunt scan's pick, and asking changes no state hash; a dog's scan admits infantry and refuses a tank; the static table's values match the rules' Verses; a scripted mixed force sends no dog at the tank (`greatest_threat::tests::the_threat_query_picks_what_the_live_hunt_scan_picks`, `session::tests::a_dogs_own_scan_admits_infantry_and_refuses_a_tank`, `pyvera/tests/test_matchups.py`) |
 | `host_remote_agent_test` | agent in a windowed game against built-in AI and against another agent, both seat orders, clean teardown |
 | `keyboard_catalog_test` | every catalog command is an action or listed as presentation-only |
 | `seat_interface_parity` | recorded player input produces the same commands through the client before and after each extraction |
@@ -1213,7 +1213,8 @@ What implementing changed in the plan, and what phase 3 leaves:
   - The dogs sleep until found.
   - The computer is kept undefeated by a `Defeat` decision, not by an object of its own.
   - Matches run with Short Game off, so a house of units alone is not defeated.
-  - `CollectOre` counts only the credits miners unload.
+  - `CollectOre` counts the ore's value as miners unload it (bales × `[Riparius] Value=`), not
+    the money, which selling, refunds and production also move.
 - **Target choice is the game's.** `lib/matchups.py` asks the `threat` query instead of scoring
   Verses itself (section 22).
   - With it, `FocusFire`'s mean scores over the same ten episodes (`bin.agent --seed 7`) rose
@@ -1223,8 +1224,11 @@ What implementing changed in the plan, and what phase 3 leaves:
   - The static Verses table's counter production made the macro bot lose seeds its fixed choice
     won, so it is opt-in (`raw_bot_match --counters`). Verses alone ignore cost, damage, rate of
     fire and range.
-- **The `threat` score's residual.** It tells the seat whether a visible candidate already aims
-  at the shooter. It is part of 0.3's one profile; the `fair` profile has no `threat` query.
+- **The `threat` query's limits.**
+  - Its score tells the seat whether a visible candidate already aims at the shooter. That is
+    part of 0.3's one profile; the `fair` profile has no `threat` query.
+  - A disguised candidate is refused unscored, as the seat would expect of what it seems to be.
+  - A shooter whose Hunt scan walks the rings answers `Unknown`: that walk is not modelled.
 - **The learner** improves on `MoveToBeacon`, from a mean score of 0.42 over its first 400
   episodes to 8.98 over its last 328, in 400,000 steps. On the ladder it scores 9.60, against
   scripted 9.30 and random 0.30 ([mini-games](../api/mini_games.md#learner)).

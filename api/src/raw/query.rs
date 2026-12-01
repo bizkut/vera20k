@@ -34,6 +34,8 @@ pub(crate) fn query(
     let sim = scenario.sim();
     let rules = &scenario.runtime.resources.rules;
     let house = sim.houses().order().get(seat as usize).copied();
+    // The request's `threat` work: candidates summed over its queries.
+    let mut threat_budget = MAX_THREAT_PAIRS;
     let results = request
         .queries
         .iter()
@@ -57,6 +59,10 @@ pub(crate) fn query(
                     superweapon_target_answer(sim, rules, &view, house, target)
                 }
                 Some(proto::query::Query::Threat(threat)) => {
+                    let Some(left) = threat_budget.checked_sub(threat.candidate_tags.len()) else {
+                        return unknown(TOO_MANY_PAIRS);
+                    };
+                    threat_budget = left;
                     threat_answer(sim, rules, &view, seat, threat)
                 }
                 None => unknown(UNKNOWN_QUERY),
@@ -70,6 +76,7 @@ const UNKNOWN_SEAT: &str = "no such seat";
 const UNKNOWN_QUERY: &str = "empty query";
 const UNKNOWN_OBJECT: &str = "object not readable";
 const TOO_MANY_CANDIDATES: &str = "more than 256 candidates";
+const TOO_MANY_PAIRS: &str = "more than 4096 threat candidates in one request";
 const UNKNOWN_CELL: &str = "cell outside the map";
 const UNKNOWN_SIGHT: &str = "cell not in sight";
 const UNKNOWN_TYPE: &str = "unknown type";
@@ -345,10 +352,40 @@ fn engage_answer(
 
 /// Candidates one `threat` query may name: its work bound.
 const MAX_THREAT_CANDIDATES: usize = 256;
+/// Candidates the `threat` queries of one request may name in all; a
+/// query past it answers `Unknown`.
+const MAX_THREAT_PAIRS: usize = 4096;
+
+/// Whether the seat reads `tag` as what it is: the owner and type its read
+/// gate gives equal the object's own. A disguised object reads otherwise
+/// (`client_reads`' disguise branch), and the scan would see through it.
+fn reads_as_itself(sim: &Simulation, rules: &RuleSet, view: &ClientView<'_>, tag: u64) -> bool {
+    let Some(entity) = sim.entities().get(tag) else {
+        return false;
+    };
+    let owner = sim.houses().index_of(entity.owner()).map(house_ref);
+    let name = sim.interner().resolve(entity.type_ref());
+    let type_index = rules
+        .all_objects()
+        .position(|object| object.id == name)
+        .and_then(|index| u32::try_from(index).ok());
+    let read_type =
+        property_id("Type").and_then(|prop| match client_reads::get(view, tag as i64, prop) {
+            Ok((value, Status::Ok)) => client_techno_type_index(value),
+            _ => None,
+        });
+    owner.is_some()
+        && readable_owner(view, tag) == owner
+        && type_index.is_some()
+        && read_type == type_index
+}
 
 /// The shooter's own Hunt scan over the candidates
 /// (`Simulation::threat_scores_for`). The shooter must be the seat's; a
-/// candidate the seat cannot read answers `Unknown` and is not scored.
+/// candidate the seat cannot read answers `Unknown` and is not scored. A
+/// candidate the seat reads as something else (a disguise) answers as the
+/// seat sees it would: `Refused`, unscored, so the answer tells nothing the
+/// disguise hides.
 fn threat_answer(
     sim: &Simulation,
     rules: &RuleSet,
@@ -356,31 +393,43 @@ fn threat_answer(
     seat: u32,
     query: &proto::QueryThreat,
 ) -> proto::QueryResult {
-    if readable_owner(view, query.shooter_tag) != Some(house_ref(seat as usize)) {
+    if readable_owner(view, query.shooter_tag) != Some(house_ref(seat as usize))
+        || !reads_as_itself(sim, rules, view, query.shooter_tag)
+    {
         return unknown(UNKNOWN_OBJECT);
     }
     if query.candidate_tags.len() > MAX_THREAT_CANDIDATES {
         return unknown(TOO_MANY_CANDIDATES);
     }
-    let readable: Vec<u64> = query
+    let readable = |tag: u64| readable_owner(view, tag).is_some();
+    let scored: Vec<u64> = query
         .candidate_tags
         .iter()
         .copied()
-        .filter(|&tag| readable_owner(view, tag).is_some())
+        .filter(|&tag| readable(tag) && reads_as_itself(sim, rules, view, tag))
         .collect();
     let mut verdicts = sim
-        .threat_scores_for(rules, query.shooter_tag, &readable)
+        .threat_scores_for(rules, query.shooter_tag, &scored)
         .into_iter();
     let candidates = query
         .candidate_tags
         .iter()
         .map(|&tag| {
-            let verdict = if readable_owner(view, tag).is_some() {
-                verdicts.next().flatten()
-            } else {
-                None
-            };
-            match verdict {
+            if !readable(tag) {
+                return proto::ThreatCandidate {
+                    tag,
+                    verdict: proto::ThreatVerdict::Unknown as i32,
+                    ..Default::default()
+                };
+            }
+            if !reads_as_itself(sim, rules, view, tag) {
+                return proto::ThreatCandidate {
+                    tag,
+                    verdict: proto::ThreatVerdict::Refused as i32,
+                    ..Default::default()
+                };
+            }
+            match verdicts.next().flatten() {
                 Some(threat) => proto::ThreatCandidate {
                     tag,
                     verdict: if threat.score.is_some() {

@@ -126,6 +126,8 @@ class PPO:
         rewards = torch.zeros(shape, device=device)
         dones = torch.zeros(shape, device=device)
         values = torch.zeros(shape, device=device)
+        # 0 for a step whose worker was replaced: it has no outcome to learn.
+        valid = torch.ones(shape, device=device)
         observation, _ = envs.reset(seed=config.seed)
         grids = torch.as_tensor(observation, device=device)
         done = torch.zeros(count, device=device)
@@ -142,7 +144,19 @@ class PPO:
                 action = np.stack([function.cpu().numpy(), point_np // self.width,
                                    point_np % self.width], 1)
                 observation, reward, terminated, truncated, infos = envs.step(action)
-                rewards[step] = torch.as_tensor(reward, device=device)
+                reward = torch.as_tensor(reward, device=device)
+                for index, info in enumerate(infos):
+                    if info.get('discarded'):
+                        valid[step, index] = 0.0
+                    elif truncated[index] and not terminated[index] \
+                            and 'final_observation' in info:
+                        # Cut by the time limit, not ended: the value of the
+                        # state it was cut in stands for the rest.
+                        with torch.no_grad():
+                            final = torch.as_tensor(info['final_observation'],
+                                                    device=device).unsqueeze(0)
+                            reward[index] += config.gamma * self.model(final)[2][0]
+                rewards[step] = reward
                 grids = torch.as_tensor(observation, device=device)
                 done = torch.as_tensor(terminated | truncated, dtype=torch.float32,
                                        device=device)
@@ -162,23 +176,28 @@ class PPO:
             returns = advantages + values
             flat = lambda tensor: tensor.reshape((-1,) + tensor.shape[2:])  # noqa: E731
             batch = [flat(t) for t in (grids_buffer, functions, points, log_probs,
-                                       advantages, returns)]
+                                       advantages, returns, valid)]
             size = config.rollout * count
             minibatch = max(1, size // config.minibatches)
             for _ in range(config.epochs):
                 order = torch.randperm(size, device=device)
                 for start in range(0, size, minibatch):
                     index = order[start:start + minibatch]
-                    b_grids, b_function, b_point, b_log_prob, b_advantage, b_return = (
+                    b_grids, b_function, b_point, b_log_prob, b_advantage, b_return, b_valid = (
                         tensor[index] for tensor in batch)
+                    if b_valid.sum() == 0:
+                        continue
                     _, _, log_prob, entropy, value = self._evaluate(b_grids, b_function, b_point)
-                    b_advantage = (b_advantage - b_advantage.mean()) / (b_advantage.std() + 1e-8)
+                    kept = b_valid.sum()
+                    mean = (b_advantage * b_valid).sum() / kept
+                    std = (((b_advantage - mean) ** 2 * b_valid).sum() / kept).sqrt()
+                    b_advantage = (b_advantage - mean) / (std + 1e-8)
                     ratio = (log_prob - b_log_prob).exp()
                     policy_loss = torch.max(
                         -b_advantage * ratio,
-                        -b_advantage * ratio.clamp(1 - config.clip, 1 + config.clip)).mean()
-                    loss = (policy_loss + config.value * (value - b_return).pow(2).mean()
-                            - config.entropy * entropy.mean())
+                        -b_advantage * ratio.clamp(1 - config.clip, 1 + config.clip))
+                    loss = ((policy_loss + config.value * (value - b_return).pow(2)
+                             - config.entropy * entropy) * b_valid).sum() / kept
                     self.optimizer.zero_grad()
                     loss.backward()
                     nn.utils.clip_grad_norm_(self.model.parameters(), config.max_grad_norm)

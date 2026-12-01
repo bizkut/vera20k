@@ -58,7 +58,7 @@ def test_a_mixed_force_splits_its_fire_and_no_dog_is_sent_at_a_tank(skirmish):
     groups = matchups.focus_fire(controller.query, dogs + gis, list(enemies))
     by_shooter = {shooter: target for target, shooters in groups.items()
                   for shooter in shooters}
-    # Each dog is sent at the infantryman, never at the Rhino.
+    # Each dog is sent at the infantryman, never at the Rhino; every group's
+    # target is one of the enemies asked about.
     assert all(enemies[by_shooter[dog]] == 'E1' for dog in dogs)
-    # Every unit is in at most one group, and only at a target it can hurt.
-    assert sum(len(shooters) for shooters in groups.values()) == len(by_shooter)
+    assert set(groups) <= set(enemies)

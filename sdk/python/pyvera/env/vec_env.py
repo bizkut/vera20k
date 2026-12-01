@@ -10,14 +10,17 @@ watchdog (RFC 0002 section 22). Needs the `gym` extra.
 
 Each worker owns one environment, and so its own game server. A worker that
 does not answer within `step_timeout` seconds, or dies, is killed and
-replaced; its episode is discarded, not learned from: that step reports
-`truncated`, reward 0 and `info['discarded']`, with the replacement's first
-observation. A finished episode resets in place: its step returns the next
+replaced; its episode ends there with no result invented for it: that step
+reports `truncated`, reward 0 and `info['discarded']`, with the
+replacement's first observation, and a learner should not train on that
+step (`pyvera.agents.ppo` masks it). After `MAX_REPLACEMENTS` failed
+replacements in a row the vector raises. A finished episode resets in place: its step returns the next
 episode's first observation, the last one in `info['final_observation']`.
 
 `log_path` appends one JSON line per finished or discarded episode: the
-worker, its episode count, return, length, score and whether it was
-discarded.
+worker, its episode count and whether it was discarded; a finished one also
+its `info['episode']` (return, length, score, frames, the match's
+identity), a discarded one the reason.
 """
 from __future__ import annotations
 
@@ -30,6 +33,9 @@ from typing import Any, Callable
 
 import gymnasium
 import numpy as np
+
+# Replacements of one worker tried in a row before the vector gives up.
+MAX_REPLACEMENTS = 3
 
 
 def _worker(connection: Connection, make_env: Callable[[], gymnasium.Env]) -> None:
@@ -105,12 +111,20 @@ class SubprocVecEnv:
 
     def step(self, actions: Any) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray,
                                          list[dict[str, Any]]]:
+        sent = []
         for worker, action in zip(self._workers, actions):
-            worker.connection.send(('step', action))
+            try:
+                worker.connection.send(('step', action))
+                sent.append(None)
+            except OSError as error:
+                # A worker that died between steps: its pipe is closed.
+                sent.append(error)
         results = []
         deadline = time.monotonic() + self._step_timeout
         for index, worker in enumerate(self._workers):
             try:
+                if sent[index] is not None:
+                    raise sent[index]
                 if not worker.connection.poll(max(0.0, deadline - time.monotonic())):
                     raise TimeoutError('step')
                 observation, reward, terminated, truncated, info = worker.connection.recv()
@@ -155,14 +169,24 @@ class SubprocVecEnv:
             return self._replace(index, error)
 
     def _replace(self, index: int, error: BaseException) -> tuple[np.ndarray, dict[str, Any]]:
-        """Kill worker `index` and start another; its episode is lost."""
-        self._log(index, {}, discarded=True, reason=f'{type(error).__name__}: {error}')
-        self._workers[index].kill()
-        self.restarts += 1
-        self._workers[index] = _Worker(self._context, self._make_env)
-        observation, info = self._workers[index].call('reset', None, self._start_timeout)
-        info['discarded'] = True
-        return observation, info
+        """Kill worker `index` and start another until one resets; its
+        episode is lost. Gives up after `MAX_REPLACEMENTS` in a row."""
+        reason = f'{type(error).__name__}: {error}'
+        for _ in range(MAX_REPLACEMENTS):
+            self._log(index, {}, discarded=True, reason=reason)
+            self._workers[index].kill()
+            self.restarts += 1
+            self._workers[index] = _Worker(self._context, self._make_env)
+            try:
+                observation, info = self._workers[index].call(
+                    'reset', None, self._start_timeout)
+            except (TimeoutError, EOFError, OSError) as failure:
+                reason = f'replacement failed: {type(failure).__name__}: {failure}'
+                continue
+            info['discarded'] = True
+            return observation, info
+        raise RuntimeError(f'worker {index}: {MAX_REPLACEMENTS} replacements in a row failed '
+                           f'({reason})')
 
     def _log(self, index: int, episode: dict[str, Any], *, discarded: bool,
              reason: str = '') -> None:

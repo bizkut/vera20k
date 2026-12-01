@@ -1038,7 +1038,10 @@ pub struct WarheadData {
     #[prost(string, tag = "2")]
     pub name: ::prost::alloc::string::String,
     /// Damage multiplier for each armor, in the `armors` name table's order,
-    /// in percent (Ares' `Versus.<armor>=` where the game reads it).
+    /// in percent (Ares' `Versus.<armor>=` where the game reads it). Under Ares
+    /// a warhead the game has not yet read for the later armors of its catalog
+    /// lists the first ones only (at least the eleven stock armors); the lists
+    /// below have the same length.
     #[prost(int32, repeated, tag = "3")]
     pub verses_percent: ::prost::alloc::vec::Vec<i32>,
     /// Leptons.
@@ -1155,7 +1158,9 @@ pub struct QueryEngage {
 /// What the shooter's own target scan makes of each candidate: its Hunt
 /// scan (`TechnoClass::Greatest_Threat @ 0x006F8DF0`, mask 0), which looks
 /// at the whole map. The candidate it would pick from the list is the
-/// admitted one with the highest score. At most 256 candidates.
+/// admitted one with the highest score. At most 256 candidates, and 4096
+/// over all the `threat` queries of one request: a query past that answers
+/// `unknown`.
 ///
 /// The score says one thing the seat does not see: it is lower when the
 /// candidate is already aiming at the shooter (the sign of the
@@ -1272,7 +1277,8 @@ pub struct ThreatCandidate {
     #[prost(int32, tag = "3")]
     pub score: i32,
     /// The weapon slot `What_Weapon_Should_I_Use @ 0x006F3330` selects against
-    /// it (0 primary, 1 secondary, higher for Gattling and deploy weapons).
+    /// it when admitted (0 primary, 1 secondary, higher for Gattling and deploy
+    /// weapons); 0 otherwise.
     #[prost(int32, tag = "4")]
     pub weapon_slot: i32,
 }
@@ -1707,9 +1713,14 @@ pub enum ThreatVerdict {
     /// The scan would consider it, at `score`.
     Admitted = 1,
     /// The scan passes over it: its weapon cannot fire at it, does no damage
-    /// to its armor, or a gate of the scan refuses it.
+    /// to its armor, or a gate of the scan refuses it. A candidate the seat
+    /// reads as something it is not (a disguise) is refused as the seat sees
+    /// it, unscored.
     Refused = 2,
-    /// The seat cannot read the candidate, or it is gone.
+    /// The seat cannot read the candidate, or it is gone; or the shooter's
+    /// Hunt scan walks the rings instead of the whole map (a structure, or a
+    /// vehicle that stopped against a target it could not hit), which this
+    /// query does not answer for.
     Unknown = 3,
 }
 impl ThreatVerdict {

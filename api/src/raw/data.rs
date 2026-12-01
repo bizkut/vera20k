@@ -135,7 +135,9 @@ pub(crate) fn data(rules: &RuleSet, request: &proto::RequestData) -> proto::Resp
         while let Some(warhead) = rules.warhead_at(index) {
             // `WarheadTypeClass::interaction` for each armor in `ArmorId`
             // order: Ares' `Versus.<armor>` record where the game reads one,
-            // else the stock Verses.
+            // else the stock Verses. `interaction_at` answers for a prefix of
+            // the armors (those the warhead holds), so the list stays
+            // aligned with the `armors` table.
             let interactions: Vec<_> = (0..armors)
                 .filter_map(|armor| warhead.interaction_at(armor))
                 .collect();

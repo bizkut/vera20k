@@ -1962,7 +1962,7 @@ pub struct CandidateThreat {
     /// candidate.
     pub score: Option<i32>,
     /// The weapon slot `What_Weapon_Should_I_Use @ 0x006F3330` selects
-    /// against it.
+    /// against it when admitted; 0 when refused.
     pub weapon_index: i32,
 }
 
@@ -1973,7 +1973,8 @@ pub struct CandidateThreat {
 /// [`global_list_scan`] gives them, aircraft the aircraft walk's: so the
 /// best score among the answers is the candidate the scan itself would
 /// pick from them. A scanner whose scan returns before walking (a class
-/// override, Ares' passive-acquire block) refuses every candidate.
+/// override, Ares' passive-acquire block), or walks the rings instead
+/// (its override sets mask bit 0 or 1), answers nothing for any candidate.
 ///
 /// Reads only: the scan's Scenario draws stay in its own [`ScanState`],
 /// which is dropped, and the caller runs it with the shared cell Dummy's
@@ -2014,6 +2015,13 @@ pub(crate) fn hunt_threats(
     else {
         return vec![None; candidates.len()];
     };
+    // A scanner whose override sets bit 0 or 1 (a structure's
+    // `building_override`, or Foot+688's coercion after a stop against a
+    // target it could not hit) walks the rings, radius-bound and without
+    // the zone gate: that walk is not modelled here, so it answers nothing.
+    if ctx.mask & 3 != 0 {
+        return vec![None; candidates.len()];
+    }
     let flags = threat_mask::flags_for(ctx.mask);
     // The aircraft walk's arguments, then the flat walk's
     // ([`global_list_scan`]).
@@ -2051,11 +2059,16 @@ pub(crate) fn hunt_threats(
             } else {
                 flat_walk_admits(&ctx, &mut state, id, candidate.owner()).then_some(ground_walk)
             };
-            state.last_weapon_index = 0;
             let score = walk.and_then(|walk| evaluate_candidate(&ctx, &mut state, walk, candidate));
+            // The slot is reported only for an admitted candidate: what a
+            // refused one selected can tell what the seat cannot see.
             Some(CandidateThreat {
                 score,
-                weapon_index: state.last_weapon_index,
+                weapon_index: if score.is_some() {
+                    state.last_weapon_index
+                } else {
+                    0
+                },
             })
         })
         .collect()
@@ -3807,6 +3820,60 @@ mod tests {
             pick.and_then(super::super::TargetKind::object_id),
             Some(target)
         );
+    }
+
+    /// The `threat` query ([`hunt_threats`]) picks what the live Hunt scan
+    /// picks: over every other object of a small battle, its best admitted
+    /// score is the scan's target, the hunter's own units are refused, and
+    /// asking changes nothing (the state hash before and after).
+    #[test]
+    fn the_threat_query_picks_what_the_live_hunt_scan_picks() {
+        let Some(retail) = crate::rules::retail_ini_fixture::retail_battle_rules() else {
+            return;
+        };
+        let rules = &retail.rules;
+        let mut sim = crate::sim::arena_fixture::rival_arena_with_size(rules, 1, 64);
+        crate::sim::world::intern_rule_type_ids(&mut sim.interner, rules);
+        sim.resolve_type_handles(rules);
+        let rhino = sim
+            .spawn_object("HTNK", "Russians", 18, 16, 64, rules)
+            .expect("rhino");
+        let mut others = vec![
+            sim.spawn_object("E2", "Russians", 19, 18, 64, rules)
+                .expect("conscript"),
+        ];
+        for (kind, x, y) in [
+            ("E1", 24, 16),
+            ("MTNK", 30, 20),
+            ("GGI", 16, 26),
+            ("MTNK", 22, 12),
+        ] {
+            others.push(
+                sim.spawn_object(kind, "Americans", x, y, 64, rules)
+                    .expect("an American unit"),
+            );
+        }
+        let before = sim.state_hash();
+        let verdicts = sim.threat_scores_for(rules, rhino, &others);
+        assert_eq!(sim.state_hash(), before, "the query wrote nothing");
+        assert_eq!(verdicts[0].and_then(|verdict| verdict.score), None);
+        let best = others
+            .iter()
+            .zip(&verdicts)
+            .filter_map(|(&id, verdict)| Some((verdict.as_ref()?.score?, id)))
+            .max_by_key(|&(score, _)| score)
+            .map(|(_, id)| id);
+        let pick = sim
+            .greatest_threat_represented(
+                rules,
+                None,
+                rhino,
+                crate::sim::combat::threat_range::ScanMission::Hunt,
+                None,
+            )
+            .and_then(crate::sim::combat::TargetKind::object_id);
+        assert!(best.is_some());
+        assert_eq!(best, pick);
     }
 
     /// A Hunt's flat walk loads and scores only the objects its id and owner

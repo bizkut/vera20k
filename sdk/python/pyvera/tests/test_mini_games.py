@@ -3,6 +3,7 @@ watchdog (RFC 0002 phase 3)."""
 from __future__ import annotations
 
 import functools
+import os
 import time
 
 import gymnasium
@@ -20,13 +21,15 @@ from vera20k_api import api_pb2 as pb
 
 
 class _Hangs(gymnasium.Env):
-    """Hangs on its second step, as a stuck game server would."""
+    """Hangs after `hang_after` steps, as a stuck game server would; with
+    `die`, exits instead, as a crashed one would."""
 
     observation_space = gymnasium.spaces.Box(0, 1, (1,), np.float32)
     action_space = gymnasium.spaces.Discrete(2)
 
-    def __init__(self, hang_after: int) -> None:
+    def __init__(self, hang_after: int, die: bool = False) -> None:
         self._hang_after = hang_after
+        self._die = die
         self._steps = 0
 
     def reset(self, *, seed=None, options=None):
@@ -36,6 +39,8 @@ class _Hangs(gymnasium.Env):
     def step(self, action):
         self._steps += 1
         if self._steps > self._hang_after:
+            if self._die:
+                os._exit(1)
             time.sleep(3600)
         return np.ones(1, np.float32), 1.0, False, False, {}
 
@@ -58,6 +63,17 @@ def test_the_watchdog_replaces_a_hung_worker_and_discards_its_episode(tmp_path):
         _, rewards, _, truncated, _ = envs.step([0, 0])
         assert rewards.tolist() == [1.0, 1.0] and not truncated.any()
     assert log.read_text().count('"discarded": true') == 2
+
+
+def test_the_watchdog_replaces_a_worker_that_died_between_steps():
+    with SubprocVecEnv(functools.partial(_Hangs, 0, True), 1, step_timeout=5.0) as envs:
+        envs.reset()
+        # The worker exits on this step; the next one finds its pipe closed.
+        _, rewards, _, truncated, infos = envs.step([0])
+        assert truncated.all() and infos[0]['discarded'] and envs.restarts == 1
+        envs._workers[0].kill()
+        _, rewards, _, truncated, infos = envs.step([0])
+        assert truncated.all() and infos[0]['discarded'] and envs.restarts == 2
 
 
 @pytest.fixture()

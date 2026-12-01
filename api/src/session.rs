@@ -2372,7 +2372,8 @@ mod tests {
     /// The `threat` query answers with the dog's Hunt scan: its `ParasiteDog`
     /// warhead (retail Verses 100% against `none`, 0% against `heavy`)
     /// admits a GI and refuses a Rhino, which an unscored list would offer
-    /// alike.
+    /// alike; asking writes nothing; and a structure, whose scan walks the
+    /// rings, answers Unknown.
     #[test]
     #[ignore = "requires the retail install: plays the first frames of a stock map"]
     fn a_dogs_own_scan_admits_infantry_and_refuses_a_tank() {
@@ -2407,6 +2408,7 @@ mod tests {
                 request::Request::Debug(proto::RequestDebug {
                     debug: vec![
                         create("DOG", seat, 3),
+                        create("GAPILL", seat, -3),
                         create("E1", enemy, 5),
                         create("HTNK", enemy, 6),
                     ],
@@ -2422,6 +2424,7 @@ mod tests {
                     .tag
             };
             let (dog, gi, rhino) = (tag("DOG", seat), tag("E1", enemy), tag("HTNK", enemy));
+            let before = state_hash(&mut session);
             let query = request::Request::Query(proto::RequestQuery {
                 queries: vec![proto::Query {
                     query: Some(proto::query::Query::Threat(proto::QueryThreat {
@@ -2453,6 +2456,32 @@ mod tests {
                 ]
             );
             assert!(threat.candidates[1].score > 0);
+            assert_eq!(state_hash(&mut session), before, "the query wrote nothing");
+
+            // A pillbox's scan walks the rings (its `building_override`), which
+            // the query does not model: every candidate answers Unknown.
+            let pillbox = tag("GAPILL", seat);
+            let query = request::Request::Query(proto::RequestQuery {
+                queries: vec![proto::Query {
+                    query: Some(proto::query::Query::Threat(proto::QueryThreat {
+                        shooter_tag: pillbox,
+                        candidate_tags: vec![gi],
+                    })),
+                }],
+            });
+            let Some(response::Response::Query(answer)) = send(&mut session, false, query).response
+            else {
+                panic!("query was refused");
+            };
+            let Some(proto::query_result::Result::Threat(threat)) =
+                answer.results[0].result.clone()
+            else {
+                panic!("a threat answer: {answer:?}");
+            };
+            assert_eq!(
+                threat.candidates[0].verdict,
+                proto::ThreatVerdict::Unknown as i32
+            );
         });
     }
 }

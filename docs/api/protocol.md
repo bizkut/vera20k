@@ -254,7 +254,13 @@ The tables also carry what the game's own target choice reads:
 - what the sidebar offers;
 - whether a shooter can engage a target;
 - whether a superweapon may strike a cell;
-- `threat`: what a seat unit's own Hunt scan (`TechnoClass::Greatest_Threat @ 0x006F8DF0`) makes of up to 256 candidates. Each answer is admitted with its score, or refused, plus the weapon slot it would use. The admitted candidate with the highest score is the one the scan would pick.
+- `threat`: what a seat unit's Hunt scan (`TechnoClass::Greatest_Threat @ 0x006F8DF0`, the
+  whole-map scan a unit on Hunt runs) makes of up to 256 candidates, 4096 over one request.
+  - Each answer is admitted with its score and weapon slot, or refused.
+  - The admitted candidate with the highest score is the one that scan would pick among them.
+  - A candidate the seat reads as something it is not (a disguise) is refused unscored.
+  - A shooter whose scan walks the rings instead (a structure, or a vehicle that stopped against
+    a target it could not hit) answers `Unknown` for every candidate.
 
 Answers that depend on objects name only objects the seat can read. The `threat` score also
 tells the seat whether a visible candidate already aims at the shooter, because that flips one

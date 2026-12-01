@@ -255,6 +255,12 @@ impl AresWarheadVerses {
         }
     }
 
+    /// The armors this vector holds entries for: the eleven constructor
+    /// entries until a reached read extends them to the catalog.
+    pub(crate) fn len(&self) -> usize {
+        self.entries.len()
+    }
+
     pub(crate) fn interaction(&self, armor: ArmorId) -> ArmorInteraction {
         self.entries
             .get(armor.index())

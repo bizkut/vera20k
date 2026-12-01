@@ -40,8 +40,8 @@ with VeraEnv(map_name='MoveToBeacon', random_seed=1) as env:
 `pyvera.lib.matchups` lets agents choose targets the way the game does.
 
 - **`focus_fire(query, shooters, candidates)`**
-  - Asks the `threat` query what each shooter's Hunt scan makes of the candidates (the scan a unit on Hunt runs,
-    whatever its mission now): the game's
+  - Asks the `threat` query what each shooter's Hunt scan makes of the candidates (the scan a
+    unit on Hunt runs, whatever its mission now): the game's
     `Greatest_Threat`, with its weapon choice and fire checks.
   - Returns the shooters grouped by the target each prefers.
   - A unit whose scan admits none of the candidates is in no group. The stock dog's warhead
@@ -75,11 +75,14 @@ Needs the `gym` extra (`pip install -e "sdk/python[gym]"`).
   - `point_resolution` makes the point grid coarser.
   - The last step's `info['episode']` carries the return, length, score, frames and
     `match_info`.
-- **`pyvera.env.vec_env.SubprocVecEnv(make_env, count, step_timeout=60, log_path=None)`**
+- **`pyvera.env.vec_env.SubprocVecEnv(make_env, count, step_timeout=60, start_timeout=180,
+  log_path=None)`**
   - Runs each environment, and so each server, in its own process.
   - A worker that does not answer within `step_timeout`, or dies, is killed and replaced. Its
-    episode is discarded (`truncated`, reward 0, `info['discarded']`), never scored.
-  - `log_path` appends one JSON line per finished or discarded episode.
+    episode ends with no result invented (`truncated`, reward 0, `info['discarded']`); the PPO
+    learner does not train on that step. Three failed replacements in a row raise.
+  - `log_path` appends one JSON line per finished episode (its `info['episode']`) or discarded
+    one (the reason).
 
 ## Learner
 
