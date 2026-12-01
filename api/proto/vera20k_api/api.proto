@@ -583,7 +583,9 @@ message ResponsePing {
   bool admin = 2;
 }
 
-// Administrator only, and only in a match created with `allow_debug`.
+// Administrator only, and only in a match created with `allow_debug`. The
+// commands apply in order, between frames, each as a recorded service input
+// (RFC 0002 section 16): a replay applies them again.
 message RequestDebug {
   repeated DebugCommand debug = 1;
 }
@@ -591,6 +593,15 @@ message RequestDebug {
 message DebugCommand {
   oneof command {
     DebugStateHash state_hash = 1;
+    DebugCreateUnit create_unit = 2;
+    DebugKillUnit kill_unit = 3;
+    DebugSetUnitValue set_unit_value = 4;
+    DebugAddCredits add_credits = 5;
+    DebugHouseSwitch tech_all = 6;
+    DebugHouseSwitch instant_build = 7;
+    DebugEndGame end_game = 8;
+    DebugSetScore set_score = 9;
+    DebugTestProcess test_process = 10;
   }
 }
 
@@ -601,6 +612,76 @@ message DebugStateHash {
   bool owners = 1;
 }
 
+// `count` objects of a rules type for a player, at the cell or the nearest
+// cells with room (atomic action `CreateObject`), at most 1000.
+message DebugCreateUnit {
+  string type = 1;
+  uint32 player_id = 2;
+  CellPoint cell = 3;
+  uint32 count = 4;
+}
+
+// Atomic action `Kill` on each unit.
+message DebugKillUnit {
+  repeated uint64 tags = 1;
+}
+
+// One property write (`SetProperty`).
+message DebugSetUnitValue {
+  enum Property {
+    PROPERTY_UNSPECIFIED = 0;
+    PROPERTY_HEALTH = 1;
+    PROPERTY_AMMO = 2;
+    PROPERTY_RANK = 3;
+    // The value is a player id.
+    PROPERTY_OWNER = 4;
+    PROPERTY_MISSION = 5;
+  }
+  uint64 tag = 1;
+  Property property = 2;
+  int64 value = 3;
+}
+
+// Atomic action `AddMoney`.
+message DebugAddCredits {
+  uint32 player_id = 1;
+  int32 amount = 2;
+}
+
+// A house switch: `tech_all` is `IgnorePrerequisites`, `instant_build`
+// `InstantProduction`.
+message DebugHouseSwitch {
+  uint32 player_id = 1;
+  bool on = 2;
+}
+
+// Atomic action `EndFor`: the player wins or loses.
+message DebugEndGame {
+  uint32 player_id = 1;
+  Result result = 2;
+}
+
+// Atomic action `SetScore`.
+message DebugSetScore {
+  uint32 player_id = 1;
+  int32 value = 2;
+}
+
+// The server process itself, for robustness tests: never part of a match.
+message DebugTestProcess {
+  enum Test {
+    TEST_UNSPECIFIED = 0;
+    // Stop answering, for `delay_ms` (forever when 0).
+    TEST_HANG = 1;
+    // End the process abnormally.
+    TEST_CRASH = 2;
+    // End the process with exit code 0.
+    TEST_EXIT = 3;
+  }
+  Test test = 1;
+  uint32 delay_ms = 2;
+}
+
 message ResponseDebug {
   // One result for each command, in order.
   repeated DebugResult result = 1;
@@ -609,7 +690,17 @@ message ResponseDebug {
 message DebugResult {
   oneof result {
     StateHash state_hash = 1;
+    DebugApplied applied = 2;
   }
+}
+
+// What a command that changes the match did.
+message DebugApplied {
+  // The objects `create_unit` placed.
+  repeated uint64 created = 1;
+  // The writes the game refused (no room, a dead or unknown unit, a value
+  // out of range).
+  uint32 refused = 2;
 }
 
 message StateHash {

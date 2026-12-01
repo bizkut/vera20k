@@ -636,16 +636,126 @@ class RequestDebug(_message.Message):
     def __init__(self, debug: _Optional[_Iterable[_Union[DebugCommand, _Mapping]]] = ...) -> None: ...
 
 class DebugCommand(_message.Message):
-    __slots__ = ("state_hash",)
+    __slots__ = ("state_hash", "create_unit", "kill_unit", "set_unit_value", "add_credits", "tech_all", "instant_build", "end_game", "set_score", "test_process")
     STATE_HASH_FIELD_NUMBER: _ClassVar[int]
+    CREATE_UNIT_FIELD_NUMBER: _ClassVar[int]
+    KILL_UNIT_FIELD_NUMBER: _ClassVar[int]
+    SET_UNIT_VALUE_FIELD_NUMBER: _ClassVar[int]
+    ADD_CREDITS_FIELD_NUMBER: _ClassVar[int]
+    TECH_ALL_FIELD_NUMBER: _ClassVar[int]
+    INSTANT_BUILD_FIELD_NUMBER: _ClassVar[int]
+    END_GAME_FIELD_NUMBER: _ClassVar[int]
+    SET_SCORE_FIELD_NUMBER: _ClassVar[int]
+    TEST_PROCESS_FIELD_NUMBER: _ClassVar[int]
     state_hash: DebugStateHash
-    def __init__(self, state_hash: _Optional[_Union[DebugStateHash, _Mapping]] = ...) -> None: ...
+    create_unit: DebugCreateUnit
+    kill_unit: DebugKillUnit
+    set_unit_value: DebugSetUnitValue
+    add_credits: DebugAddCredits
+    tech_all: DebugHouseSwitch
+    instant_build: DebugHouseSwitch
+    end_game: DebugEndGame
+    set_score: DebugSetScore
+    test_process: DebugTestProcess
+    def __init__(self, state_hash: _Optional[_Union[DebugStateHash, _Mapping]] = ..., create_unit: _Optional[_Union[DebugCreateUnit, _Mapping]] = ..., kill_unit: _Optional[_Union[DebugKillUnit, _Mapping]] = ..., set_unit_value: _Optional[_Union[DebugSetUnitValue, _Mapping]] = ..., add_credits: _Optional[_Union[DebugAddCredits, _Mapping]] = ..., tech_all: _Optional[_Union[DebugHouseSwitch, _Mapping]] = ..., instant_build: _Optional[_Union[DebugHouseSwitch, _Mapping]] = ..., end_game: _Optional[_Union[DebugEndGame, _Mapping]] = ..., set_score: _Optional[_Union[DebugSetScore, _Mapping]] = ..., test_process: _Optional[_Union[DebugTestProcess, _Mapping]] = ...) -> None: ...
 
 class DebugStateHash(_message.Message):
     __slots__ = ("owners",)
     OWNERS_FIELD_NUMBER: _ClassVar[int]
     owners: bool
     def __init__(self, owners: _Optional[bool] = ...) -> None: ...
+
+class DebugCreateUnit(_message.Message):
+    __slots__ = ("type", "player_id", "cell", "count")
+    TYPE_FIELD_NUMBER: _ClassVar[int]
+    PLAYER_ID_FIELD_NUMBER: _ClassVar[int]
+    CELL_FIELD_NUMBER: _ClassVar[int]
+    COUNT_FIELD_NUMBER: _ClassVar[int]
+    type: str
+    player_id: int
+    cell: _raw_pb2.CellPoint
+    count: int
+    def __init__(self, type: _Optional[str] = ..., player_id: _Optional[int] = ..., cell: _Optional[_Union[_raw_pb2.CellPoint, _Mapping]] = ..., count: _Optional[int] = ...) -> None: ...
+
+class DebugKillUnit(_message.Message):
+    __slots__ = ("tags",)
+    TAGS_FIELD_NUMBER: _ClassVar[int]
+    tags: _containers.RepeatedScalarFieldContainer[int]
+    def __init__(self, tags: _Optional[_Iterable[int]] = ...) -> None: ...
+
+class DebugSetUnitValue(_message.Message):
+    __slots__ = ("tag", "property", "value")
+    class Property(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+        __slots__ = ()
+        PROPERTY_UNSPECIFIED: _ClassVar[DebugSetUnitValue.Property]
+        PROPERTY_HEALTH: _ClassVar[DebugSetUnitValue.Property]
+        PROPERTY_AMMO: _ClassVar[DebugSetUnitValue.Property]
+        PROPERTY_RANK: _ClassVar[DebugSetUnitValue.Property]
+        PROPERTY_OWNER: _ClassVar[DebugSetUnitValue.Property]
+        PROPERTY_MISSION: _ClassVar[DebugSetUnitValue.Property]
+    PROPERTY_UNSPECIFIED: DebugSetUnitValue.Property
+    PROPERTY_HEALTH: DebugSetUnitValue.Property
+    PROPERTY_AMMO: DebugSetUnitValue.Property
+    PROPERTY_RANK: DebugSetUnitValue.Property
+    PROPERTY_OWNER: DebugSetUnitValue.Property
+    PROPERTY_MISSION: DebugSetUnitValue.Property
+    TAG_FIELD_NUMBER: _ClassVar[int]
+    PROPERTY_FIELD_NUMBER: _ClassVar[int]
+    VALUE_FIELD_NUMBER: _ClassVar[int]
+    tag: int
+    property: DebugSetUnitValue.Property
+    value: int
+    def __init__(self, tag: _Optional[int] = ..., property: _Optional[_Union[DebugSetUnitValue.Property, str]] = ..., value: _Optional[int] = ...) -> None: ...
+
+class DebugAddCredits(_message.Message):
+    __slots__ = ("player_id", "amount")
+    PLAYER_ID_FIELD_NUMBER: _ClassVar[int]
+    AMOUNT_FIELD_NUMBER: _ClassVar[int]
+    player_id: int
+    amount: int
+    def __init__(self, player_id: _Optional[int] = ..., amount: _Optional[int] = ...) -> None: ...
+
+class DebugHouseSwitch(_message.Message):
+    __slots__ = ("player_id", "on")
+    PLAYER_ID_FIELD_NUMBER: _ClassVar[int]
+    ON_FIELD_NUMBER: _ClassVar[int]
+    player_id: int
+    on: bool
+    def __init__(self, player_id: _Optional[int] = ..., on: _Optional[bool] = ...) -> None: ...
+
+class DebugEndGame(_message.Message):
+    __slots__ = ("player_id", "result")
+    PLAYER_ID_FIELD_NUMBER: _ClassVar[int]
+    RESULT_FIELD_NUMBER: _ClassVar[int]
+    player_id: int
+    result: Result
+    def __init__(self, player_id: _Optional[int] = ..., result: _Optional[_Union[Result, str]] = ...) -> None: ...
+
+class DebugSetScore(_message.Message):
+    __slots__ = ("player_id", "value")
+    PLAYER_ID_FIELD_NUMBER: _ClassVar[int]
+    VALUE_FIELD_NUMBER: _ClassVar[int]
+    player_id: int
+    value: int
+    def __init__(self, player_id: _Optional[int] = ..., value: _Optional[int] = ...) -> None: ...
+
+class DebugTestProcess(_message.Message):
+    __slots__ = ("test", "delay_ms")
+    class Test(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+        __slots__ = ()
+        TEST_UNSPECIFIED: _ClassVar[DebugTestProcess.Test]
+        TEST_HANG: _ClassVar[DebugTestProcess.Test]
+        TEST_CRASH: _ClassVar[DebugTestProcess.Test]
+        TEST_EXIT: _ClassVar[DebugTestProcess.Test]
+    TEST_UNSPECIFIED: DebugTestProcess.Test
+    TEST_HANG: DebugTestProcess.Test
+    TEST_CRASH: DebugTestProcess.Test
+    TEST_EXIT: DebugTestProcess.Test
+    TEST_FIELD_NUMBER: _ClassVar[int]
+    DELAY_MS_FIELD_NUMBER: _ClassVar[int]
+    test: DebugTestProcess.Test
+    delay_ms: int
+    def __init__(self, test: _Optional[_Union[DebugTestProcess.Test, str]] = ..., delay_ms: _Optional[int] = ...) -> None: ...
 
 class ResponseDebug(_message.Message):
     __slots__ = ("result",)
@@ -654,10 +764,20 @@ class ResponseDebug(_message.Message):
     def __init__(self, result: _Optional[_Iterable[_Union[DebugResult, _Mapping]]] = ...) -> None: ...
 
 class DebugResult(_message.Message):
-    __slots__ = ("state_hash",)
+    __slots__ = ("state_hash", "applied")
     STATE_HASH_FIELD_NUMBER: _ClassVar[int]
+    APPLIED_FIELD_NUMBER: _ClassVar[int]
     state_hash: StateHash
-    def __init__(self, state_hash: _Optional[_Union[StateHash, _Mapping]] = ...) -> None: ...
+    applied: DebugApplied
+    def __init__(self, state_hash: _Optional[_Union[StateHash, _Mapping]] = ..., applied: _Optional[_Union[DebugApplied, _Mapping]] = ...) -> None: ...
+
+class DebugApplied(_message.Message):
+    __slots__ = ("created", "refused")
+    CREATED_FIELD_NUMBER: _ClassVar[int]
+    REFUSED_FIELD_NUMBER: _ClassVar[int]
+    created: _containers.RepeatedScalarFieldContainer[int]
+    refused: int
+    def __init__(self, created: _Optional[_Iterable[int]] = ..., refused: _Optional[int] = ...) -> None: ...
 
 class StateHash(_message.Message):
     __slots__ = ("game_loop", "hash", "owners")

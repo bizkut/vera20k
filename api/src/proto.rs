@@ -2408,23 +2408,43 @@ pub struct ResponsePing {
     #[prost(bool, tag = "2")]
     pub admin: bool,
 }
-/// Administrator only, and only in a match created with `allow_debug`.
+/// Administrator only, and only in a match created with `allow_debug`. The
+/// commands apply in order, between frames, each as a recorded service input
+/// (RFC 0002 section 16): a replay applies them again.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct RequestDebug {
     #[prost(message, repeated, tag = "1")]
     pub debug: ::prost::alloc::vec::Vec<DebugCommand>,
 }
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct DebugCommand {
-    #[prost(oneof = "debug_command::Command", tags = "1")]
+    #[prost(oneof = "debug_command::Command", tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10")]
     pub command: ::core::option::Option<debug_command::Command>,
 }
 /// Nested message and enum types in `DebugCommand`.
 pub mod debug_command {
-    #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Oneof)]
+    #[derive(Clone, PartialEq, Eq, Hash, ::prost::Oneof)]
     pub enum Command {
         #[prost(message, tag = "1")]
         StateHash(super::DebugStateHash),
+        #[prost(message, tag = "2")]
+        CreateUnit(super::DebugCreateUnit),
+        #[prost(message, tag = "3")]
+        KillUnit(super::DebugKillUnit),
+        #[prost(message, tag = "4")]
+        SetUnitValue(super::DebugSetUnitValue),
+        #[prost(message, tag = "5")]
+        AddCredits(super::DebugAddCredits),
+        #[prost(message, tag = "6")]
+        TechAll(super::DebugHouseSwitch),
+        #[prost(message, tag = "7")]
+        InstantBuild(super::DebugHouseSwitch),
+        #[prost(message, tag = "8")]
+        EndGame(super::DebugEndGame),
+        #[prost(message, tag = "9")]
+        SetScore(super::DebugSetScore),
+        #[prost(message, tag = "10")]
+        TestProcess(super::DebugTestProcess),
     }
 }
 /// Hash the whole match state: equal hashes on equal builds and files mean the
@@ -2435,6 +2455,176 @@ pub struct DebugStateHash {
     #[prost(bool, tag = "1")]
     pub owners: bool,
 }
+/// `count` objects of a rules type for a player, at the cell or the nearest
+/// cells with room (atomic action `CreateObject`), at most 1000.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct DebugCreateUnit {
+    #[prost(string, tag = "1")]
+    pub r#type: ::prost::alloc::string::String,
+    #[prost(uint32, tag = "2")]
+    pub player_id: u32,
+    #[prost(message, optional, tag = "3")]
+    pub cell: ::core::option::Option<CellPoint>,
+    #[prost(uint32, tag = "4")]
+    pub count: u32,
+}
+/// Atomic action `Kill` on each unit.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct DebugKillUnit {
+    #[prost(uint64, repeated, tag = "1")]
+    pub tags: ::prost::alloc::vec::Vec<u64>,
+}
+/// One property write (`SetProperty`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct DebugSetUnitValue {
+    #[prost(uint64, tag = "1")]
+    pub tag: u64,
+    #[prost(enumeration = "debug_set_unit_value::Property", tag = "2")]
+    pub property: i32,
+    #[prost(int64, tag = "3")]
+    pub value: i64,
+}
+/// Nested message and enum types in `DebugSetUnitValue`.
+pub mod debug_set_unit_value {
+    #[derive(
+        Clone,
+        Copy,
+        Debug,
+        PartialEq,
+        Eq,
+        Hash,
+        PartialOrd,
+        Ord,
+        ::prost::Enumeration
+    )]
+    #[repr(i32)]
+    pub enum Property {
+        Unspecified = 0,
+        Health = 1,
+        Ammo = 2,
+        Rank = 3,
+        /// The value is a player id.
+        Owner = 4,
+        Mission = 5,
+    }
+    impl Property {
+        /// String value of the enum field names used in the ProtoBuf definition.
+        ///
+        /// The values are not transformed in any way and thus are considered stable
+        /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+        pub fn as_str_name(&self) -> &'static str {
+            match self {
+                Self::Unspecified => "PROPERTY_UNSPECIFIED",
+                Self::Health => "PROPERTY_HEALTH",
+                Self::Ammo => "PROPERTY_AMMO",
+                Self::Rank => "PROPERTY_RANK",
+                Self::Owner => "PROPERTY_OWNER",
+                Self::Mission => "PROPERTY_MISSION",
+            }
+        }
+        /// Creates an enum from field names used in the ProtoBuf definition.
+        pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+            match value {
+                "PROPERTY_UNSPECIFIED" => Some(Self::Unspecified),
+                "PROPERTY_HEALTH" => Some(Self::Health),
+                "PROPERTY_AMMO" => Some(Self::Ammo),
+                "PROPERTY_RANK" => Some(Self::Rank),
+                "PROPERTY_OWNER" => Some(Self::Owner),
+                "PROPERTY_MISSION" => Some(Self::Mission),
+                _ => None,
+            }
+        }
+    }
+}
+/// Atomic action `AddMoney`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct DebugAddCredits {
+    #[prost(uint32, tag = "1")]
+    pub player_id: u32,
+    #[prost(int32, tag = "2")]
+    pub amount: i32,
+}
+/// A house switch: `tech_all` is `IgnorePrerequisites`, `instant_build`
+/// `InstantProduction`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct DebugHouseSwitch {
+    #[prost(uint32, tag = "1")]
+    pub player_id: u32,
+    #[prost(bool, tag = "2")]
+    pub on: bool,
+}
+/// Atomic action `EndFor`: the player wins or loses.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct DebugEndGame {
+    #[prost(uint32, tag = "1")]
+    pub player_id: u32,
+    #[prost(enumeration = "Result", tag = "2")]
+    pub result: i32,
+}
+/// Atomic action `SetScore`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct DebugSetScore {
+    #[prost(uint32, tag = "1")]
+    pub player_id: u32,
+    #[prost(int32, tag = "2")]
+    pub value: i32,
+}
+/// The server process itself, for robustness tests: never part of a match.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct DebugTestProcess {
+    #[prost(enumeration = "debug_test_process::Test", tag = "1")]
+    pub test: i32,
+    #[prost(uint32, tag = "2")]
+    pub delay_ms: u32,
+}
+/// Nested message and enum types in `DebugTestProcess`.
+pub mod debug_test_process {
+    #[derive(
+        Clone,
+        Copy,
+        Debug,
+        PartialEq,
+        Eq,
+        Hash,
+        PartialOrd,
+        Ord,
+        ::prost::Enumeration
+    )]
+    #[repr(i32)]
+    pub enum Test {
+        Unspecified = 0,
+        /// Stop answering, for `delay_ms` (forever when 0).
+        Hang = 1,
+        /// End the process abnormally.
+        Crash = 2,
+        /// End the process with exit code 0.
+        Exit = 3,
+    }
+    impl Test {
+        /// String value of the enum field names used in the ProtoBuf definition.
+        ///
+        /// The values are not transformed in any way and thus are considered stable
+        /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+        pub fn as_str_name(&self) -> &'static str {
+            match self {
+                Self::Unspecified => "TEST_UNSPECIFIED",
+                Self::Hang => "TEST_HANG",
+                Self::Crash => "TEST_CRASH",
+                Self::Exit => "TEST_EXIT",
+            }
+        }
+        /// Creates an enum from field names used in the ProtoBuf definition.
+        pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+            match value {
+                "TEST_UNSPECIFIED" => Some(Self::Unspecified),
+                "TEST_HANG" => Some(Self::Hang),
+                "TEST_CRASH" => Some(Self::Crash),
+                "TEST_EXIT" => Some(Self::Exit),
+                _ => None,
+            }
+        }
+    }
+}
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct ResponseDebug {
     /// One result for each command, in order.
@@ -2443,7 +2633,7 @@ pub struct ResponseDebug {
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct DebugResult {
-    #[prost(oneof = "debug_result::Result", tags = "1")]
+    #[prost(oneof = "debug_result::Result", tags = "1, 2")]
     pub result: ::core::option::Option<debug_result::Result>,
 }
 /// Nested message and enum types in `DebugResult`.
@@ -2452,7 +2642,20 @@ pub mod debug_result {
     pub enum Result {
         #[prost(message, tag = "1")]
         StateHash(super::StateHash),
+        #[prost(message, tag = "2")]
+        Applied(super::DebugApplied),
     }
+}
+/// What a command that changes the match did.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct DebugApplied {
+    /// The objects `create_unit` placed.
+    #[prost(uint64, repeated, tag = "1")]
+    pub created: ::prost::alloc::vec::Vec<u64>,
+    /// The writes the game refused (no room, a dead or unknown unit, a value
+    /// out of range).
+    #[prost(uint32, tag = "2")]
+    pub refused: u32,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct StateHash {

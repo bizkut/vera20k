@@ -46,6 +46,7 @@ use crate::raw::ledger::ActionLedger;
 use crate::raw::reports::{Delivery, FrameReports, Reports};
 use crate::raw::score::ScoreBook;
 use crate::raw::{self, CellFrame, Reader};
+use vera20k_core::sim::debug_service::{DebugHouseControl, DebugServiceInput, DebugUnitProperty};
 
 /// One WebSocket connection, as the listener numbers them.
 pub type ConnId = u64;
@@ -1094,19 +1095,31 @@ impl Session {
         }
     }
 
+    /// `RequestDebug` (RFC 0002 section 16): each command in order, between
+    /// frames. A command that changes the match runs as a debug service input
+    /// ([`DebugServiceInput`]) with the boundaries a frame of this session
+    /// lends (the seat's sidebar strip). A command the match cannot have (an
+    /// unknown player, type or property) stops the batch; the ones before it
+    /// stay applied, and the refusal says how many.
     fn debug(&mut self, id: u32, request: &proto::RequestDebug) -> proto::Response {
         use proto::{debug_command::Command, debug_result};
-        let Some(game) = &self.game else {
+        let Some(game) = &mut self.game else {
             return self.wrong_status(id, "debug");
         };
         if !game.setup.allow_debug {
             return self.refuse(id, "this match was not created with allow_debug");
         }
-        let sim = game.scenario.sim();
         let mut result = Vec::with_capacity(request.debug.len());
-        for command in &request.debug {
-            match &command.command {
-                Some(Command::StateHash(command)) => {
+        for (index, command) in request.debug.iter().enumerate() {
+            let Some(command) = &command.command else {
+                return self.refuse(
+                    id,
+                    "a debug command names no kind this version of the API knows",
+                );
+            };
+            let input = match command {
+                Command::StateHash(command) => {
+                    let sim = game.scenario.sim();
                     let owners = if command.owners {
                         sim.state_hash_owners()
                             .iter()
@@ -1125,11 +1138,46 @@ impl Session {
                             owners,
                         })),
                     });
+                    continue;
                 }
-                None => {
+                Command::TestProcess(test) => {
+                    test_process(test);
+                    result.push(proto::DebugResult {
+                        result: Some(debug_result::Result::Applied(proto::DebugApplied::default())),
+                    });
+                    continue;
+                }
+                command => match debug_input(command) {
+                    Ok(input) => input,
+                    Err(why) => return self.refuse(id, format!("debug command {index}: {why}")),
+                },
+            };
+            let strip = game
+                .scenario
+                .sim()
+                .production()
+                .factories()
+                .strip_visits(game.seat.house);
+            let mut clear_request = |_: vera20k_core::sim::intern::InternedId| {};
+            let mut effects = FrameEffects::default()
+                .with_production_strip(&strip)
+                .with_production_request_cleared(&mut clear_request);
+            let runtime = &mut game.scenario.runtime;
+            match input.apply(
+                &mut runtime.simulation,
+                &runtime.resources.rules,
+                &mut effects,
+            ) {
+                Ok(outcome) => result.push(proto::DebugResult {
+                    result: Some(debug_result::Result::Applied(proto::DebugApplied {
+                        created: outcome.created,
+                        refused: outcome.refused,
+                    })),
+                }),
+                Err(why) => {
                     return self.refuse(
                         id,
-                        "a debug command names no kind this version of the API knows",
+                        format!("debug command {index}: {why}; the {index} before it applied"),
                     );
                 }
             }
@@ -1138,6 +1186,83 @@ impl Session {
             id,
             response::Response::Debug(proto::ResponseDebug { result }),
         )
+    }
+}
+
+/// The service input of a debug command that changes the match.
+fn debug_input(command: &proto::debug_command::Command) -> Result<DebugServiceInput, String> {
+    use proto::debug_command::Command;
+    use proto::debug_set_unit_value::Property;
+    Ok(match command {
+        Command::CreateUnit(create) => {
+            let cell = create.cell.as_ref().ok_or("create_unit needs a cell")?;
+            let coordinate =
+                |value: u32| u16::try_from(value).map_err(|_| "the cell is off the map");
+            DebugServiceInput::CreateUnits {
+                type_name: create.r#type.clone(),
+                house: create.player_id,
+                cell: (coordinate(cell.x)?, coordinate(cell.y)?),
+                count: create.count.max(1),
+            }
+        }
+        Command::KillUnit(kill) => DebugServiceInput::KillUnits {
+            tags: kill.tags.clone(),
+        },
+        Command::SetUnitValue(set) => DebugServiceInput::SetUnitValue {
+            tag: set.tag,
+            property: match set.property() {
+                Property::Health => DebugUnitProperty::Health,
+                Property::Ammo => DebugUnitProperty::Ammo,
+                Property::Rank => DebugUnitProperty::Rank,
+                Property::Owner => DebugUnitProperty::Owner,
+                Property::Mission => DebugUnitProperty::Mission,
+                Property::Unspecified => return Err("set_unit_value names no property".into()),
+            },
+            value: set.value,
+        },
+        Command::AddCredits(credits) => DebugServiceInput::AddCredits {
+            house: credits.player_id,
+            amount: credits.amount,
+        },
+        Command::TechAll(switch) => DebugServiceInput::HouseControl {
+            house: switch.player_id,
+            control: DebugHouseControl::IgnorePrerequisites,
+            on: switch.on,
+        },
+        Command::InstantBuild(switch) => DebugServiceInput::HouseControl {
+            house: switch.player_id,
+            control: DebugHouseControl::InstantProduction,
+            on: switch.on,
+        },
+        Command::EndGame(end) => DebugServiceInput::EndGame {
+            house: end.player_id,
+            win: match end.result() {
+                proto::Result::Victory => true,
+                proto::Result::Defeat | proto::Result::Unspecified => false,
+                proto::Result::Undecided => return Err("end_game needs a result".into()),
+            },
+        },
+        Command::SetScore(score) => DebugServiceInput::SetScore {
+            house: score.player_id,
+            value: score.value,
+        },
+        Command::StateHash(_) | Command::TestProcess(_) => {
+            return Err("not a match command".into());
+        }
+    })
+}
+
+/// `DebugTestProcess`: the server process misbehaves on purpose.
+fn test_process(test: &proto::DebugTestProcess) {
+    use proto::debug_test_process::Test;
+    match test.test() {
+        Test::Hang if test.delay_ms == 0 => loop {
+            std::thread::sleep(Duration::from_secs(3600));
+        },
+        Test::Hang => std::thread::sleep(Duration::from_millis(u64::from(test.delay_ms))),
+        Test::Crash => std::process::abort(),
+        Test::Exit => std::process::exit(0),
+        Test::Unspecified => {}
     }
 }
 
@@ -1517,7 +1642,7 @@ mod tests {
         match send(session, true, debug).response {
             Some(response::Response::Debug(debug)) => match &debug.result[0].result {
                 Some(proto::debug_result::Result::StateHash(hash)) => hash.hash,
-                None => panic!("no state hash"),
+                other => panic!("no state hash: {other:?}"),
             },
             other => panic!("debug was answered with {other:?}"),
         }
@@ -1788,6 +1913,128 @@ mod tests {
             assert!(!start_raw.map_name.is_empty());
             assert_eq!(start_raw.map_name, listed.display_name);
             assert_eq!(Some(start_raw.max_players), listed.max_players);
+        });
+    }
+
+    /// `debug_test` (RFC 0002 QA plan): create, set a value, add credits,
+    /// kill and end the game in one ordered batch, each answered in order;
+    /// an unknown player stops a later batch with what applied before it.
+    #[test]
+    #[ignore = "requires the retail install: plays the first frames of a stock map"]
+    fn a_debug_batch_applies_in_order_between_frames() {
+        use proto::debug_command::Command;
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            let seat = start(&mut session, 3);
+            step(&mut session, 1);
+            let game = session.game.as_ref().expect("a match");
+            let sim = game.scenario.sim();
+            let mcv = sim.entities().owned_ids(
+                game.seat.house,
+                vera20k_core::map::entities::EntityCategory::Unit,
+            )[0];
+            let entity = sim.entities().get(mcv).expect("the seat's unit");
+            let cell = proto::CellPoint {
+                x: u32::from(entity.position.rx()),
+                y: u32::from(entity.position.ry()),
+            };
+            let credits = sim
+                .houses()
+                .get(&game.seat.house)
+                .expect("the seat")
+                .economy()
+                .credits();
+            let batch = |commands: Vec<Command>| {
+                request::Request::Debug(proto::RequestDebug {
+                    debug: commands
+                        .into_iter()
+                        .map(|command| proto::DebugCommand {
+                            command: Some(command),
+                        })
+                        .collect(),
+                })
+            };
+            let create = Command::CreateUnit(proto::DebugCreateUnit {
+                r#type: "E1".into(),
+                player_id: seat,
+                cell: Some(cell),
+                count: 2,
+            });
+            let Some(response::Response::Debug(first)) =
+                send(&mut session, true, batch(vec![create])).response
+            else {
+                panic!("debug was refused");
+            };
+            let applied = |result: &proto::DebugResult| match &result.result {
+                Some(proto::debug_result::Result::Applied(applied)) => applied.clone(),
+                other => panic!("not applied: {other:?}"),
+            };
+            let created = applied(&first.result[0]).created;
+            assert_eq!(created.len(), 2);
+            let commands = vec![
+                Command::SetUnitValue(proto::DebugSetUnitValue {
+                    tag: created[0],
+                    property: proto::debug_set_unit_value::Property::Health as i32,
+                    value: 40,
+                }),
+                Command::AddCredits(proto::DebugAddCredits {
+                    player_id: seat,
+                    amount: 500,
+                }),
+                Command::KillUnit(proto::DebugKillUnit {
+                    tags: vec![created[1]],
+                }),
+                Command::EndGame(proto::DebugEndGame {
+                    player_id: seat,
+                    result: proto::Result::Defeat as i32,
+                }),
+            ];
+            let Some(response::Response::Debug(second)) =
+                send(&mut session, true, batch(commands)).response
+            else {
+                panic!("debug was refused");
+            };
+            assert_eq!(second.result.len(), 4);
+            assert!(
+                second
+                    .result
+                    .iter()
+                    .all(|result| applied(result).refused == 0)
+            );
+            let game = session.game.as_ref().expect("a match");
+            let sim = game.scenario.sim();
+            let house = sim.houses().get(&game.seat.house).expect("the seat");
+            assert_eq!(
+                sim.entities()
+                    .get(created[0])
+                    .expect("alive")
+                    .health
+                    .current(),
+                40
+            );
+            assert_eq!(house.economy().credits(), credits + 500);
+            assert!(house.has_lost());
+
+            let refused = send(
+                &mut session,
+                true,
+                batch(vec![
+                    Command::AddCredits(proto::DebugAddCredits {
+                        player_id: seat,
+                        amount: 1,
+                    }),
+                    Command::AddCredits(proto::DebugAddCredits {
+                        player_id: 99,
+                        amount: 1,
+                    }),
+                ]),
+            );
+            assert!(refused.response.is_none());
+            assert!(
+                refused.error[0].contains("debug command 1"),
+                "{:?}",
+                refused.error
+            );
         });
     }
 }

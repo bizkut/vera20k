@@ -767,6 +767,10 @@ impl From<ScenarioPauseInput> for ScenarioServiceInput {
 pub enum RecordedServiceInput {
     Scenario(ScenarioServiceInput),
     Cheat { skirmish_cheat: SkirmishCheat },
+    /// A host's debug command (RFC 0002 section 16).
+    Debug {
+        debug: crate::sim::debug_service::DebugServiceInput,
+    },
 }
 
 impl RecordedServiceInput {
@@ -782,6 +786,12 @@ impl RecordedServiceInput {
                     .map_err(|reason| {
                         anyhow::anyhow!("recorded skirmish cheat rejected: {reason}")
                     })?;
+                Ok(Vec::new())
+            }
+            Self::Debug { debug } => {
+                debug
+                    .apply(sim, rules, &mut crate::sim::world::FrameEffects::empty())
+                    .map_err(|reason| anyhow::anyhow!("recorded debug command rejected: {reason}"))?;
                 Ok(Vec::new())
             }
         }
@@ -1152,6 +1162,20 @@ impl ReplayLog {
             skirmish_cheat: command,
         });
         Ok(effect)
+    }
+
+    /// Applies a host's debug command between frames and records it, as
+    /// [`Self::apply_skirmish_cheat`] does a cheat.
+    pub fn apply_debug(
+        &mut self,
+        sim: &mut Simulation,
+        rules: &RuleSet,
+        effects: &mut crate::sim::world::FrameEffects<'_>,
+        command: crate::sim::debug_service::DebugServiceInput,
+    ) -> std::result::Result<crate::sim::debug_service::DebugOutcome, String> {
+        let outcome = command.apply(sim, rules, effects)?;
+        self.record_service(RecordedServiceInput::Debug { debug: command });
+        Ok(outcome)
     }
 
     fn record_service(&mut self, input: RecordedServiceInput) {

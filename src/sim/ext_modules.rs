@@ -105,6 +105,11 @@ pub mod vars;
 mod writes;
 
 pub use actions::{ActionContext, run_action};
+/// The atomic actions a host's debug commands run (RFC 0002 section 16).
+pub use actions::{
+    CREATE_OBJECT as ACTION_CREATE_OBJECT, END_FOR as ACTION_END_FOR, KILL as ACTION_KILL, SET_PROPERTY as ACTION_SET_PROPERTY,
+    SET_SCORE as ACTION_SET_SCORE,
+};
 pub(crate) use client_outbox::CLIENT_FORWARDED_EVENTS;
 pub use client_outbox::{ClientNotify, ClientOutbox, ClientSimEvent};
 pub(crate) use decide::CommandAdmission;
