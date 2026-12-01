@@ -858,7 +858,6 @@ pub struct ReplayInterfaceEntry {
     pub refused: Vec<Vec<u8>>,
 }
 
-
 /// Rich Rust-only command/hash log used by tests and diagnostics.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReplayLog {
@@ -1419,17 +1418,26 @@ impl ReplayLog {
                         entry.executed.len() <= 1,
                         "replay interface entry has multiple executed reports"
                     );
-                    size = size.saturating_add(std::mem::size_of::<ReplayInterfaceEntry>())
+                    size = size
+                        .saturating_add(std::mem::size_of::<ReplayInterfaceEntry>())
                         .saturating_add(entry.action.len());
                     for report in entry.executed.iter().chain(&entry.refused) {
-                        size = size.saturating_add(std::mem::size_of::<Vec<u8>>())
+                        size = size
+                            .saturating_add(std::mem::size_of::<Vec<u8>>())
                             .saturating_add(report.len());
                         size = size.saturating_add(entry.action.len());
                     }
                 }
             }
-            anyhow::ensure!(size <= MAX_INTERFACE_TRACK_BYTES, "replay interface track exceeds 32 MiB");
-            anyhow::ensure!(track.version == 1, "unsupported replay interface track version {}", track.version);
+            anyhow::ensure!(
+                size <= MAX_INTERFACE_TRACK_BYTES,
+                "replay interface track exceeds 32 MiB"
+            );
+            anyhow::ensure!(
+                track.version == 1,
+                "unsupported replay interface track version {}",
+                track.version
+            );
         }
         Ok(replay)
     }
@@ -2062,7 +2070,12 @@ mod tests {
             pixel_conversion_bounds: Default::default(),
         });
         let old = serde_json::to_vec(&log).unwrap();
-        assert!(ReplayLog::decode_json(&old).unwrap().interface_track.is_none());
+        assert!(
+            ReplayLog::decode_json(&old)
+                .unwrap()
+                .interface_track
+                .is_none()
+        );
 
         log.interface_track = Some(ReplayInterfaceTrack {
             version: 1,
@@ -2080,10 +2093,15 @@ mod tests {
         });
         let bytes = serde_json::to_vec(&log).unwrap();
         let decoded = ReplayLog::decode_json(&bytes).unwrap();
-        assert_eq!(decoded.interface_track.unwrap().seats[0].entries[0].action, [8, 41]);
+        assert_eq!(
+            decoded.interface_track.unwrap().seats[0].entries[0].action,
+            [8, 41]
+        );
         log.interface_track.as_mut().unwrap().seats[0].entries[0].executed = vec![vec![], vec![]];
         assert!(ReplayLog::decode_json(&serde_json::to_vec(&log).unwrap()).is_err());
-        log.interface_track.as_mut().unwrap().seats[0].entries[0].executed.clear();
+        log.interface_track.as_mut().unwrap().seats[0].entries[0]
+            .executed
+            .clear();
         log.interface_track.as_mut().unwrap().version = 2;
         assert!(ReplayLog::decode_json(&serde_json::to_vec(&log).unwrap()).is_err());
         let mut malformed: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
