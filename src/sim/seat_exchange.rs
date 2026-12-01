@@ -275,6 +275,26 @@ mod tests {
         Some((scene, descriptor, retail))
     }
 
+    /// An offline Skirmish scene, for the start its launch describes.
+    fn load_skirmish(
+        session: SkirmishLaunchSession,
+        map: &str,
+    ) -> Option<(HeadlessScenario, std::path::PathBuf)> {
+        let (retail, mut assets) = crate::rules::retail_ini_fixture::retail_assets()?;
+        let descriptor = MatchLaunchDescriptor::from_resolved(session.clone()).unwrap();
+        let mut scene = crate::headless_scenario::load_with_launch_in(
+            &retail,
+            map,
+            7,
+            &descriptor,
+            &mut assets,
+            ScenarioGameMode::Skirmish,
+        )
+        .unwrap_or_else(|error| panic!("load {map}: {error}"));
+        scene.runtime.simulation.prepare_for_play();
+        Some((scene, retail))
+    }
+
     fn mcv_of(sim: &Simulation, house: InternedId) -> Option<u64> {
         sim.entities().values().find_map(|entity| {
             (entity.owner() == house && sim.interner().resolve(entity.type_ref()).contains("MCV"))
@@ -713,6 +733,87 @@ mod tests {
         assert_eq!(
             Some(verification.final_state_hash),
             recorded.last().copied().flatten()
+        );
+    }
+
+    /// A launch with no human row records a replay, and that replay
+    /// verifies: the E8 row's blueprint admits a match with no local player
+    /// (RFC 0002 section 4), and its commands run through the exchange's
+    /// frames.
+    #[test]
+    fn a_no_participant_lockstep_replay_captures_and_verifies() {
+        let map = "XMP29U2.MAP";
+        let session = {
+            let mut session = battle_session(
+                map,
+                &[
+                    (LaunchCountry::Russia, AiDifficulty::Easy),
+                    (LaunchCountry::America, AiDifficulty::Easy),
+                ],
+            );
+            session.humans.clear();
+            session.local_player_index = 0;
+            for (index, opponent) in session.opponents.iter_mut().enumerate() {
+                opponent.raw_slot_index = index as u8;
+            }
+            session
+        };
+        let Some((mut scene, _descriptor, retail)) = load_lan(session.clone(), map) else {
+            return;
+        };
+        assert_eq!(scene.sim().session().current_house(), None);
+        let mut log = ReplayLog::new(ReplayHeader::for_match(
+            scene.sim(),
+            &scene.runtime.resources.rules,
+            crate::util::fixed_math::RA2_LOGIC_FRAMES_PER_SECOND,
+        ));
+        log.startup = Some(Box::new(
+            ReplayStartup::capture(
+                &scene.runtime,
+                ReplayLaunchInput::Slots(&session),
+                &scene.source,
+                scene.map.ini.content_hash(),
+                SIM_TICK_MS,
+                ReplayStartOptions::default(),
+            )
+            .expect("a launch with no local player captures a replay startup"),
+        ));
+        let mut exchange = SeatExchange::new(NetworkSendPolicy::EveryFrame, MAX_AHEAD);
+        let mut hashes = Vec::new();
+        for _ in 0..24 {
+            let mut output = advance(&mut scene, &mut exchange);
+            log.record_frame(&mut output);
+            hashes.push(output.tick.state_hash);
+        }
+        log.finish(scene.sim());
+        let verification = ReplayRunner::verify(&retail, &log, Some(map)).expect("replay verifies");
+        assert_eq!(verification.checked_hashes, hashes.len());
+        assert_eq!(
+            Some(verification.final_state_hash),
+            hashes.last().copied().flatten()
+        );
+
+        // An offline launch with no human row is still refused: the
+        // Skirmish rules' local player indexes its human rows, so only a
+        // lockstep launch has no local player.
+        let offline = battle_session(map, &[(LaunchCountry::Russia, AiDifficulty::Easy)]);
+        let Some((offline_scene, _retail)) = load_skirmish(offline.clone(), map) else {
+            return;
+        };
+        let mut cleared = offline;
+        cleared.humans.clear();
+        cleared.local_player_index = 0;
+        assert!(
+            ReplayStartup::capture(
+                &offline_scene.runtime,
+                ReplayLaunchInput::Slots(&cleared),
+                &offline_scene.source,
+                offline_scene.map.ini.content_hash(),
+                SIM_TICK_MS,
+                ReplayStartOptions::default(),
+            )
+            .is_err(),
+            "an offline replay launch with no human row is refused"
         );
     }
 

@@ -50,10 +50,10 @@ message Request {
     RequestSaveMap save_map = 18;
     RequestPing ping = 19;
     RequestDebug debug = 20;
+    RequestObsAction obs_action = 21;
   }
-  // obs_action 21, map_command 22, save_state 23, load_state 24,
-  // generate_map 25.
-  reserved 21, 22, 23, 24, 25;
+  // map_command 22, save_state 23, load_state 24, generate_map 25.
+  reserved 22, 23, 24, 25;
 
   // Echoed in the Response, so a client can check which request it answers.
   uint32 id = 97;
@@ -81,8 +81,9 @@ message Response {
     ResponseSaveMap save_map = 18;
     ResponsePing ping = 19;
     ResponseDebug debug = 20;
+    ResponseObsAction obs_action = 21;
   }
-  reserved 21, 22, 23, 24, 25;
+  reserved 22, 23, 24, 25;
 
   uint32 id = 97;
   // Why the request has no response: it could not be read, it is not allowed
@@ -277,8 +278,8 @@ message ResponseCreateGame {
     INVALID_GAME_MODE = 5;
     MISSING_PLAYER_SETUP = 6;
     INVALID_PLAYER_SETUP = 7;
-    // The setup is one this version cannot run yet: an observer seat. Those
-    // need the observer chain (RFC 0002 phase 4).
+    // The setup is one the rules cannot run: the Skirmish rules with no
+    // participant or several, or a match with nothing that plays.
     UNSUPPORTED_PLAYER_SETUP = 8;
     INVALID_OPTIONS = 9;
     // The match could not be built from the game's files.
@@ -293,10 +294,15 @@ message ResponseCreateGame {
   Topology topology = 4;
   // The seed the match uses: the request's, or the one the server drew.
   uint32 random_seed = 5;
+  // The match's observer token: `join_game` with it joins as an observer,
+  // which owns no house and never votes. One token for every observer of
+  // the match; each observer has its own connection.
+  string observer_token = 6;
 }
 
 message RequestJoinGame {
-  // The seat's token from `ResponseCreateGame.seat_tokens`.
+  // An observer token from `ResponseCreateGame.observer_token`, or the
+  // seat's token from `seat_tokens`.
   string seat_token = 1;
 }
 
@@ -305,17 +311,22 @@ message RequestJoinGame {
 message ResponseJoinGame {
   enum Error {
     ERROR_UNSPECIFIED = 0;
-    // No seat has this token.
+    // No seat or observer of this match has this token.
     INVALID_SEAT_TOKEN = 1;
     // Another connection holds the seat.
     SEAT_TAKEN = 2;
-    // This connection already holds a seat.
+    // This connection already holds a seat or an observer.
     ALREADY_JOINED = 3;
+    // The match has as many observers as it admits.
+    TOO_MANY_OBSERVERS = 4;
   }
   Error error = 1;
   string error_details = 2;
-  // The seat's player id, as `game_info` lists it.
+  // The seat's player id, as `game_info` lists it. 0 for an observer, which
+  // owns no house.
   uint32 player_id = 3;
+  // True when this connection joined as an observer.
+  bool observer = 4;
 }
 
 // Play the same setup again from frame 0. Administrator only. Joined seats
@@ -566,6 +577,11 @@ message ResponseObservation {
   // The lockstep seats detached since this seat's previous observation,
   // reported to every seat that is still connected.
   repeated SeatDetached detached = 7;
+  // The chat this connection has not read yet: a seat's own messages and
+  // the ones sent to it, or every message for an observer. Chat is a network
+  // message the API delivers between this server's connections; it is not a
+  // simulation command, is never hashed, and a replay does not record it.
+  repeated ChatMessage chat = 8;
 }
 
 // A lockstep seat whose connection closed or whose step timed out. Its house
@@ -585,6 +601,60 @@ message ReportRange {
   uint64 begin = 1;
   uint64 end = 2;
   bool history_lost = 3;
+}
+
+// An observer's view and camera (RFC 0002 section 19). Valid on an observer's
+// connection in a live match, and on a replay's connection while it plays.
+// The camera is API bookkeeping: it changes nothing simulated.
+message RequestObsAction {
+  repeated ObsAction actions = 1;
+}
+
+message ObsAction {
+  oneof action {
+    ActionObserverPlayerPerspective player_perspective = 1;
+    ActionObserverCameraMove camera_move = 2;
+    ActionObserverCameraFollowPlayer camera_follow_player = 3;
+    ActionObserverCameraFollowUnits camera_follow_units = 4;
+  }
+}
+
+// Whose view the observer reads: one human player's house, or everyone's
+// (the whole map), which needs `allow_whole_map_view`. A computer house has
+// no fog planes of its own to read (RFC 0002 section 4, E2), so it is
+// refused rather than shown as the whole map.
+message ActionObserverPlayerPerspective {
+  oneof perspective {
+    uint32 player_id = 1;
+    bool everyone = 2;
+  }
+}
+
+// Move the observer's camera to a point. A camera move ends a follow.
+message ActionObserverCameraMove {
+  Point pos = 1;
+}
+
+// Follow a player's units. One human participant.
+message ActionObserverCameraFollowPlayer {
+  uint32 player_id = 1;
+}
+
+// Follow these units. Each must be in sight now; a followed unit that dies
+// or leaves sight ends the follow. A follow ends when the observer moves the
+// camera or changes perspective.
+message ActionObserverCameraFollowUnits {
+  repeated uint64 unit_tags = 1;
+}
+
+message ResponseObsAction {
+  // One for each action, in order.
+  repeated ObsActionResult result = 1;
+}
+
+message ObsActionResult {
+  ActionResultCode code = 1;
+  string details = 2;
 }
 
 // ---------------------------------------------------------------------------

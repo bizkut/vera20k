@@ -560,9 +560,10 @@ message Action {
     ActionCheer cheer = 3;
     ActionResign resign = 4;
     ActionDiplomacy diplomacy = 5;
+    ActionChat chat = 6;
   }
-  // chat 6, beacon 7, camera_move 8, plan 9.
-  reserved 6, 7, 8, 9;
+  // beacon 7, camera_move 8, plan 9.
+  reserved 7, 8, 9;
 }
 
 // One row of the game's command table (RFC 0001 appendix 8.3).
@@ -669,6 +670,42 @@ message ActionError {
 // game's own Diplomacy input admits it.
 message ActionDiplomacy {
   uint32 player_id = 1;
+}
+
+// Who a chat message goes to.
+enum ChatScope {
+  CHAT_SCOPE_UNSPECIFIED = 0;
+  // Every participant's seat and every observer.
+  CHAT_SCOPE_EVERYONE = 1;
+  // The seats whose houses are allied with the sender's, and every observer.
+  CHAT_SCOPE_ALLIES = 2;
+  // One participant's seat, and every observer.
+  CHAT_SCOPE_PLAYER = 3;
+}
+
+// A chat message from the seat's player. Chat is a network message, not a
+// simulation command: the API delivers it between this server's connections,
+// it never enters the match or its hash, and a replay does not record it.
+// `message` is at most 256 UTF-8 bytes, and one seat may send a bounded
+// number a game minute.
+message ActionChat {
+  string message = 1;
+  ChatScope scope = 2;
+  // `CHAT_SCOPE_PLAYER` only: the house the message is for. Left out for the
+  // other scopes.
+  optional uint32 player_id = 3;
+}
+
+// A chat message this connection has not read yet (`ResponseObservation.chat`).
+message ChatMessage {
+  // The sending seat's house.
+  uint32 from_player_id = 1;
+  string message = 2;
+  // The committed frame it was sent at.
+  uint64 game_loop = 3;
+  ChatScope scope = 4;
+  // `CHAT_SCOPE_PLAYER` only: the house it was for.
+  optional uint32 to_player_id = 5;
 }
 
 // ---------------------------------------------------------------------------

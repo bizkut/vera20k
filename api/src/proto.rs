@@ -693,7 +693,7 @@ pub struct Action {
     /// Chosen by the client and echoed in every result.
     #[prost(uint32, tag = "1")]
     pub action_id: u32,
-    #[prost(oneof = "action::Action", tags = "2, 3, 4, 5")]
+    #[prost(oneof = "action::Action", tags = "2, 3, 4, 5, 6")]
     pub action: ::core::option::Option<action::Action>,
 }
 /// Nested message and enum types in `Action`.
@@ -708,6 +708,8 @@ pub mod action {
         Resign(super::ActionResign),
         #[prost(message, tag = "5")]
         Diplomacy(super::ActionDiplomacy),
+        #[prost(message, tag = "6")]
+        Chat(super::ActionChat),
     }
 }
 /// One row of the game's command table (RFC 0001 appendix 8.3).
@@ -822,6 +824,39 @@ pub struct ActionError {
 pub struct ActionDiplomacy {
     #[prost(uint32, tag = "1")]
     pub player_id: u32,
+}
+/// A chat message from the seat's player. Chat is a network message, not a
+/// simulation command: the API delivers it between this server's connections,
+/// it never enters the match or its hash, and a replay does not record it.
+/// `message` is at most 256 UTF-8 bytes, and one seat may send a bounded
+/// number a game minute.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ActionChat {
+    #[prost(string, tag = "1")]
+    pub message: ::prost::alloc::string::String,
+    #[prost(enumeration = "ChatScope", tag = "2")]
+    pub scope: i32,
+    /// `CHAT_SCOPE_PLAYER` only: the house the message is for. Left out for the
+    /// other scopes.
+    #[prost(uint32, optional, tag = "3")]
+    pub player_id: ::core::option::Option<u32>,
+}
+/// A chat message this connection has not read yet (`ResponseObservation.chat`).
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ChatMessage {
+    /// The sending seat's house.
+    #[prost(uint32, tag = "1")]
+    pub from_player_id: u32,
+    #[prost(string, tag = "2")]
+    pub message: ::prost::alloc::string::String,
+    /// The committed frame it was sent at.
+    #[prost(uint64, tag = "3")]
+    pub game_loop: u64,
+    #[prost(enumeration = "ChatScope", tag = "4")]
+    pub scope: i32,
+    /// `CHAT_SCOPE_PLAYER` only: the house it was for.
+    #[prost(uint32, optional, tag = "5")]
+    pub to_player_id: ::core::option::Option<u32>,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct RequestData {
@@ -1639,6 +1674,42 @@ impl ActionResultCode {
         }
     }
 }
+/// Who a chat message goes to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum ChatScope {
+    Unspecified = 0,
+    /// Every participant's seat and every observer.
+    Everyone = 1,
+    /// The seats whose houses are allied with the sender's, and every observer.
+    Allies = 2,
+    /// One participant's seat, and every observer.
+    Player = 3,
+}
+impl ChatScope {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "CHAT_SCOPE_UNSPECIFIED",
+            Self::Everyone => "CHAT_SCOPE_EVERYONE",
+            Self::Allies => "CHAT_SCOPE_ALLIES",
+            Self::Player => "CHAT_SCOPE_PLAYER",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "CHAT_SCOPE_UNSPECIFIED" => Some(Self::Unspecified),
+            "CHAT_SCOPE_EVERYONE" => Some(Self::Everyone),
+            "CHAT_SCOPE_ALLIES" => Some(Self::Allies),
+            "CHAT_SCOPE_PLAYER" => Some(Self::Player),
+            _ => None,
+        }
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
 #[repr(i32)]
 pub enum AbilityTarget {
@@ -1763,7 +1834,7 @@ pub struct Request {
     pub id: u32,
     #[prost(
         oneof = "request::Request",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21"
     )]
     pub request: ::core::option::Option<request::Request>,
 }
@@ -1814,6 +1885,8 @@ pub mod request {
         Ping(super::RequestPing),
         #[prost(message, tag = "20")]
         Debug(super::RequestDebug),
+        #[prost(message, tag = "21")]
+        ObsAction(super::RequestObsAction),
     }
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -1834,7 +1907,7 @@ pub struct Response {
     pub status: i32,
     #[prost(
         oneof = "response::Response",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21"
     )]
     pub response: ::core::option::Option<response::Response>,
 }
@@ -1882,6 +1955,8 @@ pub mod response {
         Ping(super::ResponsePing),
         #[prost(message, tag = "20")]
         Debug(super::ResponseDebug),
+        #[prost(message, tag = "21")]
+        ObsAction(super::ResponseObsAction),
     }
 }
 /// One row of the setup screen. A field left out is the screen's "Random" (for
@@ -2062,6 +2137,11 @@ pub struct ResponseCreateGame {
     /// The seed the match uses: the request's, or the one the server drew.
     #[prost(uint32, tag = "5")]
     pub random_seed: u32,
+    /// The match's observer token: `join_game` with it joins as an observer,
+    /// which owns no house and never votes. One token for every observer of
+    /// the match; each observer has its own connection.
+    #[prost(string, tag = "6")]
+    pub observer_token: ::prost::alloc::string::String,
 }
 /// Nested message and enum types in `ResponseCreateGame`.
 pub mod response_create_game {
@@ -2086,8 +2166,8 @@ pub mod response_create_game {
         InvalidGameMode = 5,
         MissingPlayerSetup = 6,
         InvalidPlayerSetup = 7,
-        /// The setup is one this version cannot run yet: an observer seat. Those
-        /// need the observer chain (RFC 0002 phase 4).
+        /// The setup is one the rules cannot run: the Skirmish rules with no
+        /// participant or several, or a match with nothing that plays.
         UnsupportedPlayerSetup = 8,
         InvalidOptions = 9,
         /// The match could not be built from the game's files.
@@ -2134,7 +2214,8 @@ pub mod response_create_game {
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct RequestJoinGame {
-    /// The seat's token from `ResponseCreateGame.seat_tokens`.
+    /// An observer token from `ResponseCreateGame.observer_token`, or the
+    /// seat's token from `seat_tokens`.
     #[prost(string, tag = "1")]
     pub seat_token: ::prost::alloc::string::String,
 }
@@ -2146,9 +2227,13 @@ pub struct ResponseJoinGame {
     pub error: i32,
     #[prost(string, tag = "2")]
     pub error_details: ::prost::alloc::string::String,
-    /// The seat's player id, as `game_info` lists it.
+    /// The seat's player id, as `game_info` lists it. 0 for an observer, which
+    /// owns no house.
     #[prost(uint32, tag = "3")]
     pub player_id: u32,
+    /// True when this connection joined as an observer.
+    #[prost(bool, tag = "4")]
+    pub observer: bool,
 }
 /// Nested message and enum types in `ResponseJoinGame`.
 pub mod response_join_game {
@@ -2166,12 +2251,14 @@ pub mod response_join_game {
     #[repr(i32)]
     pub enum Error {
         Unspecified = 0,
-        /// No seat has this token.
+        /// No seat or observer of this match has this token.
         InvalidSeatToken = 1,
         /// Another connection holds the seat.
         SeatTaken = 2,
-        /// This connection already holds a seat.
+        /// This connection already holds a seat or an observer.
         AlreadyJoined = 3,
+        /// The match has as many observers as it admits.
+        TooManyObservers = 4,
     }
     impl Error {
         /// String value of the enum field names used in the ProtoBuf definition.
@@ -2184,6 +2271,7 @@ pub mod response_join_game {
                 Self::InvalidSeatToken => "INVALID_SEAT_TOKEN",
                 Self::SeatTaken => "SEAT_TAKEN",
                 Self::AlreadyJoined => "ALREADY_JOINED",
+                Self::TooManyObservers => "TOO_MANY_OBSERVERS",
             }
         }
         /// Creates an enum from field names used in the ProtoBuf definition.
@@ -2193,6 +2281,7 @@ pub mod response_join_game {
                 "INVALID_SEAT_TOKEN" => Some(Self::InvalidSeatToken),
                 "SEAT_TAKEN" => Some(Self::SeatTaken),
                 "ALREADY_JOINED" => Some(Self::AlreadyJoined),
+                "TOO_MANY_OBSERVERS" => Some(Self::TooManyObservers),
                 _ => None,
             }
         }
@@ -2514,6 +2603,12 @@ pub struct ResponseObservation {
     /// reported to every seat that is still connected.
     #[prost(message, repeated, tag = "7")]
     pub detached: ::prost::alloc::vec::Vec<SeatDetached>,
+    /// The chat this connection has not read yet: a seat's own messages and
+    /// the ones sent to it, or every message for an observer. Chat is a network
+    /// message the API delivers between this server's connections; it is not a
+    /// simulation command, is never hashed, and a replay does not record it.
+    #[prost(message, repeated, tag = "8")]
+    pub chat: ::prost::alloc::vec::Vec<ChatMessage>,
 }
 /// A lockstep seat whose connection closed or whose step timed out. Its house
 /// stays in the match; it gets no further commands.
@@ -2539,6 +2634,87 @@ pub struct ReportRange {
     pub end: u64,
     #[prost(bool, tag = "3")]
     pub history_lost: bool,
+}
+/// An observer's view and camera (RFC 0002 section 19). Valid on an observer's
+/// connection in a live match, and on a replay's connection while it plays.
+/// The camera is API bookkeeping: it changes nothing simulated.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct RequestObsAction {
+    #[prost(message, repeated, tag = "1")]
+    pub actions: ::prost::alloc::vec::Vec<ObsAction>,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ObsAction {
+    #[prost(oneof = "obs_action::Action", tags = "1, 2, 3, 4")]
+    pub action: ::core::option::Option<obs_action::Action>,
+}
+/// Nested message and enum types in `ObsAction`.
+pub mod obs_action {
+    #[derive(Clone, PartialEq, Eq, Hash, ::prost::Oneof)]
+    pub enum Action {
+        #[prost(message, tag = "1")]
+        PlayerPerspective(super::ActionObserverPlayerPerspective),
+        #[prost(message, tag = "2")]
+        CameraMove(super::ActionObserverCameraMove),
+        #[prost(message, tag = "3")]
+        CameraFollowPlayer(super::ActionObserverCameraFollowPlayer),
+        #[prost(message, tag = "4")]
+        CameraFollowUnits(super::ActionObserverCameraFollowUnits),
+    }
+}
+/// Whose view the observer reads: one human player's house, or everyone's
+/// (the whole map), which needs `allow_whole_map_view`. A computer house has
+/// no fog planes of its own to read (RFC 0002 section 4, E2), so it is
+/// refused rather than shown as the whole map.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ActionObserverPlayerPerspective {
+    #[prost(oneof = "action_observer_player_perspective::Perspective", tags = "1, 2")]
+    pub perspective: ::core::option::Option<
+        action_observer_player_perspective::Perspective,
+    >,
+}
+/// Nested message and enum types in `ActionObserverPlayerPerspective`.
+pub mod action_observer_player_perspective {
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Oneof)]
+    pub enum Perspective {
+        #[prost(uint32, tag = "1")]
+        PlayerId(u32),
+        #[prost(bool, tag = "2")]
+        Everyone(bool),
+    }
+}
+/// Move the observer's camera to a point. A camera move ends a follow.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ActionObserverCameraMove {
+    #[prost(message, optional, tag = "1")]
+    pub pos: ::core::option::Option<Point>,
+}
+/// Follow a player's units. One human participant.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ActionObserverCameraFollowPlayer {
+    #[prost(uint32, tag = "1")]
+    pub player_id: u32,
+}
+/// Follow these units. Each must be in sight now; a followed unit that dies
+/// or leaves sight ends the follow. A follow ends when the observer moves the
+/// camera or changes perspective.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ActionObserverCameraFollowUnits {
+    #[prost(uint64, repeated, tag = "1")]
+    pub unit_tags: ::prost::alloc::vec::Vec<u64>,
+}
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ResponseObsAction {
+    /// One for each action, in order.
+    #[prost(message, repeated, tag = "1")]
+    pub result: ::prost::alloc::vec::Vec<ObsActionResult>,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ObsActionResult {
+    #[prost(enumeration = "ActionResultCode", tag = "1")]
+    pub code: i32,
+    #[prost(string, tag = "2")]
+    pub details: ::prost::alloc::string::String,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct RequestAvailableMaps {}

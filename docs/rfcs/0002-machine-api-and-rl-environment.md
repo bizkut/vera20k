@@ -2,10 +2,10 @@
 
 | | |
 | --- | --- |
-| RFC version | 0.8.1 |
-| Status | Draft. Phases 1 to 3 are implemented as protocol 0.3 (one seat against computers, raw interface, the `pyvera` environment and the mini-games: [protocol](../api/protocol.md), [environment](../api/environment.md), [mini-games](../api/mini_games.md)); each phase's residuals are listed below its as-built section ([2](#phase-2-as-built), [3](#phase-3-as-built)). Phase 4 is under way: its replay chain is protocol 0.4 and the exchange chain (several seats under the barrier) is protocol 0.5 ([as built so far](#phase-4-as-built-so-far)); observers and chat follow. Phase 0 is measured and written [below](#phase-0-results). Still open from phase 0: the exchange for several seats (phase 4) and the budgets' targets (observation time, checkpoint save and load, memory per worker), which are benchmark runs made when asked for |
+| RFC version | 0.9.0 |
+| Status | Draft. Phases 1 to 3 are implemented as protocol 0.3 (one seat against computers, raw interface, the `pyvera` environment and the mini-games: [protocol](../api/protocol.md), [environment](../api/environment.md), [mini-games](../api/mini_games.md)); each phase's residuals are listed below its as-built section ([2](#phase-2-as-built), [3](#phase-3-as-built)). Phase 4 is under way: its replay chain is protocol 0.4, the exchange chain (several seats under the barrier) is protocol 0.5, and observers and chat are protocol 0.6 ([as built so far](#phase-4-as-built-so-far)); the LAN comparison follows. Phase 0 is measured and written [below](#phase-0-results). Still open from phase 0: the exchange for several seats (phase 4) and the budgets' targets (observation time, checkpoint save and load, memory per worker), which are benchmark runs made when asked for |
 | Created | 2026-11-30 |
-| APIs | `vera:api@0.2` (preview) |
+| APIs | `vera:api@0.6` (preview) |
 | References | [s2client-proto](https://github.com/Blizzard/s2client-proto), [pysc2](https://github.com/google-deepmind/pysc2), [RFC 0001](0001-wasm-extension-modules.md) |
 
 ## Summary
@@ -1288,8 +1288,9 @@ Normal and none against Hard (14, 9 and 0 before).
 
 What this chain leaves:
 
-- **A blueprint with no local player** and `replay_verify` of a match with no participant wait
-  for the exchange (E2): today every match has its seat.
+- **A blueprint with no local player** and `replay_verify` of a match with no participant are
+  admitted by the observers chain (protocol 0.6); an offline launch with no human row is still
+  refused, since the Skirmish rules' local player indexes its human rows.
 - **The LAN comparison** (a two-process LAN match's replay driven through the exchange to its
   recorded hashes) is the exchange chain's acceptance.
 - **Mod and data settings** in a replay: the API builds stock matches only, as the loader
@@ -1336,8 +1337,8 @@ closed seat's detach).
 
 What this chain leaves:
 
-- **Observers** are still refused (`UNSUPPORTED_PLAYER_SETUP`): the zero-participant and
-  observer chain of phase 4, with the whole-map view they need.
+- **Observers** were refused (`UNSUPPORTED_PLAYER_SETUP`) until the next chain, protocol 0.6,
+  which admits them with the whole-map view and a player perspective.
 - **The two-process LAN comparison** (a real LAN match's replay driven through the seats'
   exchange) is the chain's acceptance and remains open; the in-process route is pinned by the
   replay test.
@@ -1357,6 +1358,53 @@ What this chain leaves:
   and ends only at `max_game_loops`.
 - **The lockstep timing is not negotiated**: the request sets MaxAhead and the send policy;
   a measured LAN start's own MaxAhead waits for the lobby.
+
+### The observers and chat chain (protocol 0.6)
+
+The third chain of phase 4 adds observers, the AI-only match they watch, and chat (section 19,
+the parity row "Chat action, chat received"). The observer connection owns no house: it is API
+bookkeeping beside the seats, reads committed frames, and never votes.
+
+| Part | Where | Note |
+| --- | --- | --- |
+| Rows | `api/src/launch.rs` | `OBSERVER` rows are admitted in both topologies and claim no house, start, color or team, so they change no simulation state. A lockstep launch with no participant row is admitted (the AI-only match, `network_ai_alone`). |
+| Token | `api/src/session.rs` (`Setup::observer_token`), `ResponseCreateGame.observer_token` | One token per match; each observer joins on its own connection (at most 8) with `join_game`, which never parks and does not start the match. `ResponseJoinGame.observer` tells it what it joined. |
+| No participant | `Session::step`, `Game::started` | A match with no participant starts at once and is stepped by the administrator's `step`; observers and seats cannot. Its recording and `ReplayRunner::verify` work (`MatchStartBlueprint::validate` admits no local player: the E8 row). |
+| Reading | `Game::observer_observation`, `raw::seat_view` | The spectator viewer for the whole map (`Viewer{spectator, sees_whole_map}`), or one human house's gate for a perspective. A perspective is never replaced by the whole map; a match with neither is refused rather than shown the whole map. |
+| `obs_action` | `api/src/session.rs` (`RequestObsAction`) | `ActionObserverPlayerPerspective` (`player_id` or `everyone`), `ActionObserverCameraMove`, `ActionObserverCameraFollowPlayer`, `ActionObserverCameraFollowUnits`; camera and follow live in the API's observer, never in the simulation. A follow ends when a unit dies or leaves sight, on a camera move or on a perspective change. A computer house's perspective is refused (`NOT_SUPPORTED`, the E2 residual). |
+| Replays | `obs_action` on the replay's connection | Switches the replay's observed house or everyone's view (when `whole_map_view` allowed) and its camera. The replay's seat is re-pointed to the chosen house (as `start_replay` sets it), and its report book starts fresh there; the lent strip stays the recording house's, so the frames played are unchanged. |
+| Chat | `raw::ActionChat`, `ResponseObservation.chat`, `Session::action` | Scopes everyone, allies and one player; observers read every message. 256 UTF-8 bytes, 20 messages a game minute; delivered by the API between the server's connections, never a command, the hash or a replay. |
+
+Tests: `an_observer_watches_an_ai_only_match_to_its_result` (no participant, the administrator
+steps it, whole map, the game's result, an observer's `step` refused),
+`an_observer_switches_perspective_and_is_refused_the_whole_map` (each player's own view, the
+whole map refused without `allow_whole_map_view`, no `action`), `chat_reaches_its_scope_and_never_enters_the_match`
+(everyone/allies/player, length, rate, the state hash and the replay),
+`an_observer_follow_ends_when_its_unit_dies` (a follow on death and on a camera move),
+`observer_rows_own_no_house_and_an_ai_only_lockstep_setup_is_admitted`,
+`a_no_participant_lockstep_replay_captures_and_verifies` (core, `ReplayRunner::verify`), and
+`pyvera/tests/test_observers.py` (observer join, perspective, chat scopes).
+
+What this chain leaves:
+
+- **A computer house's perspective** is refused, not shown: fog planes are kept for the current
+  house and human houses only (section 4, E2). Reading one needs planes kept for observed houses.
+- **Chat is not in a replay and has no history**: it is delivered to the connections of the
+  moment, bounded to 20 messages a game minute (accepted messages of one batch counted) and 256
+  unread messages a connection; a message sent while a seat is detached waits in its inbox for
+  its next observation. There is no observer chat (observers read, never send).
+- **The observer camera is bookkeeping only**: observations do not carry it yet (the raw camera
+  of section 7 is a seat's). A client that wants it keeps its own copy of what it sent.
+- **A parked observer observation names its connection**, not its vector slot: an observer that
+  leaves or closes while an answer waits is refused, and the listener drops its waiter.
+- **A replay perspective switch starts the new house's report book at the switch**: earlier
+  score and reports are the recording seat's, not reconstructed for the newly observed house.
+- **A no-participant match has no winning viewpoint**: the network completion flags only human
+  houses, so the computer left standing reads `RESULT_UNDECIDED` and the defeated one
+  `RESULT_DEFEAT` (section 13's rule for the houses left standing). Observers see that, not a
+  fabricated victory.
+- **The two-process LAN comparison** remains the phase's acceptance, as the exchange chain left
+  it.
 
 ### Phase 0 results
 
@@ -1457,6 +1505,7 @@ A LAN match starts from its measured response time instead (`initial_multiplayer
 | 0.3.1 | 2026-11-30 | Final pass. Command dispatch order stated as one rule. Build identity wording. The local operator's credential for the windowed seat. Batch validation apart from admission. Scope of the two visibility tests. One-house map reveal named. Phase gates for tools, tests and the raw camera |
 | 0.4.0 | 2026-12-01 | Phases 0 and 1. Protocol 0.1 implemented: the `vera20k-api` crate, `vera20k-server`, `sdk/python` (`vera20k_api`, `pyvera`). Phase 0 results added: timings, what a reset repeats, snapshot cost, the lockstep route in one process compared with a two-process LAN match, and the send-policy table. Open questions 2, 4 and 13 answered, 1, 3 and 12 in part. Phase gates moved: E2 and the exchange's LAN comparison to phase 4; the checkpoint continuation test and the budget targets to phase 3. Changes found by implementing: the protocol folder is `api/proto/vera20k_api`; `generate_map` and random-map setups wait for the process-assets owner (E9); a stopped match reports `END_REASON_GAME` or `END_REASON_LOOP_LIMIT` until the finer reasons have a source; realtime uses the network frame-rate rows; an uploaded map never replaces another map's name |
 | 0.5.0 | 2026-12-02 | Phase 2. Protocol 0.2: the raw interface for one seat (`raw.proto`; `action`, `data`, `query`; observations, reports, `start_raw`). Engine work E3 to E7 as built, the seat's sidebar strip, and the residuals [listed](#phase-2-as-built) |
+| 0.9.0 | 2026-12-05 | Phase 4, the observers and chat chain. Protocol 0.6: `OBSERVER` rows, `ResponseCreateGame.observer_token`, observer joins, `obs_action` (perspective, camera move, follow player, follow units), an AI-only match stepped by the administrator, a replay launch with no local player, `ActionChat` and `ResponseObservation.chat`. [As built](#the-observers-and-chat-chain-protocol-06) |
 | 0.8.1 | 2026-12-05 | Exchange-chain review fixes: a quick load answers parked steps at the loaded frame and a quick save refuses a barrier-held exchange; one connection holds one seat; a lockstep replay decides on the network completion; detached seats run no strip, and the native removal-versus-detach choice is recorded; a parked join whose connection closes frees its seat; restart is refused until the match starts; stale "exchange not built" and rejoin claims corrected |
 | 0.8.0 | 2026-12-05 | Phase 4, the exchange chain. Protocol 0.5: `RequestCreateGame.topology`, `lockstep_timing`, `seat_timeout_ms`; a lockstep match starts when every participant joins and steps by the decision barrier to the smallest pledge; per-seat bookkeeping and actions; detach on a closed connection or a seat timeout, reported as `SeatDetached` and `PlayerInfo.detached`; lockstep replays recorded and verified; `pyvera.join_seats`. [As built](#the-exchange-chain-protocol-05) |
 | 0.7.0 | 2026-12-04 | Phase 4, the replay chain. Protocol 0.4: `save_replay`, `replay_info`, `start_replay`, raw labels, `END_REASON_REPLAY_END` and `END_REASON_DIVERGED`; API matches start from the App's play-ready world; replays name their build. Tools `replay_info` and `replay_actions`. Baselines re-measured. [As built so far](#phase-4-as-built-so-far) |

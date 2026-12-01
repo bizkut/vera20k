@@ -10,6 +10,12 @@ A lockstep match of several seats is not an environment yet: it is played direct
 concurrently by each seat (the [barrier](protocol.md#lockstep-matches)).
 `pyvera/tests/test_lockstep.py` plays one.
 
+An observer is not an environment either: `join_observer(observer_token)` watches a match, and
+`obs_action` (`observer_perspective`, `observer_camera_move`, `observer_follow_player`,
+`observer_follow_units`) reads a player's view or the whole map. Chat is `RemoteController.chat`
+and arrives in each observation's `chat`; it changes neither the match nor a reward.
+`pyvera/tests/test_observers.py` plays one.
+
 ## `VeraEnv`
 
 ```python

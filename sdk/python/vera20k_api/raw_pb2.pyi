@@ -95,6 +95,13 @@ class ActionResultCode(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     ACTION_RESULT_NOT_READY: _ClassVar[ActionResultCode]
     ACTION_RESULT_VETOED: _ClassVar[ActionResultCode]
 
+class ChatScope(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+    __slots__ = ()
+    CHAT_SCOPE_UNSPECIFIED: _ClassVar[ChatScope]
+    CHAT_SCOPE_EVERYONE: _ClassVar[ChatScope]
+    CHAT_SCOPE_ALLIES: _ClassVar[ChatScope]
+    CHAT_SCOPE_PLAYER: _ClassVar[ChatScope]
+
 class AbilityTarget(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     __slots__ = ()
     ABILITY_TARGET_UNSPECIFIED: _ClassVar[AbilityTarget]
@@ -189,6 +196,10 @@ ACTION_RESULT_QUEUE_FULL: ActionResultCode
 ACTION_RESULT_CANNOT_PLACE: ActionResultCode
 ACTION_RESULT_NOT_READY: ActionResultCode
 ACTION_RESULT_VETOED: ActionResultCode
+CHAT_SCOPE_UNSPECIFIED: ChatScope
+CHAT_SCOPE_EVERYONE: ChatScope
+CHAT_SCOPE_ALLIES: ChatScope
+CHAT_SCOPE_PLAYER: ChatScope
 ABILITY_TARGET_UNSPECIFIED: AbilityTarget
 ABILITY_TARGET_NONE: AbilityTarget
 ABILITY_TARGET_CELL: AbilityTarget
@@ -807,18 +818,20 @@ class RequestAction(_message.Message):
     def __init__(self, actions: _Optional[_Iterable[_Union[Action, _Mapping]]] = ...) -> None: ...
 
 class Action(_message.Message):
-    __slots__ = ("action_id", "order", "cheer", "resign", "diplomacy")
+    __slots__ = ("action_id", "order", "cheer", "resign", "diplomacy", "chat")
     ACTION_ID_FIELD_NUMBER: _ClassVar[int]
     ORDER_FIELD_NUMBER: _ClassVar[int]
     CHEER_FIELD_NUMBER: _ClassVar[int]
     RESIGN_FIELD_NUMBER: _ClassVar[int]
     DIPLOMACY_FIELD_NUMBER: _ClassVar[int]
+    CHAT_FIELD_NUMBER: _ClassVar[int]
     action_id: int
     order: ActionRawOrder
     cheer: ActionCheer
     resign: ActionResign
     diplomacy: ActionDiplomacy
-    def __init__(self, action_id: _Optional[int] = ..., order: _Optional[_Union[ActionRawOrder, _Mapping]] = ..., cheer: _Optional[_Union[ActionCheer, _Mapping]] = ..., resign: _Optional[_Union[ActionResign, _Mapping]] = ..., diplomacy: _Optional[_Union[ActionDiplomacy, _Mapping]] = ...) -> None: ...
+    chat: ActionChat
+    def __init__(self, action_id: _Optional[int] = ..., order: _Optional[_Union[ActionRawOrder, _Mapping]] = ..., cheer: _Optional[_Union[ActionCheer, _Mapping]] = ..., resign: _Optional[_Union[ActionResign, _Mapping]] = ..., diplomacy: _Optional[_Union[ActionDiplomacy, _Mapping]] = ..., chat: _Optional[_Union[ActionChat, _Mapping]] = ...) -> None: ...
 
 class ActionRawOrder(_message.Message):
     __slots__ = ("command", "cell", "unit_tag", "type", "factory_kind", "unit_tags")
@@ -899,6 +912,30 @@ class ActionDiplomacy(_message.Message):
     PLAYER_ID_FIELD_NUMBER: _ClassVar[int]
     player_id: int
     def __init__(self, player_id: _Optional[int] = ...) -> None: ...
+
+class ActionChat(_message.Message):
+    __slots__ = ("message", "scope", "player_id")
+    MESSAGE_FIELD_NUMBER: _ClassVar[int]
+    SCOPE_FIELD_NUMBER: _ClassVar[int]
+    PLAYER_ID_FIELD_NUMBER: _ClassVar[int]
+    message: str
+    scope: ChatScope
+    player_id: int
+    def __init__(self, message: _Optional[str] = ..., scope: _Optional[_Union[ChatScope, str]] = ..., player_id: _Optional[int] = ...) -> None: ...
+
+class ChatMessage(_message.Message):
+    __slots__ = ("from_player_id", "message", "game_loop", "scope", "to_player_id")
+    FROM_PLAYER_ID_FIELD_NUMBER: _ClassVar[int]
+    MESSAGE_FIELD_NUMBER: _ClassVar[int]
+    GAME_LOOP_FIELD_NUMBER: _ClassVar[int]
+    SCOPE_FIELD_NUMBER: _ClassVar[int]
+    TO_PLAYER_ID_FIELD_NUMBER: _ClassVar[int]
+    from_player_id: int
+    message: str
+    game_loop: int
+    scope: ChatScope
+    to_player_id: int
+    def __init__(self, from_player_id: _Optional[int] = ..., message: _Optional[str] = ..., game_loop: _Optional[int] = ..., scope: _Optional[_Union[ChatScope, str]] = ..., to_player_id: _Optional[int] = ...) -> None: ...
 
 class RequestData(_message.Message):
     __slots__ = ("unit_types", "weapons", "warheads", "superweapons", "names", "abilities")
