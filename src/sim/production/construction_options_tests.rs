@@ -437,6 +437,7 @@ fn construction_options_match_original_gates_type_order_limit_and_warp_grant() {
                         &sim.trigger_runtime,
                         &sim.ext_modules,
                         &rules,
+                        owner,
                         factory,
                         &mut attempts,
                     )
