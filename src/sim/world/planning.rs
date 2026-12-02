@@ -781,6 +781,27 @@ impl Simulation {
             selected,
         )
     }
+
+    /// [`Self::planning_selection_has_capacity`] with units a previous batch
+    /// of this seat's staged plan already named (RFC 0002 section 9,
+    /// "Plan": a plan over a limit is refused whole).
+    pub fn planning_selection_has_capacity_with_reserved(
+        &self,
+        owner: InternedId,
+        selected: &[u64],
+        reserved: &[u64],
+    ) -> bool {
+        planning_selection_has_capacity_with_reserved(
+            &self.substrate.entities,
+            &self.interner,
+            &self.session,
+            &self.houses,
+            &self.planning,
+            owner,
+            selected,
+            reserved,
+        )
+    }
 }
 
 /// PlanMgr639130, called by LeftUp4ABF7F: the current player's retained
@@ -796,12 +817,46 @@ pub fn planning_selection_has_capacity(
     owner: InternedId,
     selected: &[u64],
 ) -> bool {
+    planning_selection_has_capacity_with_reserved(
+        entities,
+        interner,
+        session,
+        houses,
+        planning,
+        owner,
+        selected,
+        &[],
+    )
+}
+
+/// [`planning_selection_has_capacity`] plus units a previous batch of this
+/// seat's staged plan already named but the simulation has not seen yet:
+/// they will be charged when their records run, so they count now.
+pub fn planning_selection_has_capacity_with_reserved(
+    entities: &EntityStore,
+    interner: &StringInterner,
+    session: &ScenarioSession,
+    houses: &Houses,
+    planning: &crate::sim::world::planning::PlanningState,
+    owner: InternedId,
+    selected: &[u64],
+    reserved: &[u64],
+) -> bool {
+    let actors: Vec<u64> = {
+        let mut seen = std::collections::BTreeSet::new();
+        selected
+            .iter()
+            .chain(reserved)
+            .copied()
+            .filter(|actor| seen.insert(*actor))
+            .collect()
+    };
     if session.has_custom_control_grants() {
         let Some(authority) = local_planning_authority(session, houses, owner) else {
             return false;
         };
         let mut charges = planning.house_charges;
-        for &actor in selected {
+        for &actor in &actors {
             if !authority.permits(entities, interner, session, houses, actor)
                 || planning
                     .paths
@@ -824,13 +879,16 @@ pub fn planning_selection_has_capacity(
         }
         return true;
     }
-    let player = session.current_house().unwrap_or(owner);
+    // The accounting is the issuing seat's, not the session's one local
+    // house: an API seat is a player (RFC 0002 section 8, "Limits"; finding
+    // 12). The windowed client passes its local command house, so its result
+    // is unchanged.
     let retained = houses
-        .index_of(player)
+        .index_of(owner)
         .and_then(|index| planning.house_charges.get(index))
         .copied()
         .unwrap_or(0);
-    let additional = selected
+    let additional = actors
         .iter()
         .filter(|actor| {
             entities.contains(**actor)
@@ -894,6 +952,16 @@ pub fn planning_selection_check(
 }
 
 impl Simulation {
+    /// The nodes on `actor`'s own path. The path bound is 16
+    /// (`PlanMgr6379C0`); an append fans out over the tail's live members, so
+    /// a caller checks every actor [`Self::planning_connect_actors`] answers.
+    pub fn planning_path_node_count(&self, actor: u64) -> usize {
+        self.planning
+            .paths
+            .get(&actor)
+            .map_or(0, |path| path.nodes.len())
+    }
+
     pub fn encode_plan_commit_record(&self, owner: InternedId) -> Option<CommandRecord> {
         encode_plan_commit_record(&self.session, &self.houses, owner)
     }
@@ -909,7 +977,10 @@ pub fn encode_plan_commit_record(
 }
 
 impl Simulation {
-    #[cfg(any(test, feature = "test-support"))]
+    /// `Planning__ConnectSelectionToNode @ 0x0063AD50` at a cell: the node
+    /// under `cell` that this seat may connect to. The windowed client passes
+    /// its cursor's screen point; an API seat names the cell it read from
+    /// `planning_paths`.
     pub fn encode_plan_connect_record(
         &self,
         owner: InternedId,
@@ -931,7 +1002,6 @@ impl Simulation {
     }
 }
 
-#[cfg(any(test, feature = "test-support"))]
 pub fn encode_plan_connect_record(
     entities: &EntityStore,
     voxel_anims: &VoxelAnimStore,
@@ -1035,7 +1105,29 @@ fn planning_connect_record_to_node(
     Some(record)
 }
 
-#[cfg(any(test, feature = "test-support"))]
+impl Simulation {
+    /// `Planning__QueueNodeDeleteEvent @ 0x00637D00` for the node at `cell`
+    /// (the API's plan delete names its cell; the windowed client names the
+    /// retained highlight). Refused when the seat may not edit that node.
+    pub fn encode_plan_node_delete_record_at_cell(
+        &self,
+        owner: InternedId,
+        cell: (u16, u16),
+    ) -> Option<CommandRecord> {
+        encode_plan_node_delete_record(
+            &self.substrate.entities,
+            &self.substrate.voxel_anims,
+            &self.terrain_objects,
+            &self.session,
+            &self.houses,
+            self.map.resolved_terrain.as_ref(),
+            &self.planning,
+            owner,
+            cell,
+        )
+    }
+}
+
 pub(crate) fn encode_plan_node_delete_record(
     entities: &EntityStore,
     voxel_anims: &VoxelAnimStore,
@@ -2277,7 +2369,6 @@ fn planning_nodes_at_cell(
         .chain(planning.dynamic_nodes.iter().copied())
 }
 
-#[cfg(any(test, feature = "test-support"))]
 fn planning_node_id_at_cell(
     entities: &EntityStore,
     voxel_anims: &VoxelAnimStore,
@@ -2623,8 +2714,22 @@ pub(super) fn apply_planning_record(
             let actors: Vec<_> = planning.paths.keys().copied().collect();
             for actor in actors {
                 let permitted = match authority {
+                    // The record's house is the owning seat's, so its own
+                    // actors commit. Reading the session's one local house
+                    // here would commit the wrong seat's plan (finding 12).
                     PlanningAuthority::Stock => {
-                        planning_actor_house(&*entities, session, houses, actor) == Some(owner)
+                        entities.get(actor).is_some_and(|entity| entity.owner() == owner)
+                            // Native 637E37 uses the actor's effective house:
+                            // a campaign PlayerControl house maps to the
+                            // player. A named seat's own actors take the
+                            // first arm, so this never commits another
+                            // seat's plan (finding 12).
+                            || planning_actor_house(
+                                &*entities,
+                                session,
+                                houses,
+                                actor,
+                            ) == Some(owner)
                     }
                     PlanningAuthority::Source(_) => {
                         authority.permits(&*entities, interner, session, houses, actor)
@@ -3529,7 +3634,7 @@ fn coord_cell(coord: DriveCoord) -> Option<(u16, u16)> {
 /// The object a PlanMgr record attaches nodes to: 0x2A connect's target 0
 /// (639800) or the flag-1 MEGAMISSION append's source (638120). Commit
 /// 0x2B and delete 0x2C name none.
-pub(super) fn planning_record_actor(record: &CommandRecord) -> Option<u64> {
+pub fn planning_record_actor(record: &CommandRecord) -> Option<u64> {
     match record.opcode() {
         0x2a => match read_target(record, 0)? {
             MegaMissionTarget::Object { id } => u64::try_from(id).ok(),

@@ -806,19 +806,7 @@ fn apply_sidebar_action_inner(
 pub(in crate::app::input) fn local_has_manageable_building(
     sim: &crate::sim::world::Simulation,
 ) -> bool {
-    let control = sim.control_projection();
-    let tracked_buildings = |owner| {
-        sim.houses()
-            .get(&owner)
-            .is_some_and(|house| house.tracking().buildings() > 0)
-    };
-    if sim.session().has_custom_control_grants() {
-        sim.houses()
-            .order()
-            .iter()
-            .copied()
-            .any(|owner| control.can_manage(owner) && tracked_buildings(owner))
-    } else {
-        control.local_command_house().is_some_and(tracked_buildings)
-    }
+    // The entry gate of Display's Repair, Sell and Power setters, shared with
+    // the core seat interface (`sim::seat_order_modes`).
+    crate::sim::seat_order_modes::has_manageable_building(sim, &sim.control_projection())
 }

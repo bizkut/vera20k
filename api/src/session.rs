@@ -305,6 +305,12 @@ struct SeatBook {
     /// The seat's own ten control groups (RFC 0002 section 12). Like the
     /// selection, they are per player and never the shared local group slot.
     control_groups: vera20k_core::sim::seat_control_groups::SeatControlGroups,
+    /// The seat's order-mode bytes (Repair, Sell, Power, Beacon): interface
+    /// state, never the shared simulation's local presentation.
+    order_modes: vera20k_core::sim::seat_order_modes::SeatOrderModes,
+    /// The seat's Planning Mode editing state (active, retained highlight,
+    /// help counters). The plan itself is the simulation's shared state.
+    planning: vera20k_core::sim::seat_planning::SeatPlanningMode,
     /// Sealed offline commands the frame applies at its ingress, waiting for
     /// the frame their `execute_tick` names. `advance_offline` passes them on
     /// that frame only; a step may end before they are due, and a quick save
@@ -1885,6 +1891,11 @@ impl Session {
         }
         let checked = if refused.is_none() {
             let book = &mut game.seats[index].book;
+            // Plan limits count the seat's plan records already staged or
+            // in flight. Planned records are dispatched in the command tail,
+            // never through `pending_frame_ingress`.
+            let mut reservation = vera20k_core::sim::seat_planning::PlanReservation::default();
+            reservation.extend(book.ledger.plan_commands());
             raw::act::check_actions_with_options(
                 &game.scenario,
                 player_id,
@@ -1893,6 +1904,9 @@ impl Session {
                 book.raw_affects_selection,
                 &mut book.selection,
                 &mut book.control_groups,
+                &mut book.order_modes,
+                &mut book.planning,
+                &reservation,
             )
         } else {
             Ok(Vec::new())
@@ -4365,6 +4379,102 @@ mod tests {
         });
     }
 
+    /// An offline seat's `plan` action stages the planned records and their
+    /// PLANCOMMIT, and the frame applies them (RFC 0002 section 9, "Plan").
+    #[test]
+    #[ignore = "requires the retail install: loads a stock map"]
+    fn an_offline_plan_action_executes_on_its_step() {
+        on_game_stack(|| {
+            const DELAY: u32 = 3;
+            let mut session = session(&retail_dir());
+            let request::Request::CreateGame(mut create) = skirmish(9) else {
+                unreachable!()
+            };
+            create.action_delay_frames = DELAY;
+            let Some(response::Response::CreateGame(created)) =
+                send(&mut session, true, request::Request::CreateGame(create)).response
+            else {
+                panic!("create_game was refused");
+            };
+            let join = request::Request::JoinGame(proto::RequestJoinGame {
+                seat_token: created.seat_tokens[0].clone(),
+                interface: None,
+            });
+            send(&mut session, false, join);
+            let sealed_at = step(&mut session, 10);
+            let observation = observe(&mut session);
+            let raw = observation.observation.unwrap().raw_data.unwrap();
+            let mcv = raw
+                .units
+                .iter()
+                .find(|unit| matches!(unit.unit_type.as_str(), "AMCV" | "SMCV" | "PCV"))
+                .unwrap_or_else(|| panic!("the seat starts with its MCV: {:?}", raw.units))
+                .tag;
+            let (x, y) = raw
+                .units
+                .iter()
+                .find(|unit| unit.tag == mcv)
+                .and_then(|unit| unit.cell)
+                .map(|cell| (cell.x, cell.y))
+                .unwrap_or((20, 20));
+            let seat_owner = raw
+                .units
+                .iter()
+                .find(|unit| unit.tag == mcv)
+                .map(|unit| unit.owner);
+            let second = raw
+                .units
+                .iter()
+                .find(|unit| unit.tag != mcv && Some(unit.owner) == seat_owner)
+                .map(|unit| unit.tag);
+            let mut unit_tags = vec![mcv];
+            unit_tags.extend(second);
+            let plan = proto::Action {
+                action_id: 51,
+                action: Some(proto::action::Action::Plan(proto::ActionRawPlan {
+                    unit_tags,
+                    nodes: vec![proto::ActionRawPlanNode {
+                        command: 0,
+                        target: Some(proto::action_raw_plan_node::Target::Cell(
+                            proto::CellPoint {
+                                x: x.saturating_add(2),
+                                y,
+                            },
+                        )),
+                    }],
+                    commit: true,
+                    ..Default::default()
+                })),
+            };
+            let act = request::Request::Action(proto::RequestAction {
+                actions: vec![plan],
+            });
+            let Some(response::Response::Action(answer)) = send(&mut session, false, act).response
+            else {
+                panic!("action was refused");
+            };
+            assert_eq!(
+                answer.result[0].code(),
+                proto::ActionResultCode::ActionResultSuccess,
+                "{}",
+                answer.result[0].details
+            );
+            for _ in 0..DELAY {
+                step(&mut session, 1);
+                assert!(observe(&mut session).actions.is_empty());
+            }
+            assert_eq!(step(&mut session, 1), sealed_at + 1 + u64::from(DELAY));
+            let executed = observe(&mut session);
+            assert!(
+                executed.action_errors.is_empty(),
+                "{:?}",
+                executed.action_errors
+            );
+            assert_eq!(executed.actions.len(), 1);
+            assert_eq!(executed.actions[0].action_id, 51);
+        });
+    }
+
     #[test]
     #[ignore = "requires the retail install: loads a stock map"]
     fn start_raw_names_an_official_map_as_the_choose_map_list_does() {
@@ -4544,8 +4654,15 @@ mod tests {
                     raw_affects_selection: true,
                 })),
             );
-            assert!(matches!(joined.response, Some(response::Response::JoinGame(_))));
-            assert!(session.game.as_ref().unwrap().seats[0].book.raw_affects_selection);
+            assert!(matches!(
+                joined.response,
+                Some(response::Response::JoinGame(_))
+            ));
+            assert!(
+                session.game.as_ref().unwrap().seats[0]
+                    .book
+                    .raw_affects_selection
+            );
             // A refused join leaves the option alone: connection 2 finds the
             // seat taken and carries no interface.
             let refused = session.handle(
@@ -4557,7 +4674,11 @@ mod tests {
                 },
             );
             assert!(matches!(refused, Handled::Reply(_)));
-            assert!(session.game.as_ref().unwrap().seats[0].book.raw_affects_selection);
+            assert!(
+                session.game.as_ref().unwrap().seats[0]
+                    .book
+                    .raw_affects_selection
+            );
             // A successful rejoin with no interface is the default (off).
             session.game.as_mut().unwrap().seats[0].connection = None;
             let rejoined = session.handle(
@@ -4569,7 +4690,11 @@ mod tests {
                 },
             );
             assert!(matches!(rejoined, Handled::Reply(_)));
-            assert!(!session.game.as_ref().unwrap().seats[0].book.raw_affects_selection);
+            assert!(
+                !session.game.as_ref().unwrap().seats[0]
+                    .book
+                    .raw_affects_selection
+            );
         });
     }
 

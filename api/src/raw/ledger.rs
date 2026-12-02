@@ -100,6 +100,24 @@ impl ActionLedger {
         &self.track
     }
 
+    /// Every planned command this seat has staged or sent but the game has
+    /// not necessarily executed yet, so the next batch's plan limits count
+    /// it whole (RFC 0002 section 9, "Plan").
+    pub(crate) fn plan_commands(&self) -> Vec<vera20k_core::sim::command::Command> {
+        self.staged
+            .iter()
+            .flat_map(|(action, _)| action.commands.iter())
+            .chain(self.sent.iter().map(|sent| &sent.envelope.payload))
+            .filter(|command| {
+                matches!(
+                    command,
+                    vera20k_core::sim::command::Command::PlanningRecord { .. }
+                )
+            })
+            .cloned()
+            .collect()
+    }
+
     /// Seal the staged actions for `execute_tick`: the commands to pass to the
     /// frame, owned by the seat's house, in the order the actions were sent.
     pub(crate) fn seal(

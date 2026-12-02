@@ -1548,8 +1548,37 @@ The recorded parity corpora are refactor fixtures, not native goldens: they
 pin the pre-move client's output so the move is shown unchanged and make no
 claim about gamemd; native behavior rests on the addresses cited above.
 
-Order-mode state, Planning Mode builders, sidebar, camera and radar remain
-later seat-interface chains. The client still owns input capture, frame and
+Protocol 0.12 moves the order-mode state machine and the Planning Mode
+edit policy to core. `sim::seat_order_modes` owns the Display bytes and their
+transitions: Repair and Sell (`SetRepairMode 0x004AC8C0`, `SetSellMode
+0x004AC660`), Power (`SetTogglePowerMode 0x004AC820`) and Beacon
+(`SetPlaceBeaconMode 0x004AC960`), including the pending-placement refusal and
+the shared byte clears. `sim::seat_planning` owns `SeatPlanningMode` (the
+active byte, the retained highlight, the per-frame refusal latch and the help
+counters) and the plan-edit policy moved from the client's `queue_orders`:
+selection-wide admission (`0x004ABF7F`), the 128-unit accounting
+(`0x00639130`) and the direct-versus-planned split. The record builders were
+already in core. `Simulation::encode_local_command` now owns the client's
+ordinary-command encoder. The windowed client keeps key and button capture,
+cursor art, the hover search, help messages, sounds and the out-of-band beacon
+store; every client transition calls the core owner. The API adds
+`ActionRawPlan` (append one record per unit per node, then PLANCOMMIT; loop by
+`connect_cell`; delete by `delete_cell`; the 16-node and 128-unit limits,
+including the batch's own earlier actions and the ledger's staged records,
+refuse a plan whole with `INVALID_ARGUMENT`; appends and Planning Mode smart
+clicks run the press refusal `0x00639DA0`; a connect-only plan skips the
+selection-wide admission as `0x0063AD50` does) and `ActionToggleMode` (Repair, Sell, Online, Planning).
+Only leaving Planning Mode emits a command, the key's PLANCOMMIT. A named
+seat's capacity accounting and commit eligibility are its own house's: the
+stock commit no longer reads the session's one local house (finding 12), fixed
+with a two-house test. The order-mode and planning parity corpus (29 cases)
+pins the pre-move client's transitions for the core owner; it is a
+refactor fixture, not a native golden. Beacon placement, building placement,
+superweapon targeting, the cursor clicks in those modes, and beacon transfer
+to an API seat are the phase 6 spatial chain.
+
+Sidebar, camera and radar remain later seat-interface chains. The client
+still owns input capture, frame and
 screen projection, scheduling and presentation. Residuals: a headless seat
 orders its selection membership by entity-store order because the simulation
 holds only the selected bit (the windowed client passes its native ledger
@@ -1608,6 +1637,7 @@ the observed seat's list; a lockstep replay records no per-seat lists.
 
 | Version | Date | Change |
 | --- | --- | --- |
+| 0.16.0 | 2026-12-02 | Phase 5 continues: order-mode state and Planning Mode edit policy in core, `ActionRawPlan` and `ActionToggleMode`, the client switched, the per-seat capacity and commit fix, and the recorded order-mode parity. |
 | 0.15.0 | 2026-12-02 | Phase 5 continues: control-group policy in core, the client switched, the per-seat control-group actions and observation, and the recorded control-group parity. |
 | 0.13.0 | 2026-12-02 | Phase 5 begins: seat-specific tactical cursor and click decisions, `cursor_action` and `smart`. |
 | 0.14.0 | 2026-12-02 | Phase 5 continues: picking and selection policy in core, the client switched, the non-spatial selection actions and `raw_affects_selection`, and the recorded selection parity. |

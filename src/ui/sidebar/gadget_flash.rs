@@ -189,13 +189,42 @@ pub struct SidebarGadgetState {
     pub command_thumb_pressed: bool,
 }
 
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum SelectionMode {
-    Repair,
-    Sell,
-}
+/// The two selection modes Display's setters write. The transition policy is
+/// the core seat interface's (`sim::seat_order_modes`); the windowed client
+/// keeps the Display bytes below and this name for its callers.
+pub(crate) use crate::sim::seat_order_modes::SelectionMode;
 
 impl SidebarGadgetState {
+    fn order_modes(&self) -> crate::sim::seat_order_modes::SeatOrderModes {
+        crate::sim::seat_order_modes::SeatOrderModes::from_bytes(
+            self.repair_mode_on,
+            self.sell_mode_on,
+            self.power_mode_on,
+            self.place_beacon_mode_on,
+        )
+    }
+
+    fn store_order_modes(&mut self, modes: crate::sim::seat_order_modes::SeatOrderModes) {
+        self.repair_mode_on = modes.repair();
+        self.sell_mode_on = modes.sell();
+        self.power_mode_on = modes.power();
+        self.place_beacon_mode_on = modes.beacon();
+    }
+
+    /// `DisplayClass::SetPlaceBeaconMode @ 0x004AC960`, the transition in
+    /// `sim::seat_order_modes`. Returns whether the mode was entered and the
+    /// caller must unselect (`0x004AC9EA`).
+    pub(crate) fn set_beacon_mode(
+        &mut self,
+        request: crate::sim::seat_order_modes::BeaconModeRequest,
+        placement_armed: bool,
+        can_place: bool,
+    ) -> Option<bool> {
+        let mut modes = self.order_modes();
+        let entered = modes.set_beacon_mode(request, placement_armed, can_place);
+        self.store_order_modes(modes);
+        entered
+    }
     /// MPlayer_Defeated's local branch closes an open command bar without a
     /// sound and remembers it (`0x004FC1CB..0x004FC1E7`, CloseCommandBar
     /// 0x006D1660).
@@ -228,18 +257,9 @@ impl SidebarGadgetState {
         placement_armed: bool,
         owned_buildings: i32,
     ) -> bool {
-        if placement_armed {
-            return false;
-        }
-        self.place_beacon_mode_on = false;
-        self.power_mode_on = false;
-        let enabled = owned_buildings > 0
-            && !match mode {
-                SelectionMode::Repair => self.repair_mode_on,
-                SelectionMode::Sell => self.sell_mode_on,
-            };
-        self.repair_mode_on = enabled && matches!(mode, SelectionMode::Repair);
-        self.sell_mode_on = enabled && matches!(mode, SelectionMode::Sell);
+        let mut modes = self.order_modes();
+        let enabled = modes.toggle_selection_mode(mode, placement_armed, owned_buildings);
+        self.store_order_modes(modes);
         enabled
     }
 
@@ -284,10 +304,9 @@ impl SidebarGadgetState {
     /// planning mode and the bare Super pointer are separate owners these
     /// Display setters do not cancel.
     pub(crate) fn disable_selection_modes(&mut self, placement_armed: bool) {
-        if !placement_armed {
-            self.repair_mode_on = false;
-            self.sell_mode_on = false;
-        }
+        let mut modes = self.order_modes();
+        modes.disable_selection_modes(placement_armed);
+        self.store_order_modes(modes);
     }
 
     /// `DisplayClass::SetTogglePowerMode @ 0x004AC820`: `toggle` is the -1
@@ -304,15 +323,10 @@ impl SidebarGadgetState {
         placement_armed: bool,
         owned_buildings: i32,
     ) -> bool {
-        let target = toggle && !self.power_mode_on;
-        if target == self.power_mode_on || placement_armed {
-            return false;
-        }
-        self.repair_mode_on = false;
-        self.sell_mode_on = false;
-        self.place_beacon_mode_on = false;
-        self.power_mode_on = target && owned_buildings > 0;
-        self.power_mode_on
+        let mut modes = self.order_modes();
+        let entered = modes.set_power_mode(toggle, placement_armed, owned_buildings);
+        self.store_order_modes(modes);
+        entered
     }
 
     /// SetRepairMode(0) and SetSellMode(0), then the direct Power, Planning
@@ -323,9 +337,9 @@ impl SidebarGadgetState {
     /// SetWaypointMode (4AC756) also clears the beacon byte; VERA has no
     /// owner for the Planning-waypoint mode, so that path does not exist here.
     pub(crate) fn disable_cursor_modes(&mut self) {
-        self.disable_selection_modes(false);
-        self.power_mode_on = false;
-        self.place_beacon_mode_on = false;
+        let mut modes = self.order_modes();
+        modes.disable_cursor_modes();
+        self.store_order_modes(modes);
     }
 
     /// `DisplayClass::Init_Clear @ 0x004A88C0` writes the Repair, Sell and

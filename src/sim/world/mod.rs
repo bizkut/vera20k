@@ -204,7 +204,7 @@ mod command_schedule;
 mod planning;
 pub use planning::{
     PlanningAppendMessage, PlanningBadgeKind, PlanningDrawGraph, PlanningDrawNode,
-    PlanningDrawSegment, PlanningPressRefusal, PlanningSelectionCheck,
+    PlanningDrawSegment, PlanningPressRefusal, PlanningSelectionCheck, planning_record_actor,
 };
 mod selection_voice;
 pub(crate) mod techno_ai_cloak;

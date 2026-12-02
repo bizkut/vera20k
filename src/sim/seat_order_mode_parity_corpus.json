@@ -1,0 +1,574 @@
+{
+  "note": "Refactor-parity fixtures recorded from the pre-move windowed client's order-mode transitions (app/input/beacon.rs, app/input/power_mode.rs, ui/sidebar/gadget_flash.rs) and Planning Mode input state (app/input/planning_mode.rs). They pin the pre-move client's output so moving the state machine to sim::seat_order_modes/sim::seat_planning is shown unchanged, and make no claim about gamemd; native behavior rests on the addresses cited beside the code.",
+  "order_modes": [
+    {
+      "action": {
+        "kind": "selection",
+        "mode": "Repair",
+        "owned_buildings": 1,
+        "placement_armed": false
+      },
+      "changed": true,
+      "expected": {
+        "beacon": false,
+        "power": false,
+        "repair": true,
+        "sell": false
+      },
+      "name": "repair_on",
+      "start": {
+        "beacon": false,
+        "power": false,
+        "repair": false,
+        "sell": false
+      }
+    },
+    {
+      "action": {
+        "kind": "selection",
+        "mode": "Repair",
+        "owned_buildings": 1,
+        "placement_armed": false
+      },
+      "changed": false,
+      "expected": {
+        "beacon": false,
+        "power": false,
+        "repair": false,
+        "sell": false
+      },
+      "name": "repair_off",
+      "start": {
+        "beacon": false,
+        "power": false,
+        "repair": true,
+        "sell": false
+      }
+    },
+    {
+      "action": {
+        "kind": "selection",
+        "mode": "Sell",
+        "owned_buildings": 1,
+        "placement_armed": false
+      },
+      "changed": true,
+      "expected": {
+        "beacon": false,
+        "power": false,
+        "repair": false,
+        "sell": true
+      },
+      "name": "sell_replaces_repair",
+      "start": {
+        "beacon": false,
+        "power": false,
+        "repair": true,
+        "sell": false
+      }
+    },
+    {
+      "action": {
+        "kind": "selection",
+        "mode": "Sell",
+        "owned_buildings": 1,
+        "placement_armed": true
+      },
+      "changed": false,
+      "expected": {
+        "beacon": false,
+        "power": false,
+        "repair": true,
+        "sell": false
+      },
+      "name": "selection_refused_by_placement",
+      "start": {
+        "beacon": false,
+        "power": false,
+        "repair": true,
+        "sell": false
+      }
+    },
+    {
+      "action": {
+        "kind": "selection",
+        "mode": "Repair",
+        "owned_buildings": 0,
+        "placement_armed": false
+      },
+      "changed": false,
+      "expected": {
+        "beacon": false,
+        "power": false,
+        "repair": false,
+        "sell": false
+      },
+      "name": "selection_needs_a_building",
+      "start": {
+        "beacon": false,
+        "power": false,
+        "repair": false,
+        "sell": false
+      }
+    },
+    {
+      "action": {
+        "kind": "power",
+        "owned_buildings": 1,
+        "placement_armed": false,
+        "toggle": true
+      },
+      "changed": true,
+      "expected": {
+        "beacon": false,
+        "power": true,
+        "repair": false,
+        "sell": false
+      },
+      "name": "power_clears_repair_and_beacon",
+      "start": {
+        "beacon": true,
+        "power": false,
+        "repair": true,
+        "sell": false
+      }
+    },
+    {
+      "action": {
+        "kind": "power",
+        "owned_buildings": 1,
+        "placement_armed": false,
+        "toggle": true
+      },
+      "changed": false,
+      "expected": {
+        "beacon": false,
+        "power": false,
+        "repair": false,
+        "sell": false
+      },
+      "name": "power_off",
+      "start": {
+        "beacon": false,
+        "power": true,
+        "repair": false,
+        "sell": false
+      }
+    },
+    {
+      "action": {
+        "kind": "power",
+        "owned_buildings": 0,
+        "placement_armed": false,
+        "toggle": true
+      },
+      "changed": false,
+      "expected": {
+        "beacon": false,
+        "power": false,
+        "repair": false,
+        "sell": false
+      },
+      "name": "power_needs_a_building",
+      "start": {
+        "beacon": false,
+        "power": false,
+        "repair": false,
+        "sell": false
+      }
+    },
+    {
+      "action": {
+        "can_place": true,
+        "kind": "beacon",
+        "placement_armed": false,
+        "request": "Toggle"
+      },
+      "changed": true,
+      "expected": {
+        "beacon": true,
+        "power": false,
+        "repair": false,
+        "sell": false
+      },
+      "name": "beacon_enter",
+      "start": {
+        "beacon": false,
+        "power": true,
+        "repair": false,
+        "sell": true
+      }
+    },
+    {
+      "action": {
+        "can_place": true,
+        "kind": "beacon",
+        "placement_armed": false,
+        "request": "Toggle"
+      },
+      "changed": false,
+      "expected": {
+        "beacon": true,
+        "power": false,
+        "repair": false,
+        "sell": false
+      },
+      "name": "beacon_second_press",
+      "start": {
+        "beacon": true,
+        "power": false,
+        "repair": false,
+        "sell": false
+      }
+    },
+    {
+      "action": {
+        "can_place": true,
+        "kind": "beacon",
+        "placement_armed": false,
+        "request": "Toggle"
+      },
+      "changed": false,
+      "expected": {
+        "beacon": false,
+        "power": false,
+        "repair": true,
+        "sell": false
+      },
+      "name": "beacon_toggle_reads_repair",
+      "start": {
+        "beacon": false,
+        "power": false,
+        "repair": true,
+        "sell": false
+      }
+    },
+    {
+      "action": {
+        "can_place": false,
+        "kind": "beacon",
+        "placement_armed": false,
+        "request": "Toggle"
+      },
+      "changed": true,
+      "expected": {
+        "beacon": false,
+        "power": false,
+        "repair": false,
+        "sell": false
+      },
+      "name": "beacon_without_a_slot",
+      "start": {
+        "beacon": false,
+        "power": false,
+        "repair": false,
+        "sell": true
+      }
+    },
+    {
+      "action": {
+        "can_place": true,
+        "kind": "beacon",
+        "placement_armed": false,
+        "request": "Off"
+      },
+      "changed": true,
+      "expected": {
+        "beacon": false,
+        "power": false,
+        "repair": false,
+        "sell": false
+      },
+      "name": "beacon_off",
+      "start": {
+        "beacon": true,
+        "power": false,
+        "repair": false,
+        "sell": false
+      }
+    },
+    {
+      "action": {
+        "can_place": true,
+        "kind": "beacon",
+        "placement_armed": true,
+        "request": "Toggle"
+      },
+      "changed": false,
+      "expected": {
+        "beacon": false,
+        "power": false,
+        "repair": false,
+        "sell": true
+      },
+      "name": "beacon_refused_by_placement",
+      "start": {
+        "beacon": false,
+        "power": false,
+        "repair": false,
+        "sell": true
+      }
+    },
+    {
+      "action": {
+        "kind": "disable_cursor"
+      },
+      "changed": true,
+      "expected": {
+        "beacon": false,
+        "power": false,
+        "repair": false,
+        "sell": false
+      },
+      "name": "disable_cursor_modes",
+      "start": {
+        "beacon": true,
+        "power": true,
+        "repair": true,
+        "sell": true
+      }
+    },
+    {
+      "action": {
+        "kind": "disable_selection",
+        "placement_armed": true
+      },
+      "changed": false,
+      "expected": {
+        "beacon": false,
+        "power": false,
+        "repair": true,
+        "sell": true
+      },
+      "name": "disable_selection_modes_placement",
+      "start": {
+        "beacon": false,
+        "power": false,
+        "repair": true,
+        "sell": true
+      }
+    },
+    {
+      "action": {
+        "kind": "disable_selection",
+        "placement_armed": false
+      },
+      "changed": true,
+      "expected": {
+        "beacon": false,
+        "power": false,
+        "repair": false,
+        "sell": false
+      },
+      "name": "disable_selection_modes",
+      "start": {
+        "beacon": false,
+        "power": false,
+        "repair": true,
+        "sell": true
+      }
+    }
+  ],
+  "planning": [
+    {
+      "action": {
+        "active": true,
+        "kind": "set_active"
+      },
+      "expected": {
+        "active": true,
+        "highlight": null
+      },
+      "name": "enter",
+      "start": {
+        "active": false,
+        "highlight": null
+      }
+    },
+    {
+      "action": {
+        "active": true,
+        "kind": "set_active"
+      },
+      "expected": {
+        "active": true,
+        "highlight": null
+      },
+      "name": "enter_again",
+      "start": {
+        "active": true,
+        "highlight": null
+      }
+    },
+    {
+      "action": {
+        "active": false,
+        "kind": "set_active"
+      },
+      "expected": {
+        "active": false,
+        "highlight": null
+      },
+      "name": "exit_clears_highlight",
+      "start": {
+        "active": true,
+        "highlight": 7
+      }
+    },
+    {
+      "action": {
+        "kind": "retain",
+        "node": 7
+      },
+      "expected": {
+        "active": true,
+        "highlight": 7,
+        "message": "MSG:PlanningModeDeleteHelp"
+      },
+      "name": "retain_first",
+      "start": {
+        "active": true,
+        "highlight": null
+      }
+    },
+    {
+      "action": {
+        "kind": "retain",
+        "node": 9
+      },
+      "expected": {
+        "active": true,
+        "highlight": 9,
+        "message": null
+      },
+      "name": "retain_again",
+      "start": {
+        "active": true,
+        "highlight": 7
+      }
+    },
+    {
+      "action": {
+        "kind": "node_deleted",
+        "next": 4,
+        "node": 9
+      },
+      "expected": {
+        "active": true,
+        "highlight": 4,
+        "message": null
+      },
+      "name": "delete_successor",
+      "start": {
+        "active": true,
+        "highlight": 9
+      }
+    },
+    {
+      "action": {
+        "kind": "node_deleted",
+        "next": null,
+        "node": 4
+      },
+      "expected": {
+        "active": true,
+        "highlight": null,
+        "message": null
+      },
+      "name": "delete_clears",
+      "start": {
+        "active": true,
+        "highlight": 4
+      }
+    },
+    {
+      "action": {
+        "empty": true,
+        "kind": "right_release",
+        "point": [
+          103,
+          97
+        ],
+        "press": [
+          100,
+          100
+        ]
+      },
+      "expected": {
+        "active": true,
+        "highlight": null,
+        "message": null
+      },
+      "name": "right_release_clears",
+      "start": {
+        "active": true,
+        "highlight": 9
+      }
+    },
+    {
+      "action": {
+        "empty": true,
+        "kind": "right_release",
+        "point": [
+          104,
+          100
+        ],
+        "press": [
+          100,
+          100
+        ]
+      },
+      "expected": {
+        "active": true,
+        "highlight": 9,
+        "message": null
+      },
+      "name": "right_release_keeps",
+      "start": {
+        "active": true,
+        "highlight": 9
+      }
+    },
+    {
+      "action": {
+        "button": false,
+        "kind": "intro",
+        "press": true
+      },
+      "expected": {
+        "active": true,
+        "highlight": null,
+        "message": "MSG:PlanningModeIntro1Key"
+      },
+      "name": "intro_key_once",
+      "start": {
+        "active": true,
+        "highlight": null
+      }
+    },
+    {
+      "action": {
+        "button": false,
+        "kind": "intro",
+        "press": true
+      },
+      "expected": {
+        "active": true,
+        "highlight": null,
+        "message": null
+      },
+      "name": "intro_key_again",
+      "start": {
+        "active": true,
+        "help": [
+          0,
+          1,
+          0,
+          0,
+          0
+        ],
+        "highlight": null
+      }
+    }
+  ]
+}

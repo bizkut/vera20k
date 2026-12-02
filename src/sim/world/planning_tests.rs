@@ -2632,3 +2632,118 @@ fn retained_highlight_keeps_hidden_node_coordinates_and_full_membership() {
     assert_eq!(graph.highlighted_members, vec![2, 1]);
     assert_eq!(graph.hovered_coord, None);
 }
+
+/// Finding 12: the commit's eligible actors are the record's own house's, not
+/// the session's one local house. The session stays on `local` while the
+/// named seat `other` commits its own plan.
+#[test]
+fn a_named_seat_commits_its_own_plan_not_the_sessions_local_house() {
+    let (mut sim, rules, local) = fixture();
+    let other = sim.interner.intern("Russians");
+    sim.houses
+        .register(crate::sim::house_state::HouseState::new(
+            other, 1, None, true, 0, 10,
+        ));
+    sim.change_owner(2, other);
+    assert_eq!(sim.substrate.entities.get(2).unwrap().owner(), other);
+    assert_eq!(sim.session.current_house(), Some(local));
+
+    let append = encode_planning_order_record(
+        &sim.substrate.entities,
+        &sim.session,
+        &sim.houses,
+        other,
+        &Command::Move {
+            entity_id: 2,
+            target_rx: 12,
+            target_ry: 15,
+        },
+        None,
+    )
+    .unwrap();
+    apply_for(&mut sim, &rules, "Russians", append);
+    assert_eq!(sim.planning.paths[&2].nodes.len(), 1);
+
+    // The commit is the observable edit: it resets the path's loop edit.
+    sim.planning.paths.get_mut(&2).unwrap().loop_changed = true;
+    let commit = encode_plan_commit_record(&sim.session, &sim.houses, other).unwrap();
+    assert_eq!(commit.house_id(), 1, "the other seat's sender");
+    apply_for(&mut sim, &rules, "Russians", commit);
+    assert!(
+        !sim.planning.paths[&2].loop_changed,
+        "the named seat's own path committed"
+    );
+    assert_eq!(
+        sim.planning.paths.get(&1).map(|path| path.pending),
+        None,
+        "the local house's actors did not commit"
+    );
+}
+
+fn apply_for(sim: &mut Simulation, rules: &RuleSet, name: &str, record: CommandRecord) {
+    let envelope = decode_native_command_record(
+        &sim.substrate.entities,
+        &sim.session,
+        &sim.houses,
+        &record,
+        sim.session.tick(),
+    )
+    .unwrap();
+    assert!(sim.apply_command(name, &envelope.payload, Some(rules)));
+    publish_planning_commands(
+        &sim.session,
+        &mut sim.pending_commands,
+        &sim.local_commands,
+        &sim.dispatch_reserved_slots,
+        &mut sim.frame_command_admissions,
+        &mut sim.planning,
+    );
+}
+
+/// LeftUp4ABF7F's press refusal (`0x00639DA0`, `planning_selection_refusal`):
+/// a building in the selection refuses the press before a node is found.
+#[test]
+fn planning_refuses_a_building_selection() {
+    let (mut sim, _rules, _) = fixture();
+    assert_eq!(sim.planning_selection_refusal(&[1]), None);
+    let structure = 9;
+    crate::sim::world::lifecycle_tests::insert_entity(
+        &mut sim,
+        structure,
+        crate::map::entities::EntityCategory::Structure,
+    );
+    assert_eq!(
+        sim.planning_selection_refusal(&[1, structure]),
+        Some(crate::sim::world::PlanningPressRefusal::NoBuildings)
+    );
+    assert_eq!(
+        sim.planning_selection_refusal(&[structure]),
+        Some(crate::sim::world::PlanningPressRefusal::NoBuildings)
+    );
+}
+
+/// Native 637E37's effective house: a campaign `PlayerControl` house's actors
+/// commit for the player even though the actor's owner is the campaign house.
+#[test]
+fn a_player_control_house_commits_for_the_player() {
+    let (mut sim, rules, player) = fixture();
+    let campaign = sim.interner.intern("Campaign");
+    sim.houses
+        .register(crate::sim::house_state::HouseState::new(
+            campaign, 1, None, false, 0, 10,
+        ));
+    sim.houses
+        .get_mut(&campaign)
+        .unwrap()
+        .set_player_control_for_test(true);
+    sim.change_owner(2, campaign);
+    assert_eq!(sim.session.current_house(), Some(player));
+    append(&mut sim, &rules, campaign, 2, (12, 15));
+    sim.planning.paths.get_mut(&2).unwrap().loop_changed = true;
+    let commit = encode_plan_commit_record(&sim.session, &sim.houses, player).unwrap();
+    apply_for(&mut sim, &rules, "Americans", commit);
+    assert!(
+        !sim.planning.paths[&2].loop_changed,
+        "the PlayerControl house's actor committed for the player"
+    );
+}

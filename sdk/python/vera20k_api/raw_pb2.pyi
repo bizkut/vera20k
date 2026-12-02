@@ -895,7 +895,7 @@ class RequestAction(_message.Message):
     def __init__(self, actions: _Optional[_Iterable[_Union[Action, _Mapping]]] = ...) -> None: ...
 
 class Action(_message.Message):
-    __slots__ = ("action_id", "order", "cheer", "resign", "diplomacy", "chat", "smart", "selection")
+    __slots__ = ("action_id", "order", "cheer", "resign", "diplomacy", "chat", "smart", "selection", "plan", "mode")
     ACTION_ID_FIELD_NUMBER: _ClassVar[int]
     ORDER_FIELD_NUMBER: _ClassVar[int]
     CHEER_FIELD_NUMBER: _ClassVar[int]
@@ -904,6 +904,8 @@ class Action(_message.Message):
     CHAT_FIELD_NUMBER: _ClassVar[int]
     SMART_FIELD_NUMBER: _ClassVar[int]
     SELECTION_FIELD_NUMBER: _ClassVar[int]
+    PLAN_FIELD_NUMBER: _ClassVar[int]
+    MODE_FIELD_NUMBER: _ClassVar[int]
     action_id: int
     order: ActionRawOrder
     cheer: ActionCheer
@@ -912,7 +914,9 @@ class Action(_message.Message):
     chat: ActionChat
     smart: ActionSmart
     selection: ActionSelection
-    def __init__(self, action_id: _Optional[int] = ..., order: _Optional[_Union[ActionRawOrder, _Mapping]] = ..., cheer: _Optional[_Union[ActionCheer, _Mapping]] = ..., resign: _Optional[_Union[ActionResign, _Mapping]] = ..., diplomacy: _Optional[_Union[ActionDiplomacy, _Mapping]] = ..., chat: _Optional[_Union[ActionChat, _Mapping]] = ..., smart: _Optional[_Union[ActionSmart, _Mapping]] = ..., selection: _Optional[_Union[ActionSelection, _Mapping]] = ...) -> None: ...
+    plan: ActionRawPlan
+    mode: ActionToggleMode
+    def __init__(self, action_id: _Optional[int] = ..., order: _Optional[_Union[ActionRawOrder, _Mapping]] = ..., cheer: _Optional[_Union[ActionCheer, _Mapping]] = ..., resign: _Optional[_Union[ActionResign, _Mapping]] = ..., diplomacy: _Optional[_Union[ActionDiplomacy, _Mapping]] = ..., chat: _Optional[_Union[ActionChat, _Mapping]] = ..., smart: _Optional[_Union[ActionSmart, _Mapping]] = ..., selection: _Optional[_Union[ActionSelection, _Mapping]] = ..., plan: _Optional[_Union[ActionRawPlan, _Mapping]] = ..., mode: _Optional[_Union[ActionToggleMode, _Mapping]] = ...) -> None: ...
 
 class ActionSelection(_message.Message):
     __slots__ = ("kind", "unit_tags", "additive", "group")
@@ -951,6 +955,48 @@ class ActionSelection(_message.Message):
     additive: bool
     group: int
     def __init__(self, kind: _Optional[_Union[ActionSelection.Kind, str]] = ..., unit_tags: _Optional[_Iterable[int]] = ..., additive: _Optional[bool] = ..., group: _Optional[int] = ...) -> None: ...
+
+class ActionToggleMode(_message.Message):
+    __slots__ = ("mode",)
+    class Mode(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+        __slots__ = ()
+        MODE_UNSPECIFIED: _ClassVar[ActionToggleMode.Mode]
+        MODE_REPAIR: _ClassVar[ActionToggleMode.Mode]
+        MODE_SELL: _ClassVar[ActionToggleMode.Mode]
+        MODE_ONLINE: _ClassVar[ActionToggleMode.Mode]
+        MODE_PLANNING: _ClassVar[ActionToggleMode.Mode]
+    MODE_UNSPECIFIED: ActionToggleMode.Mode
+    MODE_REPAIR: ActionToggleMode.Mode
+    MODE_SELL: ActionToggleMode.Mode
+    MODE_ONLINE: ActionToggleMode.Mode
+    MODE_PLANNING: ActionToggleMode.Mode
+    MODE_FIELD_NUMBER: _ClassVar[int]
+    mode: ActionToggleMode.Mode
+    def __init__(self, mode: _Optional[_Union[ActionToggleMode.Mode, str]] = ...) -> None: ...
+
+class ActionRawPlanNode(_message.Message):
+    __slots__ = ("command", "cell", "unit_tag")
+    COMMAND_FIELD_NUMBER: _ClassVar[int]
+    CELL_FIELD_NUMBER: _ClassVar[int]
+    UNIT_TAG_FIELD_NUMBER: _ClassVar[int]
+    command: int
+    cell: CellPoint
+    unit_tag: int
+    def __init__(self, command: _Optional[int] = ..., cell: _Optional[_Union[CellPoint, _Mapping]] = ..., unit_tag: _Optional[int] = ...) -> None: ...
+
+class ActionRawPlan(_message.Message):
+    __slots__ = ("unit_tags", "nodes", "commit", "connect_cell", "delete_cell")
+    UNIT_TAGS_FIELD_NUMBER: _ClassVar[int]
+    NODES_FIELD_NUMBER: _ClassVar[int]
+    COMMIT_FIELD_NUMBER: _ClassVar[int]
+    CONNECT_CELL_FIELD_NUMBER: _ClassVar[int]
+    DELETE_CELL_FIELD_NUMBER: _ClassVar[int]
+    unit_tags: _containers.RepeatedScalarFieldContainer[int]
+    nodes: _containers.RepeatedCompositeFieldContainer[ActionRawPlanNode]
+    commit: bool
+    connect_cell: CellPoint
+    delete_cell: CellPoint
+    def __init__(self, unit_tags: _Optional[_Iterable[int]] = ..., nodes: _Optional[_Iterable[_Union[ActionRawPlanNode, _Mapping]]] = ..., commit: _Optional[bool] = ..., connect_cell: _Optional[_Union[CellPoint, _Mapping]] = ..., delete_cell: _Optional[_Union[CellPoint, _Mapping]] = ...) -> None: ...
 
 class ActionRawOrder(_message.Message):
     __slots__ = ("command", "cell", "unit_tag", "type", "factory_kind", "unit_tags")

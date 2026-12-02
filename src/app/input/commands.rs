@@ -1078,51 +1078,9 @@ pub(crate) fn encode_ordinary_local_command(
     sim: &crate::sim::world::Simulation,
     envelope: CommandEnvelope,
 ) -> Option<CommandEnvelope> {
-    let CommandEnvelope {
-        owner,
-        execute_tick,
-        payload,
-    } = envelope;
-    match payload {
-        Command::Move { .. }
-        | Command::MoveToObject { .. }
-        | Command::Attack { .. }
-        | Command::ForceAttackCell { .. }
-        | Command::AttackMove { .. }
-        | Command::Guard { .. }
-        | Command::DeployMcv { .. }
-        | Command::ToggleInfantryDeploy { .. }
-        | Command::UnloadPassengers { .. }
-        | Command::PlantC4 { .. }
-        | Command::CaptureBuilding { .. }
-        | Command::MegaMission { .. } => {
-            let record = sim.encode_megamission_record(owner, &payload)?;
-            Some(CommandEnvelope::synchronized(record, execute_tick))
-        }
-        Command::SellBuilding { .. }
-        | Command::TogglePrimaryFactory { .. }
-        | Command::EjectBunker { .. } => {
-            let record = sim.encode_object_action_record(owner, &payload)?;
-            Some(CommandEnvelope::synchronized(record, execute_tick))
-        }
-        Command::CycleProducerFocus { category } => {
-            let record = sim.encode_cycle_producer_record(owner, category)?;
-            Some(CommandEnvelope::synchronized(record, execute_tick))
-        }
-        Command::LiveGameSpeed { speed } => {
-            let record = sim.encode_game_speed_record(owner, speed)?;
-            Some(CommandEnvelope::synchronized(record, execute_tick))
-        }
-        Command::Stop { entity_id } => {
-            let record = sim.encode_stop_record(owner, entity_id)?;
-            Some(CommandEnvelope::synchronized(record, execute_tick))
-        }
-        Command::ToggleRepair { entity_id } => {
-            let record = sim.encode_repair_record(owner, entity_id)?;
-            Some(CommandEnvelope::synchronized(record, execute_tick))
-        }
-        payload => Some(CommandEnvelope::new(owner, execute_tick, payload)),
-    }
+    // One encoder for a seat's local commands; the API and the planning edit
+    // call the same core owner.
+    sim.encode_local_command(envelope)
 }
 
 /// Component tests can inspect the executable view without running a frame;

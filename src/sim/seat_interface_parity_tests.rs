@@ -512,3 +512,159 @@ fn recorded_client_control_groups() {
         }
     }
 }
+
+/// Order-mode and Planning Mode state-machine parity: cases recorded from the
+/// pre-move client's Display setters and `PlanningInputState` transitions.
+/// Refactor-parity fixtures, not native goldens (see the corpus note).
+#[test]
+fn recorded_client_order_modes_match_the_core_owner() {
+    use crate::sim::seat_order_modes::{BeaconModeRequest, SeatOrderModes, SelectionMode};
+    use crate::sim::seat_planning::SeatPlanningMode;
+
+    let corpus: serde_json::Value =
+        serde_json::from_str(include_str!("seat_order_mode_parity_corpus.json")).unwrap();
+    let mut modes_for = |v: &serde_json::Value| {
+        SeatOrderModes::from_bytes(
+            v["repair"].as_bool().unwrap(),
+            v["sell"].as_bool().unwrap(),
+            v["power"].as_bool().unwrap(),
+            v["beacon"].as_bool().unwrap(),
+        )
+    };
+    let bytes = |m: SeatOrderModes| [m.repair(), m.sell(), m.power(), m.beacon()];
+    for case in corpus["order_modes"].as_array().unwrap() {
+        let mut modes = modes_for(&case["start"]);
+        let action = &case["action"];
+        let before = bytes(modes);
+        let changed = match action["kind"].as_str().unwrap() {
+            "selection" => {
+                let mode = match action["mode"].as_str().unwrap() {
+                    "Repair" => SelectionMode::Repair,
+                    "Sell" => SelectionMode::Sell,
+                    other => panic!("unknown mode {other}"),
+                };
+                modes.toggle_selection_mode(
+                    mode,
+                    action["placement_armed"].as_bool().unwrap(),
+                    action["owned_buildings"].as_i64().unwrap() as i32,
+                )
+            }
+            "power" => modes.set_power_mode(
+                action["toggle"].as_bool().unwrap(),
+                action["placement_armed"].as_bool().unwrap(),
+                action["owned_buildings"].as_i64().unwrap() as i32,
+            ),
+            "beacon" => {
+                let request = match action["request"].as_str().unwrap() {
+                    "Toggle" => BeaconModeRequest::Toggle,
+                    "Off" => BeaconModeRequest::Off,
+                    other => panic!("unknown beacon request {other}"),
+                };
+                modes
+                    .set_beacon_mode(
+                        request,
+                        action["placement_armed"].as_bool().unwrap(),
+                        action["can_place"].as_bool().unwrap(),
+                    )
+                    .is_some()
+            }
+            "disable_cursor" => {
+                modes.disable_cursor_modes();
+                bytes(modes) != before
+            }
+            "disable_selection" => {
+                modes.disable_selection_modes(action["placement_armed"].as_bool().unwrap());
+                bytes(modes) != before
+            }
+            other => panic!("unknown order-mode action {other}"),
+        };
+        assert_eq!(
+            changed,
+            case["changed"].as_bool().unwrap(),
+            "{} changed",
+            case["name"]
+        );
+        let expected = modes_for(&case["expected"]);
+        assert_eq!(bytes(modes), bytes(expected), "{} bytes", case["name"]);
+    }
+
+    let mut planning_for = |v: &serde_json::Value| {
+        let mut planning = SeatPlanningMode::default();
+        if v["active"].as_bool().unwrap() {
+            planning.set_active(true);
+        }
+        if let Some(node) = v["highlight"].as_u64() {
+            planning.retain_clicked_node(node);
+        }
+        if let Some(help) = v["help"].as_array() {
+            for (index, count) in help.iter().enumerate() {
+                for _ in 0..count.as_i64().unwrap() {
+                    planning.admit_help(index, i32::MAX);
+                }
+            }
+        }
+        planning
+    };
+    for case in corpus["planning"].as_array().unwrap() {
+        let mut planning = planning_for(&case["start"]);
+        let action = &case["action"];
+        let mut message = None;
+        let changed = match action["kind"].as_str().unwrap() {
+            "set_active" => planning.set_active(action["active"].as_bool().unwrap()),
+            "retain" => {
+                message = planning.retain_clicked_node(action["node"].as_u64().unwrap());
+                true
+            }
+            "node_deleted" => {
+                planning.node_deleted(action["node"].as_u64().unwrap(), action["next"].as_u64());
+                true
+            }
+            "right_release" => {
+                let point = [
+                    action["point"][0].as_i64().unwrap() as i32,
+                    action["point"][1].as_i64().unwrap() as i32,
+                ];
+                planning.right_press(
+                    None,
+                    true,
+                    [
+                        action["press"][0].as_i64().unwrap() as i32,
+                        action["press"][1].as_i64().unwrap() as i32,
+                    ],
+                );
+                planning.right_release(action["empty"].as_bool().unwrap(), point);
+                true
+            }
+            "intro" => {
+                message = planning.intro(
+                    action["button"].as_bool().unwrap(),
+                    action["press"].as_bool().unwrap(),
+                );
+                true
+            }
+            other => panic!("unknown planning action {other}"),
+        };
+        let expected = planning_for(&case["expected"]);
+        let _ = changed;
+        assert_eq!(
+            planning.active(),
+            expected.active(),
+            "{} active",
+            case["name"]
+        );
+        assert_eq!(
+            planning.highlighted_node(),
+            expected.highlighted_node(),
+            "{} highlight",
+            case["name"]
+        );
+        if let Some(expected_message) = case["expected"].get("message") {
+            assert_eq!(
+                message,
+                expected_message.as_str(),
+                "{} message",
+                case["name"]
+            );
+        }
+    }
+}
