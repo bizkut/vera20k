@@ -527,7 +527,7 @@ pub(crate) fn build_bridge_shadow_instances(
             .and_then(|registry| registry.flags(overlay))
             .is_some_and(|flags| flags.wall);
         !(wall
-            && super::helpers::translucent_fog_conceals_cell(
+            && crate::sim::seat_pick::translucent_fog_conceals_cell(
                 viewer,
                 Some(sim.fog()),
                 entry.rx,

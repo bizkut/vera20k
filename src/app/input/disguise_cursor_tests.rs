@@ -1,6 +1,7 @@
 use super::*;
 use crate::app::input::cursor::{cursor_id_for_feedback};
-use crate::app::input::entity_pick::{PickSource, PresentedWorld, hover_target_at_point};
+use crate::app::input::entity_pick::{PresentedWorld, hover_target_at_point};
+use crate::sim::seat_pick::PickSource;
 use crate::app::types::{CursorId};
 use crate::sim::seat_cursor::{HoverTargetKind};
 use crate::rules::ini_parser::IniFile;

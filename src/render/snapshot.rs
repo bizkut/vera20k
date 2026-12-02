@@ -30,7 +30,7 @@ pub(crate) trait SnapshotObject: Sync {
     fn visual_character(&self) -> u8;
     /// `ground_pose::object_center_xy`.
     fn center_xy(&self) -> [i32; 2];
-    /// `locomotor_visual::screen_position`.
+    /// `sim::visual_position::screen_position`.
     fn screen_position(&self) -> (f32, f32);
     /// `ground_pose::object_world_z_leptons` without the map.
     fn world_z_leptons_off_map(&self) -> i32;

@@ -45,7 +45,7 @@ fn retail_rushhr_roof_below_viewport_keeps_its_visible_body() {
         sim.session().binary_frame(),
     );
     let anchor =
-        crate::render::locomotor_visual::building_art_anchor(pose.screen[0], pose.screen[1]);
+        crate::sim::visual_position::building_art_anchor(pose.screen[0], pose.screen[1]);
     assert_eq!(anchor, (1260., 2895.));
 
     let gpu = Gpu::new();

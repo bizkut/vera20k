@@ -890,7 +890,7 @@ pub(crate) fn render_game(
         translucent_fog
             && !sandbox
             && sim.is_some_and(|sim| {
-                crate::app::presentation::instances::translucent_fog_conceals_cell(
+                crate::sim::seat_pick::translucent_fog_conceals_cell(
                     viewer,
                     Some(sim.fog()),
                     rx,

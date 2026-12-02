@@ -9,7 +9,7 @@ use crate::app::PlatformState;
 use crate::app::diagnostics::state::DiagnosticsState;
 use crate::app::frontend::state::FrontendState;
 use crate::app::input::commands::preferred_command_owner;
-use crate::app::input::entity_pick::SelectionMutation;
+use crate::sim::seat_selection::SelectionMutation;
 use crate::app::match_runtime::sim_host::SimHost;
 use crate::app::match_runtime::sim_host::SimWrite;
 use crate::app::match_runtime::state::MatchState;

@@ -6,7 +6,7 @@
 //! building. These tests drive the tap that reads that gate, not the gate
 //! alone.
 use crate::app::input::entity_pick::compute_type_select_tap_with_playfield;
-use crate::app::types::TypeSelectOutcome;
+use crate::sim::seat_selection::TypeSelectOutcome;
 use crate::map::entities::EntityCategory;
 use crate::rules::ini_parser::IniFile;
 use crate::rules::ruleset::RuleSet;

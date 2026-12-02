@@ -50,7 +50,7 @@ fn point_select(scene: &mut HeadlessScenario, id: u64, local: &str) -> HoverTarg
         let sim = scene.sim();
         let rules = &scene.runtime.resources.rules;
         let actor = sim.entities().get(id).unwrap();
-        let point = crate::render::locomotor_visual::screen_position(actor);
+        let point = crate::sim::visual_position::screen_position(actor);
         let hover = hover_target_at_point(sim, point.0, point.1, local, false)
             .expect("ordinary visible object point pick");
         assert_eq!(
@@ -92,7 +92,7 @@ fn point_select(scene: &mut HeadlessScenario, id: u64, local: &str) -> HoverTarg
         selected_stable_ids_in_order(Some(sim), Some(rules), &[], false),
         [id]
     );
-    let point = crate::render::locomotor_visual::screen_position(sim.entities().get(id).unwrap());
+    let point = crate::sim::visual_position::screen_position(sim.entities().get(id).unwrap());
     let hover = hover_target_at_point(sim, point.0, point.1, local, false).unwrap();
     assert_eq!(hover.stable_id, id);
     hover
@@ -365,7 +365,7 @@ fn stock_installed_tank_bunker_self_click_is_inert_but_its_tank_can_deploy() {
         let sim = scene.sim();
         let rules = &scene.runtime.resources.rules;
         let b = sim.entities().get(bunker).unwrap();
-        let point = crate::render::locomotor_visual::screen_position(b);
+        let point = crate::sim::visual_position::screen_position(b);
         let hover = hover_target_at_point(sim, point.0, point.1, &local, false).unwrap();
         assert_eq!(hover.stable_id, bunker);
         let mut selected = vec![tank];

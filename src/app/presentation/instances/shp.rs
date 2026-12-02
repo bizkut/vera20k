@@ -243,7 +243,7 @@ impl ShpPlacement {
         let lift_px = if entity.position.exact_z_leptons().is_some() {
             crate::util::native_x87::adjust_for_z_standard(coord[2])
         } else {
-            crate::render::locomotor_visual::screen_lift_px(entity)
+            crate::sim::visual_position::screen_lift_px(entity)
         };
         Some(Self {
             sample,
@@ -431,7 +431,7 @@ pub(crate) fn shp_visitor<'a>(
         // Buildings are the one class gamemd draws off its own render-coordinate
         // virtual rather than the plain object coordinate; everything below this
         // point — body, bib, anims, turret, and the row they sort on — wants that
-        // lifted anchor. See `locomotor_visual::BUILDING_ART_LIFT_PX`. The screen
+        // lifted anchor. See `sim::visual_position::BUILDING_ART_LIFT_PX`. The screen
         // bounds use this same anchor, before any turret pitch cache is touched.
         // The screen cull reads only the position: most objects stop here.
         let (sx, sy) = if let Some(carrier) = carrier {
@@ -440,7 +440,7 @@ pub(crate) fn shp_visitor<'a>(
         } else {
             let [x, y] = entity.pose.screen;
             if entity.category() == EntityCategory::Structure {
-                crate::render::locomotor_visual::building_art_anchor(x, y)
+                crate::sim::visual_position::building_art_anchor(x, y)
             } else {
                 // Infantry DrawIt519524/51958A uses the signed Foot+6B4 lift.
                 (x, y - f32::from(entity.ion_blast_lift_pixels()))
@@ -619,7 +619,7 @@ pub(crate) fn shp_visitor<'a>(
         // cancels exactly that for its sort row and per-pixel Z seed
         // (`NormalZAdjust - AdjustForZ(Z)`), so its body, bib, anims and
         // turret sort and clip against the height they are drawn at.
-        let lift_px = crate::render::locomotor_visual::screen_lift_px(entity);
+        let lift_px = crate::sim::visual_position::screen_lift_px(entity);
         let draw_state = draw_decision.state;
         if entity.category() == EntityCategory::Unit
             && rules.is_some_and(|rules| {
@@ -1577,7 +1577,7 @@ pub(crate) fn embedded_shp_shadow_piece(
         body_instance.position[1] - body_entry.offset_y - carried_shadow_raise(entity),
     ];
     let lift_px = placement.map_or_else(
-        || crate::render::locomotor_visual::screen_lift_px(entity),
+        || crate::sim::visual_position::screen_lift_px(entity),
         |(_, lift)| lift,
     );
     shp_shadow_half(
@@ -2684,7 +2684,7 @@ fn emit_building_anims(
         };
         let (screen_x, mut screen_y, _, _, _, mut lift_px) =
             super::overlays::anim_world_render_coords(coord);
-        let correction = crate::render::locomotor_visual::building_terrain_correction(i32::from(
+        let correction = crate::sim::visual_position::building_terrain_correction(i32::from(
             building.position.z() as i8,
         ));
         screen_y -= correction as f32;
@@ -2922,7 +2922,7 @@ fn emit_unit_terrain_body(
         - if bridge_fudge { 16.0 } else { 0.0 };
     let shadow_z = lifted_z_adjust(
         placement.map_or_else(
-            || crate::render::locomotor_visual::screen_lift_px(entity),
+            || crate::sim::visual_position::screen_lift_px(entity),
             |p| p.lift_px,
         ),
         -4,

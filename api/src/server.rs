@@ -851,6 +851,7 @@ mod tests {
             id: 11,
             request: Some(proto::request::Request::JoinGame(proto::RequestJoinGame {
                 seat_token: token.to_owned(),
+                interface: None,
             })),
         };
         socket
@@ -930,6 +931,7 @@ mod tests {
             id: 10,
             request: Some(proto::request::Request::JoinGame(proto::RequestJoinGame {
                 seat_token: tokens[0].clone(),
+                interface: None,
             })),
         };
         first
@@ -999,6 +1001,7 @@ mod tests {
             id: 10,
             request: Some(proto::request::Request::JoinGame(proto::RequestJoinGame {
                 seat_token: tokens[0].clone(),
+                interface: None,
             })),
         };
         first

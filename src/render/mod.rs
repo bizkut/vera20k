@@ -58,7 +58,6 @@ pub(crate) mod interface_picture;
 pub(crate) mod laser;
 pub(crate) mod line_trail;
 pub mod loading_screen_chrome;
-pub mod locomotor_visual;
 pub mod main_menu_shell_chrome;
 pub(crate) mod model_draw;
 pub(crate) mod movie_backdrop;

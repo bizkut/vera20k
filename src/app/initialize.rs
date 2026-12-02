@@ -428,7 +428,7 @@ impl App {
                 log::warn!("Could not copy the installed terrain files for the map editor: {error}");
             }
             crate::map::source::set_downloaded_maps_dir(maps_dir);
-            crate::render::locomotor_visual::set_high_terrain_building_lift(
+            crate::sim::visual_position::set_high_terrain_building_lift(
                 config.graphics.high_terrain_building_lift,
             );
         }

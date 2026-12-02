@@ -510,7 +510,7 @@ fn registered_aircraft_group_badge_uses_shared_screen_height_and_visibility() {
         )
     };
 
-    let ground_anchor = crate::render::locomotor_visual::screen_position(
+    let ground_anchor = crate::sim::visual_position::screen_position(
         sim.entities().get(27).expect("retained ORCA"),
     );
     let selected_ground = render(&sim, &groups, None);
@@ -526,7 +526,7 @@ fn registered_aircraft_group_badge_uses_shared_screen_height_and_visibility() {
         aircraft.seldom.selection.set_selected_for_test(false);
         aircraft.position.set_exact_z_leptons_for_test(Some(1500));
     }
-    let airborne_anchor = crate::render::locomotor_visual::screen_position(
+    let airborne_anchor = crate::sim::visual_position::screen_position(
         sim.entities().get(27).expect("retained ORCA"),
     );
     let hovered_airborne = render(&sim, &groups, Some(27));

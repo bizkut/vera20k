@@ -31,6 +31,21 @@ def test_cursor_and_smart_helpers_preserve_target_and_modifiers():
     assert not point.cursor_action.HasField('fallback_cell')
 
 
+def test_selection_helper_preserves_kind_tags_and_shift():
+    tags = remote_controller.selection_action(
+        raw_pb2.ActionSelection.KIND_TAGS, unit_tags=[4, 5], additive=True)
+    assert tags.kind == raw_pb2.ActionSelection.KIND_TAGS
+    assert tags.unit_tags == [4, 5] and tags.additive
+    next_object = remote_controller.selection_action(
+        raw_pb2.ActionSelection.KIND_NEXT)
+    assert next_object.kind == raw_pb2.ActionSelection.KIND_NEXT
+    assert not next_object.unit_tags and not next_object.additive
+    interface = pb.InterfaceOptions(raw_affects_selection=True)
+    join = pb.RequestJoinGame(seat_token='t')
+    join.interface.CopyFrom(interface)
+    assert join.interface.raw_affects_selection
+
+
 def test_click_helpers_reject_ambiguous_targets():
     for build in (remote_controller.cursor_query, remote_controller.smart_action):
         with pytest.raises(ValueError):

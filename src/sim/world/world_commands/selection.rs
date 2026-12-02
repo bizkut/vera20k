@@ -1,6 +1,7 @@
 //! Rally-point admission and object selection: `takes_rally_point`, selection
 //! snapshots and the native Select/Unselect owners.
 
+use crate::sim::world::ControlProjection;
 use crate::map::entities::EntityCategory;
 use crate::rules::ruleset::RuleSet;
 use crate::sim::entity_store::EntityStore;
@@ -405,6 +406,21 @@ impl Simulation {
             stable_id,
         )
     }
+
+    /// [`Self::techno_select_admits`] for a named seat: its own house and
+    /// sight stand in for PlayerPtr's discovery byte.
+    pub fn techno_select_admits_for(&self, stable_id: u64, house: InternedId) -> bool {
+        self.substrate.entities.get(stable_id).is_some_and(|entity| {
+            entity.owner() == house
+                || crate::sim::world::lifecycle::techno_discovered_by_viewer(
+                    &self.substrate.entities,
+                    &self.session,
+                    &self.houses,
+                    stable_id,
+                    house,
+                )
+        })
+    }
 }
 
 /// `TechnoClass::Select @ 0x006FBFA0`'s gate (`0x006FBFA3..0x006FBFC3`):
@@ -442,6 +458,23 @@ impl Simulation {
             first,
             new,
         )
+    }
+
+    /// [`Self::select_unselects_all`] for a named seat's source-resolved
+    /// control projection (own, allied and delegated houses).
+    pub fn select_unselects_all_with(
+        &self,
+        first: u64,
+        new: u64,
+        control: &ControlProjection<'_>,
+    ) -> bool {
+        let joins = |id: u64| {
+            self.substrate
+                .entities
+                .get(id)
+                .is_some_and(|entity| control.can_order(entity.owner()))
+        };
+        !joins(first) || !joins(new)
     }
 }
 

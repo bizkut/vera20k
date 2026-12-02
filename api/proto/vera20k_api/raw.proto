@@ -562,9 +562,38 @@ message Action {
     ActionDiplomacy diplomacy = 5;
     ActionChat chat = 6;
     ActionSmart smart = 10;
+    ActionSelection selection = 11;
   }
   // beacon 7, camera_move 8, plan 9.
   reserved 7, 8, 9;
+}
+
+// A seat-interface selection action (RFC 0002 section 12, `ActionUI`). The
+// spatial `SelectPoint`/`SelectRect` belong to the phase 6 spatial interface.
+message ActionSelection {
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    // Replace (or, with `additive`, add) the selection with `unit_tags`, as a
+    // box over exactly those seat-owned objects.
+    KIND_TAGS = 1;
+    // The T key's type select: every admitted object of the selected types,
+    // with the map scope when no on-screen member remains.
+    KIND_TYPE = 2;
+    // P: every combatant, on screen first then across the map.
+    KIND_COMBATANTS = 3;
+    // N / M: the next or previous selectable object in Display order.
+    KIND_NEXT = 4;
+    KIND_PREVIOUS = 5;
+    // Health and veterancy navigation, a fresh entry at critical / elite.
+    KIND_HEALTH = 6;
+    KIND_VETERANCY = 7;
+  }
+  Kind kind = 1;
+  // KIND_TAGS only: the seat's objects.
+  repeated uint64 unit_tags = 2;
+  // Shift: add to the selection instead of replacing it, where the native
+  // command reads the key.
+  bool additive = 3;
 }
 
 // One row of the game's command table (RFC 0001 appendix 8.3).

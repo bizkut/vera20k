@@ -418,14 +418,14 @@ fn sell_wall_command_for_cell(
         return None;
     }
     let local_owner_id = sim.interner().get(local_owner)?;
-    if crate::app::presentation::instances::cell_visibility_for_local_owner(
+    if crate::sim::seat_pick::cell_visibility_for_local_owner(
         Some(local_owner_id),
         Some(sim.fog()),
         rx,
         ry,
         ignore_visibility,
         sim.resolved_terrain(),
-    ) != crate::app::presentation::instances::CellVisibilityState::Visible
+    ) != crate::sim::seat_pick::CellVisibilityState::Visible
     {
         return None;
     }

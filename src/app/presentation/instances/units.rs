@@ -484,7 +484,7 @@ fn aircraft_body_offset_y(
     );
     #[cfg(not(feature = "phobos"))]
     let no_wobbles = object.is_dropship();
-    let delta = crate::render::locomotor_visual::fly_draw_point_y(
+    let delta = crate::sim::visual_position::fly_draw_point_y(
         frame, no_wobbles, taking_off, landing, height, base,
     ) as f32;
     delta + delta
@@ -831,7 +831,7 @@ pub(crate) fn unit_visitor<'a>(
                     || {
                         ignore_visibility
                             || local_owner_id.is_none_or(|viewer| {
-                                super::helpers::cell_revealed(
+                                crate::sim::seat_pick::cell_revealed(
                                     sim.fog(),
                                     viewer,
                                     (entity.position.rx(), entity.position.ry()),
@@ -3666,7 +3666,7 @@ fn harvest_arm_screen_position(
     let current = entity.body_facing_current(frame);
     // `MOVSX` takes the low word, so a heading from 0xF000 rounds up to north.
     let eighth = u16::from(crate::util::direction_tables::dir_from_facing16(current)) << 13;
-    crate::render::locomotor_visual::facing_step_screen_position(entity, eighth, 30)
+    crate::sim::visual_position::facing_step_screen_position(entity, eighth, 30)
 }
 
 /// Emit the harvest overlay sprite [`harvest_overlay`] selected (OREGATH.SHP,

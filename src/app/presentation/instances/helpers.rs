@@ -16,7 +16,6 @@ use crate::map::entities::EntityCategory;
 use crate::map::terrain;
 use crate::render::batch::DepthAxis;
 use crate::render::native_z;
-use crate::sim::components::Position;
 use crate::sim::intern::InternedId;
 use crate::sim::vision::FogState;
 use crate::ui::game_screen::GameScreen;
@@ -458,12 +457,6 @@ fn compose_tactical_screen_entity_encounter_order(
         .collect()
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CellVisibilityState {
-    Visible,
-    Shrouded,
-}
-
 /// Presentation buckets for retained native Display membership.
 /// Air and Top retain their distinct native Display vectors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -510,7 +503,7 @@ pub(crate) fn drawn_display_entities(
 /// gamemd's sort key is `renderCoords.X + renderCoords.Y` — the object's world
 /// position, with the Z component structurally absent from the sum, for every
 /// class that does not override the key. The row an entity is drawn at is not
-/// that row: `render::locomotor_visual` lifts the projection by the entity's
+/// that row: `sim::visual_position` lifts the projection by the entity's
 /// height first, 216 px for an aircraft at stock `FlightLevel=1500`. Feeding
 /// the drawn row into the depth key would sort that aircraft ~14 iso rows
 /// behind its own cell, where later ground objects cover it and the terrain
@@ -521,7 +514,7 @@ pub(crate) fn drawn_display_entities(
 /// row. Grounded infantry contribute zero lift, so their drawn and sort rows
 /// are identical.
 pub(crate) fn ground_sort_row(entity: &ObjectRecord, drawn_row_y: f32) -> f32 {
-    drawn_row_y + crate::render::locomotor_visual::height_lift_px(entity)
+    drawn_row_y + crate::sim::visual_position::height_lift_px(entity)
 }
 
 /// Compute depth for a sprite from screen position.
@@ -609,58 +602,6 @@ pub(crate) fn apply_shape_z_adjust(depth: f32, z_adjust_px: i32, world_height: f
     (depth + z_adjust_px as f32 / world_height.max(1.0)).clamp(0.001, 0.999)
 }
 
-/// Is `owner`'s object at `pos` shown to the local player? The one rule
-/// VERA's translucent fog and input picking (TypeSelect's screen stage,
-/// translucent pick concealment) share; callers keep their own
-/// full-visibility switch. Screen selection and the band preflight take no
-/// shroud test (`TacticalClass::AddSelectable @ 0x006D9EF0`).
-///
-/// Without a known local player everything is shown. The local player's
-/// allies, as its house counts them, always are (VERA's policy, with no native
-/// ally test). Anyone else's object needs an explored anchor cell no hostile
-/// gap covers; `current_sight_only` (translucent fog under FogOfWar) also
-/// needs the viewer's current sight there.
-pub(crate) fn object_shown_to_local_owner(
-    local_owner: Option<&str>,
-    local_owner_id: Option<InternedId>,
-    fog: &FogState,
-    alliances: &crate::map::houses::HouseAllianceMap,
-    pos: &Position,
-    owner: &str,
-    current_sight_only: bool,
-    terrain: Option<&crate::map::resolved_terrain::ResolvedTerrainGrid>,
-) -> bool {
-    let Some(local_owner) = local_owner else {
-        return true;
-    };
-    crate::map::houses::is_allied_with(alliances, local_owner, owner)
-        || fog.shows_objects_to(
-            local_owner_id.unwrap_or_default(),
-            pos.rx(),
-            pos.ry(),
-            current_sight_only,
-            terrain,
-        )
-}
-
-/// VERA's translucent fog removes the A buffer's native concealment, so what
-/// it used to black out must leave the draw plan instead. Terrain stays
-/// visible, but an enemy cell shows no object until the viewer actually sees
-/// it; friendly and allied objects always draw.
-pub(crate) fn translucent_fog_conceals_cell(
-    viewer: Option<InternedId>,
-    fog: Option<&FogState>,
-    rx: u16,
-    ry: u16,
-    fog_of_war: bool,
-    terrain: Option<&crate::map::resolved_terrain::ResolvedTerrainGrid>,
-) -> bool {
-    let (Some(viewer), Some(fog)) = (viewer, fog) else {
-        return false;
-    };
-    !fog.shows_objects_to(viewer, rx, ry, fog_of_war, terrain)
-}
-
 /// The local house VERA's translucent fog conceals other houses' unseen
 /// objects from, or `None` under the retail fog or full visibility. The draw
 /// plan and the tactical pickers ([`crate::app::input::entity_pick::presented`])
@@ -675,36 +616,6 @@ pub(crate) fn translucent_fog_viewer(
     }
     let name = crate::app::input::commands::preferred_local_owner_name(match_state)?;
     sim.interner().get(&name)
-}
-
-/// [`object_shown_to_local_owner`] as VERA's translucent fog applies it to
-/// one live object: everyone but the viewer's allies follows the viewer's
-/// sight at the anchor cell, current sight under FogOfWar.
-///
-/// Native draws such an object and lets the A buffer darken it: the IsFogged
-/// gates of `Tactical_ObjectRenderingLoop @ 0x006D8DB0` (`0x006D8FDA`,
-/// `0x006D920E`, `0x006D929F`, `0x006D965D`) call `MapClass::IsFogged @
-/// 0x005865E0`, which is `xor al, al; ret 4`. Its click stays pickable too:
-/// `DisplayClass::ProcessClickCoords @ 0x00692300` refuses the pick under
-/// FogOfWar (`0x006924A4..0x006924FA`) only for a fogged Building (`+0x6E7`)
-/// on the clicked cell, and otherwise asks that same stub.
-pub(crate) fn translucent_fog_conceals(
-    sim: &crate::sim::world::Simulation,
-    viewer: InternedId,
-    position: &Position,
-    owner: InternedId,
-) -> bool {
-    let interner = sim.interner();
-    !object_shown_to_local_owner(
-        Some(interner.resolve(viewer)),
-        Some(viewer),
-        sim.fog(),
-        sim.house_alliances().as_map(),
-        position,
-        interner.resolve(owner),
-        sim.session().game_options().fog_of_war,
-        sim.resolved_terrain(),
-    )
 }
 
 /// Enemy weapon projectiles and their trails are hidden under the same rule.
@@ -731,7 +642,7 @@ pub(crate) fn translucent_fog_conceals_bullet(
         return false;
     }
     let cell = lepton_cell(coord[0], coord[1]);
-    translucent_fog_conceals_cell(
+    crate::sim::seat_pick::translucent_fog_conceals_cell(
         viewer,
         Some(sim.fog()),
         cell.0,
@@ -773,51 +684,6 @@ pub(crate) fn is_superweapon_effect_anim(
             .weather_con_bolts
             .iter()
             .any(|anim| name.eq_ignore_ascii_case(anim))
-}
-
-pub(crate) fn cell_visibility_for_local_owner(
-    local_owner_id: Option<InternedId>,
-    fog: Option<&FogState>,
-    rx: u16,
-    ry: u16,
-    ignore_visibility: bool,
-    terrain: Option<&crate::map::resolved_terrain::ResolvedTerrainGrid>,
-) -> CellVisibilityState {
-    if ignore_visibility {
-        return CellVisibilityState::Visible;
-    }
-    let Some(local_owner_id) = local_owner_id else {
-        return CellVisibilityState::Visible;
-    };
-    let Some(fog) = fog else {
-        return CellVisibilityState::Visible;
-    };
-    let cells = terrain.map(crate::map::resolved_terrain::NativeCellQuery::isolated);
-    if cell_revealed(fog, local_owner_id, (rx, ry), cells.as_ref()) {
-        CellVisibilityState::Visible
-    } else {
-        CellVisibilityState::Shrouded
-    }
-}
-
-/// Read the viewer's shroud with the caller's cell query. A draw shares
-/// its isolated query (including its private Dummy) across visible objects.
-pub(super) fn cell_revealed(
-    fog: &FogState,
-    viewer: InternedId,
-    cell: (u16, u16),
-    cells: Option<&crate::map::resolved_terrain::NativeCellQuery<'_>>,
-) -> bool {
-    // Display::ProcessClickCoords69244C..692480 asks Map578080 for the
-    // clicked Cell centre's floor, then IsShrouded586360. The shroud lattice
-    // is flat: raw map coordinates reject visible high-ground targets.
-    // CellGetCoords486840 has the same floor input and no bridge-deck term.
-    // Executed suffix/Pick controls: spatial_oracle/click_shroud.json.
-    // Standard YR has FogOfWar=false; current sight is not an extra gate.
-    cells.map_or_else(
-        || fog.is_cell_revealed(viewer, cell.0, cell.1),
-        |cells| !crate::sim::vision::cell_is_shrouded(fog, cells, viewer, cell),
-    )
 }
 
 /// The battlefield every Display member is admitted in, in world pixels: its
@@ -1005,6 +871,8 @@ impl PassByWindow {
 
 #[cfg(all(test, tests_app_presentation_instances))]
 mod tests {
+    use crate::sim::components::Position;
+    use crate::sim::seat_pick::translucent_fog_conceals;
     use super::*;
     use crate::rules::locomotor_type::LocomotorKind;
     use crate::sim::game_entity::GameEntity;
@@ -1326,7 +1194,7 @@ mod tests {
         let enemy_entity = entity(enemy);
         let own_entity = entity(viewer);
         let conceal = |fog: &FogState, entity: &GameEntity, owner: &str, fog_of_war: bool| {
-            !object_shown_to_local_owner(
+            !crate::sim::seat_pick::object_shown_to_owner(
                 Some(viewer_name),
                 Some(viewer),
                 fog,
@@ -1343,7 +1211,7 @@ mod tests {
         assert!(conceal(&fog, &enemy_entity, "Soviet", false));
         assert!(conceal(&fog, &enemy_entity, "Soviet", true));
         assert!(!conceal(&fog, &own_entity, viewer_name, false));
-        assert!(translucent_fog_conceals_cell(
+        assert!(crate::sim::seat_pick::translucent_fog_conceals_cell(
             Some(viewer),
             Some(&fog),
             3,
@@ -1360,7 +1228,7 @@ mod tests {
         assert!(!explored.is_cell_visible(viewer, 3, 3));
         assert!(!conceal(&explored, &enemy_entity, "Soviet", false));
         assert!(conceal(&explored, &enemy_entity, "Soviet", true));
-        assert!(!translucent_fog_conceals_cell(
+        assert!(!crate::sim::seat_pick::translucent_fog_conceals_cell(
             Some(viewer),
             Some(&explored),
             3,
@@ -1368,7 +1236,7 @@ mod tests {
             false,
             None
         ));
-        assert!(translucent_fog_conceals_cell(
+        assert!(crate::sim::seat_pick::translucent_fog_conceals_cell(
             Some(viewer),
             Some(&explored),
             3,

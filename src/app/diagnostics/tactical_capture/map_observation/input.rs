@@ -173,7 +173,7 @@ pub(super) struct MapSelectionScopeObservation {
 impl MapSelectionScopeObservation {
     pub(super) fn capture(
         scope: &crate::app::types::TypeSelectInputState,
-        navigation: &crate::app::input::dispatch::selection_navigation::CategoryNavigation,
+        navigation: &crate::sim::seat_selection::CategoryNavigation,
     ) -> Self {
         let (mode, across_map, last_outcome_key) = scope.selection_scope_view();
         let (candidates, health, veterancy) = navigation.navigation_view();

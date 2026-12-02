@@ -10,85 +10,24 @@ use crate::app::match_runtime::state::MatchState;
 use crate::app::persistence::PersistenceState;
 use crate::app::process_assets::ProcessAssets;
 use crate::app::renderer_state::RendererState;
-use crate::app::types::CategoryNavigationKind;
+use crate::sim::seat_selection::CategoryNavigationKind;
 use crate::assets::csf_file::{CsfArg, format_csf};
 use crate::audio::sfx::SfxPlayer;
-use crate::map::entities::EntityCategory;
+#[cfg(all(test, tests_app_input_d_z))]
 use crate::sim::combat::health_category;
 
 #[cfg(all(test, tests_app_input_d_z))]
 #[path = "selection_navigation_tests.rs"]
 mod object_tests;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ObjectDirection {
-    Next,
-    Previous,
-}
-
-/// Display4AA2B0/4AA380 walk retained Ground/Air/Top vectors, reversing
-/// both the layer and member order for Previous. No navigation cache or sort.
-/// Sim-scale deviation: the simulation keeps Ground unordered
-/// (`DisplayLayers::submit`), so the walk visits Ground in that set's order
-/// (submission order until a removal swaps a member) rather than gamemd's
-/// roughly GetYSort-sorted vector.
-fn next_object(
-    sim: &crate::sim::world::Simulation,
-    rules: Option<&crate::rules::ruleset::RuleSet>,
-    anchor: Option<u64>,
-    direction: ObjectDirection,
-) -> Option<u64> {
-    use crate::sim::world::display_layers::DisplayLayer;
-    let layers = sim.display_layers();
-    let ids = layers
-        .members(DisplayLayer::GROUND)
-        .iter()
-        .chain(layers.members(DisplayLayer::AIR))
-        .chain(layers.members(DisplayLayer::TOP))
-        .copied();
-    let control = sim.control_projection();
-    let eligible = |id| {
-        let Some(entity) = sim.entities().get(id) else {
-            return false;
-        };
-        crate::app::input::entity_pick::is_local_player_selectable_object(
-            sim.interner(),
-            &control,
-            rules,
-            entity,
-        ) && crate::app::input::entity_pick::selection_dynamic_prefix(
-            entity,
-            sim.entities(),
-            rules,
-            Some(sim.interner()),
-        ) && rules.is_some_and(|rules| sim.object_is_selectable(id, rules))
-    };
-    match direction {
-        ObjectDirection::Next => after_anchor(ids, anchor, eligible),
-        ObjectDirection::Previous => after_anchor(ids.rev(), anchor, eligible),
-    }
-}
-
-fn after_anchor(
-    ids: impl Iterator<Item = u64>,
-    anchor: Option<u64>,
-    mut eligible: impl FnMut(u64) -> bool,
-) -> Option<u64> {
-    let mut first = None;
-    let mut passed_anchor = anchor.is_none();
-    for id in ids {
-        if !eligible(id) {
-            continue;
-        }
-        first.get_or_insert(id);
-        if passed_anchor {
-            return Some(id);
-        }
-        passed_anchor = anchor == Some(id);
-    }
-    // Missing and ineligible anchors wrap just like the final eligible member.
-    first
-}
+pub(super) use crate::sim::seat_selection::ObjectDirection;
+use crate::sim::seat_selection::next_object;
+#[cfg(all(test, tests_app_input_d_z))]
+pub(super) use crate::sim::seat_selection::{
+    CategoryNavigation, category_selection, combatant_selection, entity_navigation_category,
+};
+#[cfg(all(test, tests_app_input_d_z))]
+use crate::map::entities::EntityCategory;
 
 pub(super) fn execute_object_navigation(
     platform: &PlatformState,
@@ -119,9 +58,15 @@ pub(super) fn execute_object_navigation(
         &match_state.input.selection_order,
         match_state.input.selection_order_pending,
     );
+    let control = sim.control_projection();
+    let Some(viewer) = sim.session().current_house() else {
+        return;
+    };
     let Some(id) = next_object(
         sim,
+        viewer,
         crate::app::state::active_rules(frontend, match_state),
+        &control,
         current.first().copied(),
         direction,
     ) else {
@@ -156,95 +101,12 @@ pub(super) fn execute_object_navigation(
     // No selected-action-line timer start, Scenario draw or Detach in this path.
 }
 
-struct CombatantSelection {
-    mutation: SelectionMutation,
-    across_map: bool,
-}
-
 /// P732280, Health733380 and Y7336C0 share the A8B538 defeat guard:
 /// House4FC1B0..4FC205 sets it only for PlayerPtr; session52DA94 and
 /// cooperative setup5C38A8..5C3ABE clear it. The House defeat owner supplies
 /// this state; input keeps no competing defeat flag.
 pub(super) fn selection_navigation_allowed(sim: &crate::sim::world::Simulation) -> bool {
-    !sim.local_player_defeated()
-}
-
-/// P732280's local/alive collection precedes its combatant/dynamic screen
-/// preflight. Final ObjectSelect admission remains in the shared ledger;
-/// a refused Select can keep this call on-screen with no final members.
-fn combatant_selection(
-    sim: &crate::sim::world::Simulation,
-    rules: &crate::rules::ruleset::RuleSet,
-    screen_order: &[u64],
-    map_order: &[u64],
-    selected: &[u64],
-    replace: bool,
-    mut across_map: bool,
-) -> CombatantSelection {
-    let mut mutation = SelectionMutation {
-        clear: replace,
-        ..Default::default()
-    };
-    let control = sim.control_projection();
-    let player_owned = |owner| control.can_select(owner);
-    // Tactical6DA770 drops a lone non-player-controlled selection before
-    // testing the shared mode. Deselect clears Follow but retains that mode.
-    let dropped = selected.first().copied().filter(|id| {
-        selected.len() == 1
-            && sim
-                .entities()
-                .get(*id)
-                .is_some_and(|entity| !player_owned(entity.owner()))
-    });
-    if let Some(id) = dropped {
-        mutation.deselect.push(id);
-    }
-    // TypeSelect__AliveLocalOwnerPredicate732580 does not read Health,
-    // Limbo, discovery or in-playfield state. These are not N/M candidates.
-    let local_alive = |id: &u64| {
-        sim.entities()
-            .get(*id)
-            .is_some_and(|entity| entity.lifecycle.object_alive() && player_owned(entity.owner()))
-    };
-    // Final7325C0 calls the existing dynamic13C prefix (which refuses the
-    // offline latch +1C8) and Object138 owner.
-    let combatant = |id: &u64| {
-        sim.entities().get(*id).is_some_and(|entity| {
-            entity.category() != EntityCategory::Structure
-                && sim
-                    .interner()
-                    .object_type(entity.type_ref(), rules)
-                    .is_some_and(|object| object.is_selectable_combatant)
-                && crate::app::input::entity_pick::selection_dynamic_prefix(
-                    entity,
-                    sim.entities(),
-                    Some(rules),
-                    Some(sim.interner()),
-                )
-                && sim.object_is_selectable(*id, rules)
-        })
-    };
-    let screen: Vec<_> = if across_map {
-        Vec::new()
-    } else {
-        screen_order.iter().copied().filter(local_alive).collect()
-    };
-    if !across_map {
-        let selected: std::collections::HashSet<_> = selected.iter().copied().collect();
-        across_map = !screen
-            .iter()
-            .any(|id| combatant(id) && (dropped == Some(*id) || !selected.contains(id)));
-    }
-    let candidates = if across_map {
-        map_order.iter().copied().filter(local_alive).collect()
-    } else {
-        screen
-    };
-    mutation.select = candidates.into_iter().filter(combatant).collect();
-    CombatantSelection {
-        mutation,
-        across_map,
-    }
+    crate::sim::seat_selection::selection_navigation_allowed(sim)
 }
 
 pub(super) fn execute_combatant_selection(
@@ -278,9 +140,10 @@ pub(super) fn execute_combatant_selection(
             &match_state.input.selection_order,
             match_state.input.selection_order_pending,
         );
-        combatant_selection(
+        crate::sim::seat_selection::combatant_selection(
             sim,
             rules,
+            &sim.control_projection(),
             &crate::app::presentation::instances::tactical_screen_entity_encounter_order(
                 platform,
                 renderer,
@@ -313,11 +176,11 @@ pub(super) fn execute_combatant_selection(
         match_state.input.selection_order_pending,
     );
     let outcome = if selected.is_empty() {
-        crate::app::types::TypeSelectOutcome::Empty
+        crate::sim::seat_selection::TypeSelectOutcome::Empty
     } else if result.across_map {
-        crate::app::types::TypeSelectOutcome::Map
+        crate::sim::seat_selection::TypeSelectOutcome::Map
     } else {
-        crate::app::types::TypeSelectOutcome::Screen
+        crate::sim::seat_selection::TypeSelectOutcome::Screen
     };
     match_state
         .input
@@ -339,75 +202,6 @@ pub(super) fn execute_combatant_selection(
     );
 }
 
-#[derive(Debug, Default)]
-pub(crate) struct CategoryNavigation {
-    candidates: Vec<u64>,
-    // Original845560/845564 start at -1. None retains that sentinel without
-    // treating a forged continuing mode as a previously visited category.
-    health_category: Option<u8>,
-    veterancy_category: Option<u8>,
-}
-
-impl CategoryNavigation {
-    /// Original733160 scans backward and stable-erases one last match. It
-    /// changes neither category, selection mode nor the independent map byte.
-    pub(crate) fn pointer_expired(&mut self, id: u64) {
-        if let Some(index) = self
-            .candidates
-            .iter()
-            .rposition(|candidate| *candidate == id)
-        {
-            self.candidates.remove(index);
-        }
-    }
-
-    /// Read-only capture of the authoritative B0FE6C source and last categories.
-    pub(crate) fn navigation_view(&self) -> (&[u64], Option<u8>, Option<u8>) {
-        (
-            &self.candidates,
-            self.health_category,
-            self.veterancy_category,
-        )
-    }
-
-    fn category(&self, kind: CategoryNavigationKind) -> Option<u8> {
-        match kind {
-            CategoryNavigationKind::Health => self.health_category,
-            CategoryNavigationKind::Veterancy => self.veterancy_category,
-        }
-    }
-
-    fn record_category(&mut self, kind: CategoryNavigationKind, category: u8) {
-        debug_assert!(category < 3);
-        match kind {
-            CategoryNavigationKind::Health => self.health_category = Some(category),
-            CategoryNavigationKind::Veterancy => self.veterancy_category = Some(category),
-        }
-    }
-
-    /// Fresh entry snapshots before clearing and starts at critical/elite
-    /// even with Shift. Continuing taps retain the vector and advance only
-    /// this command's category. The caller records it after feedback.
-    fn prepare(
-        &mut self,
-        kind: CategoryNavigationKind,
-        continuing: bool,
-        selected: Vec<u64>,
-        visible: Vec<u64>,
-    ) -> u8 {
-        if continuing {
-            self.category(kind).map_or(0, |category| (category + 1) % 3)
-        } else {
-            self.candidates = if selected.is_empty() {
-                visible
-            } else {
-                selected
-            };
-            0
-        }
-    }
-}
-
 /// ClearScene6853D8..685408 destroys outgoing objects: Unit735892,
 /// Infantry517E75 and Building43BD67 dispatch7258D0 ->733160. Retire their
 /// pointer candidates even when incoming objects reuse the same stable IDs.
@@ -416,7 +210,7 @@ impl CategoryNavigation {
 /// saved CurrentObjects vector replaces the outgoing selection ledger later.
 /// Body/caller evidence and executed expiry: input_oracle/selection_navigation.
 pub(crate) fn reset_for_world_replacement(input: &mut crate::app::input::state::MatchInputState) {
-    input.category_navigation.candidates.clear();
+    input.category_navigation.clear();
     input.selection_order.clear();
     input.selection_order_pending = false;
     // The committed ledger named the outgoing world's objects.
@@ -432,92 +226,6 @@ fn category_key(kind: CategoryNavigationKind, category: u8) -> &'static str {
         (CategoryNavigationKind::Veterancy, 1) => "MSG:Veteran",
         (CategoryNavigationKind::Veterancy, _) => "MSG:LittleExperience",
     }
-}
-
-fn entity_navigation_category(
-    sim: &crate::sim::world::Simulation,
-    rules: &crate::rules::ruleset::RuleSet,
-    id: u64,
-    kind: CategoryNavigationKind,
-) -> Option<u8> {
-    let entity = sim.entities().get(id)?;
-    match kind {
-        CategoryNavigationKind::Health => {
-            let object = sim.interner().object_type(entity.type_ref(), rules)?;
-            Some(health_category(
-                entity.health.current(),
-                object.strength,
-                rules.general.condition_red,
-                rules.general.condition_yellow,
-            ))
-        }
-        // Y7336C0 calls750030 on live raw+150, never the announced-rank cache.
-        CategoryNavigationKind::Veterancy => {
-            Some(crate::sim::combat::veterancy::veterancy_level(entity.veterancy.raw()) as u8)
-        }
-    }
-}
-
-struct CategorySelection {
-    mutation: SelectionMutation,
-    category: u8,
-    has_candidates: bool,
-}
-
-fn category_selection(
-    sim: &crate::sim::world::Simulation,
-    rules: &crate::rules::ruleset::RuleSet,
-    navigation: &mut CategoryNavigation,
-    mode: &crate::app::types::TypeSelectInputState,
-    kind: CategoryNavigationKind,
-    screen_order: &[u64],
-    selected: Vec<u64>,
-    replace: bool,
-) -> Option<CategorySelection> {
-    if !selection_navigation_allowed(sim) {
-        return None;
-    }
-    let continuing = mode.category_navigation_continues(kind);
-    // Rust's typed GameEntity store represents the Techno abstract bit. The
-    // selected source732050 has no Alive/owner/building gate. Screen731F70
-    // applies7335F0 only when that selected source is empty.
-    let selected: Vec<_> = selected
-        .into_iter()
-        .filter(|id| sim.entities().contains(*id))
-        .collect();
-    let control = sim.control_projection();
-    let visible = if !continuing && selected.is_empty() {
-        screen_order
-            .iter()
-            .copied()
-            .filter(|id| {
-                sim.entities().get(*id).is_some_and(|entity| {
-                    entity.lifecycle.object_alive()
-                        && entity.category() != EntityCategory::Structure
-                        && control.can_select(entity.owner())
-                })
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
-    let category = navigation.prepare(kind, continuing, selected, visible);
-    let has_candidates = !navigation.candidates.is_empty();
-    let mutation = SelectionMutation {
-        clear: !continuing || replace,
-        select: navigation
-            .candidates
-            .iter()
-            .copied()
-            .filter(|id| entity_navigation_category(sim, rules, *id, kind) == Some(category))
-            .collect(),
-        ..Default::default()
-    };
-    Some(CategorySelection {
-        mutation,
-        category,
-        has_candidates,
-    })
 }
 
 pub(super) fn execute_category_navigation(
@@ -568,12 +276,13 @@ pub(super) fn execute_category_navigation(
         let runtime = match_state.sim_runtime.runtime().unwrap();
         let rules = &runtime.resources.rules;
         let input = &mut match_state.input;
-        category_selection(
+        crate::sim::seat_selection::category_selection(
             &runtime.simulation,
             rules,
+            &runtime.simulation.control_projection(),
             &mut input.category_navigation,
-            &input.type_select,
             kind,
+            input.type_select.category_navigation_continues(kind),
             &screen,
             current,
             !input.hotkey_modifiers.shift_key(),
@@ -608,7 +317,7 @@ pub(super) fn execute_category_navigation(
     let sim = &match_state.sim_runtime.runtime().unwrap().simulation;
     let rules = crate::app::state::active_rules(frontend, match_state).unwrap();
     let mixed = selected.iter().any(|id| {
-        entity_navigation_category(sim, rules, *id, kind)
+        crate::sim::seat_selection::entity_navigation_category(sim, rules, *id, kind)
             .is_some_and(|category| category != result.category)
     });
     let label = process_assets.csf_text(if mixed {

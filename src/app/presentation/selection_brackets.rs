@@ -160,7 +160,7 @@ pub(crate) fn build_selection_bracket_lines(
             // `air_movement::queried_flight_height` (GetHeight), captured.
             let center = e.hud.get_coords;
             let color = palette[usize::from(e.place.flight_height < -4)];
-            let correction = crate::render::locomotor_visual::building_terrain_correction(
+            let correction = crate::sim::visual_position::building_terrain_correction(
                 i32::from(e.position.z() as i8),
             );
             let mut lines = building_bracket_lines(

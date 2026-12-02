@@ -296,6 +296,12 @@ struct SeatBook {
     chat: Vec<proto::ChatMessage>,
     /// How much chat this seat sent in the current window.
     chat_sent: ChatWindow,
+    /// InterfaceOptions.raw_affects_selection: the admitted units of a raw
+    /// order become this seat's selection (RFC 0002 section 8, "Selection").
+    raw_affects_selection: bool,
+    /// The seat's own selection. UI/API state, never the shared simulation's
+    /// local byte and never a command.
+    selection: vera20k_core::sim::seat_selection::SeatSelection,
 }
 
 /// One seat of a match: the house a connection plays and its bookkeeping. A
@@ -1556,6 +1562,12 @@ impl Session {
                 }),
             ));
         }
+        // Interface options belong to the successful join: a refused one
+        // changes nothing, and an absent interface is the default.
+        game.seats[index].book.raw_affects_selection = request
+            .interface
+            .as_ref()
+            .is_some_and(|interface| interface.raw_affects_selection);
         // A lockstep match starts when every participant has joined; a join
         // before that parks until the last one does. A Skirmish's one seat
         // always starts it, and a match with no participant is already
@@ -1849,12 +1861,21 @@ impl Session {
             .map(|&position| request.actions[position].clone())
             .collect();
         let staged_commands = game.seats[index].book.ledger.staged_command_count();
-        let checked = raw::act::check_actions_with_staged(
-            &game.scenario,
-            player_id,
-            &raw_actions,
-            staged_commands,
-        );
+        // A chat refusal rejects the whole batch before commands are checked;
+        // checking would otherwise commit a draft selection the batch never
+        // admitted.
+        let checked = if refused.is_none() {
+            raw::act::check_actions_with_options(
+                &game.scenario,
+                player_id,
+                &raw_actions,
+                staged_commands,
+                game.seats[index].book.raw_affects_selection,
+                &mut game.seats[index].book.selection,
+            )
+        } else {
+            Ok(Vec::new())
+        };
         if refused.is_none()
             && let Err(raw_results) = &checked
         {
@@ -3952,6 +3973,7 @@ mod tests {
         assert_eq!(session.status(), proto::Status::InitGame);
         let join = request::Request::JoinGame(proto::RequestJoinGame {
             seat_token: created.seat_tokens[0].clone(),
+            interface: None,
         });
         let Some(response::Response::JoinGame(joined)) = send(session, false, join).response else {
             panic!("join_game was refused");
@@ -4065,6 +4087,7 @@ mod tests {
             };
             let join = request::Request::JoinGame(proto::RequestJoinGame {
                 seat_token: created.seat_tokens[0].clone(),
+                interface: None,
             });
             send(&mut session, false, join);
             // The step asks for more frames than the limit leaves.
@@ -4167,6 +4190,7 @@ mod tests {
             };
             let join = request::Request::JoinGame(proto::RequestJoinGame {
                 seat_token: created.seat_tokens[0].clone(),
+                interface: None,
             });
             send(&mut session, false, join);
             let sealed_at = step(&mut session, 10);
@@ -4376,6 +4400,62 @@ mod tests {
         });
     }
 
+    #[test]
+    #[ignore = "requires the retail install: creates a stock match"]
+    fn join_interface_options_apply_only_on_success() {
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            let request::Request::CreateGame(create) = skirmish(12) else {
+                unreachable!()
+            };
+            let Some(response::Response::CreateGame(created)) =
+                send(&mut session, true, request::Request::CreateGame(create)).response
+            else {
+                panic!("create_game was refused");
+            };
+            let token = created.seat_tokens[0].clone();
+            let join = |interface| {
+                request::Request::JoinGame(proto::RequestJoinGame {
+                    seat_token: token.clone(),
+                    interface,
+                })
+            };
+            let joined = send(
+                &mut session,
+                false,
+                join(Some(proto::InterfaceOptions {
+                    raw_affects_selection: true,
+                })),
+            );
+            assert!(matches!(joined.response, Some(response::Response::JoinGame(_))));
+            assert!(session.game.as_ref().unwrap().seats[0].book.raw_affects_selection);
+            // A refused join leaves the option alone: connection 2 finds the
+            // seat taken and carries no interface.
+            let refused = session.handle(
+                2,
+                false,
+                proto::Request {
+                    id: 8,
+                    request: Some(join(None)),
+                },
+            );
+            assert!(matches!(refused, Handled::Reply(_)));
+            assert!(session.game.as_ref().unwrap().seats[0].book.raw_affects_selection);
+            // A successful rejoin with no interface is the default (off).
+            session.game.as_mut().unwrap().seats[0].connection = None;
+            let rejoined = session.handle(
+                2,
+                false,
+                proto::Request {
+                    id: 9,
+                    request: Some(join(None)),
+                },
+            );
+            assert!(matches!(rejoined, Handled::Reply(_)));
+            assert!(!session.game.as_ref().unwrap().seats[0].book.raw_affects_selection);
+        });
+    }
+
     /// `checkpoint_test` (RFC 0002 QA plan): a quick save taken with a
     /// delayed order in flight and a debug-created unit's events not yet
     /// delivered continues exactly: after `quick_load`, the same steps reach
@@ -4400,6 +4480,7 @@ mod tests {
             };
             let join = request::Request::JoinGame(proto::RequestJoinGame {
                 seat_token: created.seat_tokens[0].clone(),
+                interface: None,
             });
             let Some(response::Response::JoinGame(joined)) =
                 send(&mut session, false, join).response
@@ -4530,6 +4611,7 @@ mod tests {
             assert_eq!(created.error_details, "");
             let join = request::Request::JoinGame(proto::RequestJoinGame {
                 seat_token: created.seat_tokens[0].clone(),
+                interface: None,
             });
             let Some(response::Response::JoinGame(joined)) =
                 send(&mut session, false, join).response
@@ -4735,6 +4817,7 @@ mod tests {
                 false,
                 request::Request::JoinGame(proto::RequestJoinGame {
                     seat_token: created.seat_tokens[0].clone(),
+                    interface: None,
                 }),
             );
             assert_eq!(step(&mut session, 2), 2);
@@ -4919,6 +5002,7 @@ mod tests {
                 false,
                 request::Request::JoinGame(proto::RequestJoinGame {
                     seat_token: created.seat_tokens[0].clone(),
+                    interface: None,
                 }),
             );
             assert_eq!(cost(&mut session), 777);
@@ -5109,6 +5193,7 @@ mod tests {
             };
             let join = request::Request::JoinGame(proto::RequestJoinGame {
                 seat_token: created.seat_tokens[0].clone(),
+                interface: None,
             });
             let Some(response::Response::JoinGame(joined)) =
                 send(&mut session, false, join).response
@@ -5439,6 +5524,7 @@ mod tests {
             id: 21,
             request: Some(request::Request::JoinGame(proto::RequestJoinGame {
                 seat_token: token.to_owned(),
+                interface: None,
             })),
         };
         match session.handle(connection, false, request) {
@@ -5469,6 +5555,7 @@ mod tests {
             id: 21,
             request: Some(request::Request::JoinGame(proto::RequestJoinGame {
                 seat_token: created.seat_tokens[0].clone(),
+                interface: None,
             })),
         };
         let Handled::AwaitJoin {
@@ -5568,6 +5655,35 @@ mod tests {
             })
             .unwrap_or_else(|| panic!("player {player_id} starts with its MCV"))
             .tag
+    }
+
+    /// Select exactly one seat object by tag, as the seat interface action.
+    fn select_on(session: &mut Session, connection: ConnId, action_id: u32, tag: u64) {
+        let request = proto::Request {
+            id: 24,
+            request: Some(request::Request::Action(proto::RequestAction {
+                actions: vec![proto::Action {
+                    action_id,
+                    action: Some(proto::action::Action::Selection(proto::ActionSelection {
+                        kind: proto::action_selection::Kind::Tags as i32,
+                        unit_tags: vec![tag],
+                        additive: false,
+                    })),
+                }],
+            })),
+        };
+        let Handled::Reply(response) = session.handle(connection, false, request) else {
+            panic!("a selection action does not park");
+        };
+        let Some(response::Response::Action(answer)) = response.response else {
+            panic!("no action answer");
+        };
+        assert_eq!(
+            answer.result[0].code,
+            proto::ActionResultCode::ActionResultSuccess as i32,
+            "{}",
+            answer.result[0].details
+        );
     }
 
     fn deploy_on(session: &mut Session, connection: ConnId, player_id: u32, action_id: u32) {
@@ -5692,6 +5808,49 @@ mod tests {
             assert!(observed_a.action_errors.is_empty());
             assert!(observed_b.action_errors.is_empty());
             assert_eq!(parked_step(&mut session, a), Some(4));
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the retail install: plays two seats of a stock map"]
+    fn lockstep_seats_keep_separate_selections() {
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            let created = create_lockstep(&mut session, 21, 3, None);
+            let (a, b) = join_two(&mut session, &created);
+            let mcv_a = seat_mcv(&observe_on(&mut session, SEAT_A), a);
+            let mcv_b = seat_mcv(&observe_on(&mut session, SEAT_B), b);
+            select_on(&mut session, SEAT_A, 51, mcv_a);
+            select_on(&mut session, SEAT_B, 52, mcv_b);
+            {
+                let game = session.game.as_ref().unwrap();
+                assert_eq!(game.seats[0].book.selection.ordered(), &[mcv_a]);
+                assert_eq!(game.seats[1].book.selection.ordered(), &[mcv_b]);
+                assert!(
+                    !game
+                        .scenario
+                        .sim()
+                        .entities()
+                        .values()
+                        .any(|entity| entity.seldom.selection.is_selected()),
+                    "a seat's selection never writes the shared local byte"
+                );
+            }
+            // Step both seats so an old Command::Select adapter would have
+            // executed and drained the other seat's shared bits.
+            let _ = step_on(&mut session, SEAT_A, 1);
+            let _ = step_on(&mut session, SEAT_B, 1);
+            let game = session.game.as_ref().unwrap();
+            assert_eq!(game.seats[0].book.selection.ordered(), &[mcv_a]);
+            assert_eq!(game.seats[1].book.selection.ordered(), &[mcv_b]);
+            assert!(
+                !game
+                    .scenario
+                    .sim()
+                    .entities()
+                    .values()
+                    .any(|entity| entity.seldom.selection.is_selected())
+            );
         });
     }
 
@@ -6108,6 +6267,7 @@ mod tests {
                 id: 40,
                 request: Some(request::Request::JoinGame(proto::RequestJoinGame {
                     seat_token: token.to_owned(),
+                    interface: None,
                 })),
             };
             let Handled::AwaitJoin {
@@ -6158,6 +6318,7 @@ mod tests {
                 id: 41,
                 request: Some(request::Request::JoinGame(proto::RequestJoinGame {
                     seat_token: token.to_owned(),
+                    interface: None,
                 })),
             };
             let Handled::AwaitJoin {
@@ -6496,6 +6657,7 @@ mod tests {
             id: 25,
             request: Some(request::Request::JoinGame(proto::RequestJoinGame {
                 seat_token: token.to_owned(),
+                interface: None,
             })),
         };
         let Handled::Reply(response) = session.handle(connection, false, request) else {

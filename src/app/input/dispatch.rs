@@ -18,7 +18,7 @@ use crate::app::frontend::state::FrontendState;
 use crate::app::input::commands::{place_ready_building_at_cell, preferred_local_owner_name};
 use crate::app::input::context_order::{ContextClick, ContextOrderTarget, try_queue_context_order};
 use crate::app::input::entity_pick::{
-    SelectionMutation, compute_box_selection_snapshot_with_playfield,
+    compute_box_selection_snapshot_with_playfield,
     compute_click_selection_snapshot_with_playfield,
     compute_double_click_type_select_with_playfield,
     compute_type_select_box_mutation_with_playfield,
@@ -26,6 +26,7 @@ use crate::app::input::entity_pick::{
     pick_entity_at_point,
 };
 use crate::app::input::precedence::{ModalPage, modal_page};
+use crate::sim::seat_selection::SelectionMutation;
 use crate::app::input::state::MatchInputState;
 use crate::app::match_runtime::state::MatchState;
 use crate::app::persistence::options_profile::RetailOptionsProfile;
@@ -96,9 +97,11 @@ pub(crate) use selection::{
 use selection::{apply_selection_action_line_policy, apply_selection_mutation};
 #[cfg(all(test, tests_app_input_d_z))]
 use selection::{
-    apply_selection_action_line_policy_at_frame, insert_selected_id_by_role, logic_selects,
-    reconcile_selection_order_for_sim, resolve_selection_mutation, selection_voice_recipients,
+    apply_selection_action_line_policy_at_frame, logic_selects,
+    reconcile_selection_order_for_sim, selection_voice_recipients,
 };
+#[cfg(all(test, tests_app_input_d_z))]
+pub(crate) use crate::sim::seat_selection::{insert_selected_id_by_role, resolve_selection_mutation};
 pub(super) use sidebar::local_has_manageable_building;
 #[cfg(test)]
 pub(crate) use sidebar::wheel_action;

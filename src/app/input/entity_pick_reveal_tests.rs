@@ -79,7 +79,7 @@ fn native_click_shroud_controls_match_cursor_and_both_object_pickers() {
             entity.lifecycle.set_in_limbo_for_test(false);
             assert!(!entity.seldom.discovery.discovered_by_current_house());
             let (sx, sy) =
-                crate::render::locomotor_visual::ground_screen_position(&entity.position);
+                crate::sim::visual_position::ground_screen_position(&entity.position);
             sim.entities_mut_for_test().insert(entity);
             sim.resubmit_entity_display_for_test(1);
             // Use the same retained Display owner as the production Click arm.
@@ -115,7 +115,7 @@ fn native_click_shroud_controls_match_cursor_and_both_object_pickers() {
                 expected_cell
             );
             let expected = row["picked_target"].as_bool().unwrap().then_some(1);
-            let visible = crate::app::presentation::instances::cell_visibility_for_local_owner(
+            let visible = crate::sim::seat_pick::cell_visibility_for_local_owner(
                 Some(player),
                 Some(sim.fog()),
                 20,
@@ -124,7 +124,7 @@ fn native_click_shroud_controls_match_cursor_and_both_object_pickers() {
                 Some(terrain),
             );
             assert_eq!(
-                visible == crate::app::presentation::instances::CellVisibilityState::Visible,
+                visible == crate::sim::seat_pick::CellVisibilityState::Visible,
                 !row["shrouded"].as_bool().unwrap(),
                 "{}",
                 row["name"]
@@ -233,7 +233,7 @@ fn sov01_trigger_revealed_hill_bunkers_can_be_targeted_without_tank_sight() {
         let target = sim.entities().get(id).unwrap();
         let point = crate::sim::movement::ground_pose::position_world_coord(&target.position);
         let shrouded = crate::sim::vision::point_is_shrouded(sim.fog(), &cells, viewer, point);
-        let (sx, sy) = crate::render::locomotor_visual::ground_screen_position(&target.position);
+        let (sx, sy) = crate::sim::visual_position::ground_screen_position(&target.position);
         let hover = hover_target_at_point(&*sim, sx, sy, &viewer_name, false);
         println!(
             "target={} cell=({}, {}) z={} raw_mapped={} native_shrouded={shrouded} hover={hover:?}",

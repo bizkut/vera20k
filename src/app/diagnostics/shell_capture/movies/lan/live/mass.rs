@@ -571,7 +571,7 @@ fn local_combatants(frontend: &FrontendState, match_state: &MatchState) -> Resul
                     .interner()
                     .object_type(entity.type_ref(), rules)
                     .is_some_and(|object| object.is_selectable_combatant)
-                && crate::app::input::entity_pick::selection_dynamic_prefix(
+                && crate::sim::seat_pick::selection_dynamic_prefix(
                     entity,
                     sim.entities(),
                     Some(rules),

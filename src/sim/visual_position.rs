@@ -58,8 +58,8 @@
 //! exception's whole content.
 //!
 //! ## Dependency rules
-//! - Part of render/ — reads sim/ state read-only and writes none of it.
-//! - sim/ NEVER depends on render/, so nothing here may be called from sim/.
+//! - Part of sim/visual_position — reads object state read-only and writes none of it.
+//! - Moved here from render/locomotor_visual.rs for headless picking (RFC 0002 E10).
 
 use crate::map::entities::EntityCategory;
 use crate::sim::components::Position;
@@ -92,14 +92,14 @@ impl Placed for crate::sim::game_entity::GameEntity {
 static HIGH_TERRAIN_BUILDING_LIFT: AtomicBool = AtomicBool::new(false);
 
 /// Installs the player's `high_terrain_building_lift` choice.
-pub(crate) fn set_high_terrain_building_lift(on: bool) {
+pub fn set_high_terrain_building_lift(on: bool) {
     HIGH_TERRAIN_BUILDING_LIFT.store(on, Ordering::Relaxed);
 }
 
 /// Extra upward shift of a building on terrain `level`, in pixels: 0 as
 /// gamemd draws it, or [`vera_building_terrain_lift`] when the player turns
 /// on `high_terrain_building_lift`.
-pub(crate) fn building_terrain_correction(level: i32) -> i32 {
+pub fn building_terrain_correction(level: i32) -> i32 {
     if HIGH_TERRAIN_BUILDING_LIFT.load(Ordering::Relaxed) {
         vera_building_terrain_lift(level)
     } else {
@@ -118,7 +118,7 @@ fn vera_building_terrain_lift(level: i32) -> i32 {
     if !(15..=i32::from(i8::MAX)).contains(&level) {
         return 0;
     }
-    level * crate::render::native_z::HEIGHT_LEVEL_PX
+    level * crate::map::terrain::HEIGHT_STEP as i32
         - crate::util::native_x87::adjust_for_z_standard(
             level * crate::util::lepton::GROUND_LEVEL_HEIGHT_LEPTONS,
         )
@@ -207,7 +207,7 @@ pub fn facing_step_screen_position(
 /// `no_wobbles` is the value original 4CF8B1 branches on. Retail reads
 /// `TechnoType+C95` (`IsDropship`) there; a Phobos build feeds the resolved
 /// `FlyNoWobbles` value instead, so the flag and not the type field decides.
-pub(crate) fn fly_draw_point_y(
+pub fn fly_draw_point_y(
     frame: u32,
     no_wobbles: bool,
     taking_off: bool,
@@ -313,7 +313,7 @@ fn z_free_screen_position(position: &crate::sim::components::Position) -> (f32, 
     )
 }
 
-#[cfg(all(test, tests_render_a_r))]
+#[cfg(all(test, tests_sim_t_z))]
 mod tests {
     use super::*;
     use crate::map::entities::EntityCategory;

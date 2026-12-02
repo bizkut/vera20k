@@ -225,6 +225,6 @@ fn campaign_type_select_gathers_a_player_controlled_houses_units() {
     let (mut sim, houses) = world(true, false);
     spawn_mobile(&mut sim, 4, 16, 10, houses.player_controlled, "E2");
     let tap = type_select_tap(&sim, &[2]);
-    assert_eq!(tap.outcome, crate::app::types::TypeSelectOutcome::Screen);
+    assert_eq!(tap.outcome, crate::sim::seat_selection::TypeSelectOutcome::Screen);
     assert_eq!(tap.mutation.select, vec![2, 4]);
 }

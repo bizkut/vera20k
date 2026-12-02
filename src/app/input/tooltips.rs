@@ -1515,7 +1515,7 @@ mod tests {
             owner == viewer
         );
         assert!(!entity.cloak().is_some_and(|cloak| cloak.is_fully_cloaked()));
-        let world = crate::render::locomotor_visual::screen_position(
+        let world = crate::sim::visual_position::screen_position(
             sim.entities().get(entity_id).unwrap(),
         );
 

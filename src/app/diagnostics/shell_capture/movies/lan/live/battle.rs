@@ -2,7 +2,7 @@
 //! mutates the simulation, fabricates a peer command, or advances a frame.
 
 use super::*;
-use crate::app::input::entity_pick::PickSource;
+use crate::sim::seat_pick::PickSource;
 use crate::app::input::hotkeys::{self, HotkeyCommand, HotkeyResolution};
 use crate::app::input::{commands, dispatch, keyboard};
 use crate::app::match_runtime::sim_host::SimWrite;
@@ -3178,7 +3178,7 @@ pub(super) struct LatencyInput {
 /// Use the same presented-world picker as the physical click. Terrain
 /// passability alone cannot rule out selecting a friendly object.
 fn empty_ground_point(
-    world: impl crate::app::input::entity_pick::PickWorld,
+    world: impl crate::sim::seat_pick::PickWorld,
     point: (f32, f32),
     owner: &str,
 ) -> bool {
@@ -4144,7 +4144,7 @@ mod identity_tests {
         );
         unit.lifecycle.set_object_alive_for_test(true);
         unit.lifecycle.set_in_limbo_for_test(false);
-        let point = crate::render::locomotor_visual::screen_position(&unit);
+        let point = crate::sim::visual_position::screen_position(&unit);
         sim.entities_mut_for_test().insert(unit);
         sim.resubmit_entity_display_for_test(7);
         assert!(!empty_ground_point(&sim, point, "Human"));

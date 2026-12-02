@@ -6,7 +6,7 @@
 //!
 //! ## Design notes
 //! - Position stores isometric cell coords only. Where an entity is *drawn* is
-//!   `render::locomotor_visual`'s business, derived on read — sim/ writes no
+//!   `sim::visual_position`'s business, derived on read — sim/ writes no
 //!   screen coordinates.
 //!
 //! ## Dependency rules

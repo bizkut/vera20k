@@ -135,6 +135,16 @@ def smart_action(unit_tags: Iterable[int], *,
                   fallback_cell=fallback_cell, ctrl=ctrl, shift=shift, alt=alt)
 
 
+def selection_action(kind: int, *, unit_tags: Iterable[int] = (),
+                     additive: bool = False) -> raw_pb2.ActionSelection:
+    """Build a seat-interface selection action for `RemoteController.actions`.
+
+    `kind` is `raw_pb2.ActionSelection.KIND_*`; only `KIND_TAGS` reads
+    `unit_tags`, and `additive` is Shift."""
+    return raw_pb2.ActionSelection(
+        kind=kind, unit_tags=list(unit_tags), additive=additive)
+
+
 def cursor_query(unit_tags: Iterable[int], *,
                  cell: tuple[int, int] | raw_pb2.CellPoint | None = None,
                  unit_tag: int | None = None,
@@ -267,10 +277,15 @@ class RemoteController:
         return _check_error(self._client.send(create_game=request), 'create_game')
 
     @valid_status(pb.STATUS_INIT_GAME, pb.STATUS_IN_GAME, pb.STATUS_ENDED)
-    def join_game(self, seat_token: str) -> pb.ResponseJoinGame:
+    def join_game(self, seat_token: str, *,
+                  interface: pb.InterfaceOptions | None = None
+                  ) -> pb.ResponseJoinGame:
         """Join a seat, or with `ResponseCreateGame.observer_token` as an
-        observer, which owns no house and never votes."""
+        observer, which owns no house and never votes. `interface` carries the
+        seat's interface options (`raw_affects_selection`)."""
         request = pb.RequestJoinGame(seat_token=seat_token)
+        if interface is not None:
+            request.interface.CopyFrom(interface)
         return _check_error(self._client.send(join_game=request), 'join_game')
 
     @valid_status(pb.STATUS_INIT_GAME, pb.STATUS_IN_GAME, pb.STATUS_ENDED)
@@ -357,6 +372,12 @@ class RemoteController:
               action_id: int = 0) -> raw_pb2.ResponseAction:
         """Stage a context click with its client-chosen action id."""
         return self.actions([raw_pb2.Action(action_id=action_id, smart=click)])
+
+    def select(self, selection: raw_pb2.ActionSelection, *,
+               action_id: int = 0) -> raw_pb2.ResponseAction:
+        """Stage a seat-interface selection action."""
+        return self.actions([
+            raw_pb2.Action(action_id=action_id, selection=selection)])
 
     def chat(self, message: str, *, scope: int = raw_pb2.CHAT_SCOPE_EVERYONE,
              player_id: int | None = None,

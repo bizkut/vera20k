@@ -1213,7 +1213,7 @@ fn opening_observation(
                 "id": entity.stable_id(), "type": name,
                 "cell": [entity.position.rx(), entity.position.ry()],
                 "world_z": entity.position.exact_z_leptons(),
-                "anchor": crate::render::locomotor_visual::screen_position(entity),
+                "anchor": crate::sim::visual_position::screen_position(entity),
                 "voxel": entity.is_voxel(),
                 "display_layer": sim.display_layers().layer_of(entity.stable_id()).map(|layer| layer.index()),
                 "crashing": entity.crash.is_crashing(),

@@ -60,7 +60,6 @@ impl ActionLedger {
             .sum()
     }
 
-
     /// Keep a batch checked at issue until the seat's next step.
     pub(crate) fn stage(&mut self, actions: Vec<CheckedAction>, frame: u64, record: bool) {
         for action in actions {
@@ -102,6 +101,9 @@ impl ActionLedger {
             // A context click can be consumed without producing an order.
             // Other commandless actions are refused rather than kept in flight.
             if checked.commands.is_empty() {
+                if checked.no_commands_ok {
+                    continue;
+                }
                 if matches!(checked.action.action, Some(proto::action::Action::Smart(_))) {
                     self.pending_clicks
                         .push((execute_tick, checked.action, track_index));
@@ -323,6 +325,33 @@ mod tests {
     }
 
     #[test]
+    fn a_commandless_no_op_selection_seals_without_an_error() {
+        let house = InternedId::from_index(3);
+        let mut ledger = ActionLedger::default();
+        ledger.stage(
+            vec![CheckedAction {
+                action: proto::Action {
+                    action_id: 9,
+                    action: Some(proto::action::Action::Selection(proto::ActionSelection {
+                        kind: proto::action_selection::Kind::Next as i32,
+                        ..Default::default()
+                    })),
+                },
+                units: Vec::new(),
+                commands: Vec::new(),
+                no_commands_ok: true,
+            }],
+            0,
+            false,
+        );
+        assert!(ledger.seal(house, 9, 0, 1).is_empty());
+        ledger.after_frame(9);
+        let (executed, errors) = ledger.take_report();
+        assert!(errors.is_empty(), "a navigation no-op reports no refusal");
+        assert!(executed.is_empty());
+    }
+
+    #[test]
     fn a_group_move_the_game_spreads_is_reported_executed_for_every_member() {
         let house = InternedId::from_index(3);
         let mut ledger = ActionLedger::default();
@@ -334,6 +363,7 @@ mod tests {
                 },
                 units: vec![11, 12],
                 commands: vec![move_to(11, 40), move_to(12, 40)],
+                no_commands_ok: false,
             }],
             0,
             false,
@@ -356,14 +386,19 @@ mod tests {
     fn smart_click_without_commands_is_reported_once_without_an_error() {
         let house = InternedId::from_index(3);
         let mut ledger = ActionLedger::default();
-        ledger.stage(vec![CheckedAction {
-            action: proto::Action {
-                action_id: 7,
-                action: Some(proto::action::Action::Smart(proto::ActionSmart::default())),
-            },
-            units: vec![11],
-            commands: Vec::new(),
-        }], 0, true);
+        ledger.stage(
+            vec![CheckedAction {
+                action: proto::Action {
+                    action_id: 7,
+                    action: Some(proto::action::Action::Smart(proto::ActionSmart::default())),
+                },
+                units: vec![11],
+                commands: Vec::new(),
+                no_commands_ok: false,
+            }],
+            0,
+            true,
+        );
         assert!(ledger.seal(house, 9, 0, 1).is_empty());
         ledger.after_frame(8);
         assert!(ledger.take_report().0.is_empty());

@@ -235,7 +235,7 @@ pub struct GraphicsConfig {
     /// concealing unseen enemy objects. Off by default for the retail look.
     pub translucent_fog: bool,
     /// VERA presentation option: draw buildings on terrain level 15 and up at
-    /// their tile row (`locomotor_visual::building_terrain_correction`). Off
+    /// their tile row (`sim::visual_position::building_terrain_correction`). Off
     /// by default: the original game draws them 1-2 px lower.
     pub high_terrain_building_lift: bool,
 }
