@@ -10,8 +10,6 @@ use crate::sim::seat_cursor::HoverTargetKind;
 #[cfg(test)]
 use crate::sim::seat_cursor::OrderMode;
 #[cfg(test)]
-use crate::map::entities::EntityCategory;
-#[cfg(test)]
 use crate::sim::combat::TargetKind;
 #[cfg(test)]
 use crate::sim::command::Command;
@@ -23,7 +21,7 @@ use crate::sim::seat_interface::{context_order_receiver, move_click_command, pus
 #[cfg(test)]
 use crate::sim::seat_interface::*;
 #[cfg(test)]
-use crate::sim::seat_click::{berserk_selection_click, head_release, HeadRelease, LeftRelease};
+use crate::sim::seat_click::{berserk_selection_click, LeftRelease};
 #[cfg(test)]
 use crate::sim::seat_click_attack::{attack_branch_orders, unit_repair_branch_orders};
 

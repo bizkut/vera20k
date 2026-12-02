@@ -26,6 +26,7 @@
 
 use crate::map::entities::EntityCategory;
 use crate::rules::ruleset::RuleSet;
+use crate::sim::building_art::set_building_stuff_enabled;
 use crate::sim::entity_store::EntityStore;
 use crate::sim::game_entity::recover_ares_emp_foot_mission;
 use crate::sim::houses::Houses;
@@ -33,6 +34,7 @@ use crate::sim::intern::StringInterner;
 use crate::sim::mission::{MissionId, MissionType};
 use crate::sim::movement::locomotor::MovementLayer;
 use crate::sim::power_system::PowerStates;
+use crate::sim::powered_unit::techno_reactivate;
 use crate::sim::slave_manager::SlaveManager;
 use crate::sim::team_script_vm::leave_team;
 use crate::sim::vehicle_theft::ares_is_operated;
@@ -312,7 +314,7 @@ impl Simulation {
         !(threshold != 0
             && crate::sim::movement::air_movement::is_high_flying(
                 entity,
-                self.resolved_terrain.as_ref(),
+                self.map.resolved_terrain.as_ref(),
                 Some((rules, &self.interner)),
             ))
     }
@@ -431,7 +433,22 @@ impl Simulation {
                     house.request_tech_recheck();
                 }
                 Self::invalidate_house_power(&self.houses, &mut self.power_states, owner, false);
-                self.set_building_stuff_enabled(id, false, rules);
+                set_building_stuff_enabled(
+                    &mut self.substrate,
+                    &self.interner,
+                    &self.session,
+                    &mut self.fog,
+                    &self.house_alliances,
+                    &mut self.lifecycle_outputs,
+                    &mut self.lighting_sources,
+                    &self.houses,
+                    &self.map.resolved_terrain,
+                    &self.power_states,
+                    id,
+                    false,
+                    rules,
+                );
+                self.apply_call_follow_ups(rules, effects);
                 if radar_provider {
                     self.power_states.house_mut(owner).recheck_radar();
                 }
@@ -440,7 +457,7 @@ impl Simulation {
                 // A flying aircraft crashes unless a Magnetron holds it.
                 if crate::sim::movement::air_movement::current_fly_height(
                     entity,
-                    self.resolved_terrain.as_ref(),
+                    self.map.resolved_terrain.as_ref(),
                 ) > 0
                     && !entity.lift.may_end()
                     && !entity.lift.swap_active()
@@ -559,7 +576,22 @@ impl Simulation {
             }
             Self::invalidate_house_power(&self.houses, &mut self.power_states, owner, false);
             if has_power {
-                self.set_building_stuff_enabled(id, true, rules);
+                set_building_stuff_enabled(
+                    &mut self.substrate,
+                    &self.interner,
+                    &self.session,
+                    &mut self.fog,
+                    &self.house_alliances,
+                    &mut self.lifecycle_outputs,
+                    &mut self.lighting_sources,
+                    &self.houses,
+                    &self.map.resolved_terrain,
+                    &self.power_states,
+                    id,
+                    true,
+                    rules,
+                );
+                self.apply_call_follow_ups(rules, effects);
             }
             if radar_provider {
                 self.power_states.house_mut(owner).recheck_radar();
@@ -581,7 +613,30 @@ impl Simulation {
                 .expect("same object")
                 .archive_target()
         });
-        self.techno_reactivate(id, rules, effects);
+        techno_reactivate(
+            self.playfield_bounds(),
+            self.playfield_size_height(),
+            &mut self.substrate,
+            &mut self.interner,
+            &self.terrain_objects,
+            &self.session,
+            &self.debug_tools,
+            &self.object_placement_scope,
+            &mut self.scenario_rng,
+            &self.fog,
+            &self.house_alliances,
+            &mut self.lifecycle_test_events,
+            &mut self.sound_events,
+            &self.team_script_vm,
+            &self.houses,
+            &self.map,
+            &self.ares_firestorm,
+            &self.ares_tunnels,
+            &self.trigger_runtime,
+            id,
+            rules,
+        );
+        self.apply_call_follow_ups(rules, effects);
         if let Some(focus) = focus
             && let Some(entity) = self.substrate.entities.get_mut(id)
         {
@@ -607,7 +662,7 @@ impl Simulation {
             &self.interner,
             &self.session,
             &self.houses,
-            self.resolved_terrain.as_ref(),
+            self.map.resolved_terrain.as_ref(),
             id,
             MissionType::Hunt,
             rules,

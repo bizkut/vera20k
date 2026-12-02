@@ -16,6 +16,7 @@ use crate::sim::intern::InternedId;
 
 use super::{FrameEffects, Simulation};
 use crate::sim::anim_class::AnimStore;
+use crate::sim::building_art::set_building_stuff_enabled;
 use crate::sim::combat::EntityDamageEvent;
 use crate::sim::entity_store::EntityStore;
 use crate::sim::movement::DestinationTiming;
@@ -193,8 +194,9 @@ impl Simulation {
 /// hospital's or armory's exit, a team removal or rejoin and the rest of a
 /// removal, a bullet's Fire, a parasite's exit, a Guard reset, an
 /// open-topped rider's logic entry, a building's stuff, a lifted object's
-/// release, a Tesla charge, a Track zone drop's stop and a navigation
-/// queue's shift.
+/// release, a Tesla charge, a Track zone drop's stop, a navigation
+/// queue's shift, a navigation list's rotation and a deactivated Unit's
+/// driver stop.
 /// A callee that leaves two keeps their native order. A function that
 /// takes the owners it uses leaves what its callees left for its own
 /// caller; the first caller holding the world applies them when its call
@@ -339,6 +341,12 @@ pub(crate) enum CallFollowUp {
         source: Option<crate::sim::components::DriveCoord>,
         flags: crate::sim::movement::ScatterFlags,
     },
+    /// The rest of `BuildingClass::Clear_Factory_Bib @ 0x00449540` after
+    /// the busy head Cell `cell`'s Scatters (`0x0044962F..0x0044968F`,
+    /// [`Simulation::scatter_exit_bib_neighbours`]): left behind those
+    /// Scatters, so the eight neighbours are read after them, as gamemd
+    /// reads them. It runs whoever lives; it excludes `producer` only.
+    ExitBibNeighbours { producer: u64, cell: (u16, u16) },
     /// `Enter_Idle_Mode` (vtable `+0x484`,
     /// [`crate::sim::world::enter_idle_mode`]) its callee made on `id` as its
     /// last act or before the notes after it, whose answer it did not read.
@@ -369,6 +377,17 @@ pub(crate) enum CallFollowUp {
     /// callee made on `id` as its last act, or before the tech recheck it
     /// then requests ([`CallFollowUp::TechRecheck`]).
     Reactivate { id: u64 },
+    /// The rest of `TechnoClass::Reactivate` after ResetOrdersToGuard
+    /// ([`crate::sim::powered_unit::techno_reactivate_tail`]): Power_On, the
+    /// sound and the latch (`0x0070FC00..0x0070FC7A`), and Ares's light and
+    /// factory queues when it was offline, behind ResetOrdersToGuard's notes,
+    /// which gamemd makes before Power_On. `placement_depth` is the
+    /// IKnowWhatImDoing mutex when Reactivate began.
+    ReactivateTail {
+        id: u64,
+        was_offline: bool,
+        placement_depth: u32,
+    },
     /// The tech-tree recheck (House `+0x1FC`,
     /// [`HouseState::request_tech_recheck`](crate::sim::house_state::HouseState::request_tech_recheck))
     /// Ares's EMP recovery (`1004B528..575`) requests from `house` after
@@ -399,17 +418,29 @@ pub(crate) enum CallFollowUp {
     /// (`0x00415DF6..0x00415EAA`).
     TeamRemove { team: u64, id: u64 },
     /// `TeamClass::Add_Member(id, 0)` ([`Simulation::team_add_member`], which
-    /// asks Can_Add) of `id` to `team` that its callee made as its last act:
+    /// asks Can_Add) of `id` to `team`: one its callee made as its last act,
     /// a released parasite's owner rejoining its team (`0x0062A759`,
-    /// `0x0062A3BC`).
+    /// `0x0062A3BC`), or Change Team's join of each member behind its
+    /// removal's idle entry (script action 18, `0x006E96BD..0x006E972B`),
+    /// before the old team's [`CallFollowUp::DestroyTeam`].
     TeamAdd { team: u64, id: u64 },
-    /// The rest of `TeamClass::Remove_Member` (`0x006EAA5A..0x006EAA7B`,
-    /// [`crate::sim::team_script_vm::TeamScriptVm::finish_member_removal`])
-    /// after the idle entry its note before this one makes, if any, as its
-    /// last act: with no other member initiated (`+0x689`) when the removal
-    /// began, the head is and `team` loses its centre (`+0x34`); the team is
-    /// marked altered.
-    TeamRemoveTail { team: u64, other_initiated: bool },
+    /// `TeamClass::~TeamClass @ 0x006E8DE0` (`vt+0x20(1)`,
+    /// [`Simulation::destroy_team`]) of `team`: Change Team's delete of the
+    /// old team after every member's join (script action 18,
+    /// `0x006E96BD..0x006E972B`), whose Tag test (`0x006E8E75..0x006E8EAB`)
+    /// reads the references the joins dropped.
+    DestroyTeam { team: u64 },
+    /// The rest of `TeamClass::Add_Member @ 0x006EA500` after the old team's
+    /// Remove_Member (`0x006EA53D..0x006EA603`,
+    /// [`Simulation::team_join_member`]): `id` joins `team` for the TaskForce
+    /// entry `slot` Can_Add chose, after the idle entry the removal left
+    /// ([`CallFollowUp::Idle`]), which reads whether it is in a team.
+    TeamJoin {
+        team: u64,
+        id: u64,
+        constrained: bool,
+        slot: usize,
+    },
     /// `Assign_Mission(mission)` (vt+0x1F0, `0x005B2FD0`,
     /// [`ObjectSubstrate::mission_assign_exact`]) of `id`, which its callee
     /// made after the destination its note before this one sets, as its last
@@ -511,9 +542,10 @@ pub(crate) enum CallFollowUp {
     /// logic order.
     OpenToppedLogic { id: u64 },
     /// A building's stuff switched on or off
-    /// ([`Simulation::set_building_stuff_enabled`]) as its callee's last act:
-    /// off for a returned tech building (`DisableStuff @ 0x00452480`, Ares
-    /// `10024150`), on after an owner change (`0x004484AF`, `0x004484C6`).
+    /// ([`crate::sim::building_art_admission::set_building_stuff_enabled`])
+    /// as its callee's last act: off for a returned tech building
+    /// (`DisableStuff @ 0x00452480`, Ares `10024150`), on after an owner
+    /// change (`0x004484AF`, `0x004484C6`).
     BuildingStuff { id: u64, enabled: bool },
     /// The lifted object's release (`0x004D9509`,
     /// [`Simulation::release_locomotor`]) Foot's destination admission made
@@ -548,11 +580,72 @@ pub(crate) enum CallFollowUp {
     /// the count (`+0x598`) again, since the UnitRepair arm's NULL
     /// (`0x007423CA`) may have emptied the queue.
     NavQueuePop { id: u64 },
+    /// The rotation of `id`'s navigation list after the setter its note
+    /// before this one makes sent it to `head`, as its callee's last act:
+    /// Handle_Navigation_List's RemoveIndex (`0x004DA068..0x004DA0D8`) and
+    /// Mission_Area_Guard's list head (`0x004D6B23..0x004D6B8D`)
+    /// ([`crate::sim::movement::navcom::NavigationState::rotate_nav_list`]).
+    /// It runs on the list the setter left, as RemoveIndex(0) does.
+    NavListRotate {
+        id: u64,
+        head: crate::sim::components::NavTargetRef,
+    },
+    /// The driver stop (vt+0x500, [`crate::sim::movement::foot_stop_driver`])
+    /// Ares' Deactivated Unit block (TechnoClass_Update1004B320) makes on
+    /// `id` after its destination drop, whose answer it does not read.
+    StopDriver { id: u64 },
     /// The rest of a failed `Find_Path` (from `0x4D4134`,
     /// [`Simulation::find_path_failure_tail`]): for an actor that
     /// `left_team`, it follows the idle and team tail its Remove_Member
     /// (`0x6EA870`) left, as in gamemd.
     FindPathFailureTail { id: u64, left_team: bool },
+    /// A call that ends an object's life, which its callee made as its last
+    /// act ([`Teardown`]).
+    Teardown(Teardown),
+    /// The cloak-field entry arm of the sensor callback (`0x006F4F3A..
+    /// 0x006F5085`, [`cloak_field_entry`](super::techno_ai_cloak)) for `id`,
+    /// which a sensor walk found in its owner's cloak field; `registry` is
+    /// whether the walk read the match's overlay types.
+    CloakFieldEntry { id: u64, registry: bool },
+}
+
+/// A call that ends an object's life, which a callee leaves for its world
+/// caller ([`CallFollowUp::Teardown`]) as its last act.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Teardown {
+    /// `ObjectClass::UnInit` (`0x005F65F0`, vtable `+0xF8`,
+    /// [`Simulation::uninit_with_context`]) on `id`. `effects` is whether the
+    /// call passed the frame's effects (a particle's or a smudge's retirement
+    /// passes none).
+    UnInit { id: u64, effects: bool },
+    /// The scalar destructor of a never-Fired Bullet (`Release 0x0046AFF0`
+    /// to `0x0046B5C0`, [`Simulation::finalize_and_remove_common`]).
+    DestroyBullet { id: u64 },
+    /// The retirement of a done and empty particle system at the end of its
+    /// AI (`0x0062FDC7..0x0062FDE7`, [`Simulation::retire_particle_system`]).
+    RetireParticleSystem { id: u64 },
+    /// The deletion of a Building's natural particle system at UpdateCloak's
+    /// fade-out end (`0x00454E7F..0x00454E9E`, vtable `+0x20`,
+    /// [`Simulation::delete_particle_system_now`]).
+    DeleteParticleSystem { id: u64 },
+    /// A retreating Fly object's exit off the playfield (`0x004CD580..
+    /// 0x004CD5E8`, [`Simulation::fly_retreat_teardown`]): its passengers'
+    /// and its own teardown.
+    FlyRetreat { id: u64 },
+}
+
+impl Teardown {
+    /// What the dead rule weighs ([`CallFollowUp::acted_on`]): an UnInit or a
+    /// Fly object's retreat acts on its object; the destruction of a Bullet
+    /// or a particle system keeps its books whoever lives.
+    fn acted_on(self) -> Option<(u64, Option<u64>)> {
+        match self {
+            Self::UnInit { id, .. } | Self::FlyRetreat { id } => Some((id, None)),
+            Self::DestroyBullet { .. }
+            | Self::RetireParticleSystem { .. }
+            | Self::DeleteParticleSystem { .. } => None,
+        }
+    }
 }
 
 /// One damage call a callee leaves for its world caller
@@ -665,7 +758,8 @@ impl CallFollowUp {
     /// object it targets. `None` for a note that keeps books whoever lives
     /// (damage, light, a Tag, a refund, tech, a raid's end, a team's
     /// removals and factory books) and for a bullet already fired; a Limbo,
-    /// owner change or team join acts on its object.
+    /// owner change or team join acts on its object, and a [`Teardown`] as
+    /// its own rule says.
     fn acted_on(&self) -> Option<(u64, Option<u64>)> {
         match *self {
             Self::SelfDestruct { id, .. }
@@ -683,6 +777,7 @@ impl CallFollowUp {
             | Self::ResetSlaves { master: id }
             | Self::Deactivate { id }
             | Self::Reactivate { id }
+            | Self::ReactivateTail { id, .. }
             | Self::HospitalExit { building: id, .. }
             | Self::AssignMission { id, .. }
             | Self::MissionTimer { id, .. }
@@ -695,10 +790,15 @@ impl CallFollowUp {
             | Self::BuildingStuff { id, .. }
             | Self::ReleaseLift { id }
             | Self::NavQueuePop { id }
+            | Self::NavListRotate { id, .. }
+            | Self::StopDriver { id }
             | Self::FindPathFailureTail { id, .. }
             | Self::Limbo { id }
             | Self::ChangeOwner { id, .. }
-            | Self::TeamAdd { id, .. } => Some((id, None)),
+            | Self::TeamAdd { id, .. }
+            | Self::TeamJoin { id, .. }
+            | Self::CloakFieldEntry { id, .. } => Some((id, None)),
+            Self::Teardown(note) => note.acted_on(),
             Self::BuildingHitTail { id, source } => Some((id, Some(source))),
             Self::AircraftDestination { id, target } | Self::Destination { id, target, .. } => {
                 Some((id, target.and_then(NavTargetRef::object_id)))
@@ -715,8 +815,9 @@ impl CallFollowUp {
             | Self::TechRecheck { .. }
             | Self::RaidOver { .. }
             | Self::TeamRemove { .. }
-            | Self::TeamRemoveTail { .. }
+            | Self::DestroyTeam { .. }
             | Self::FactoryQueues { .. }
+            | Self::ExitBibNeighbours { .. }
             | Self::SettleAbandoned { .. }
             | Self::DeleteFactory { .. }
             | Self::AdmitBullet { .. } => None,
@@ -1021,8 +1122,8 @@ impl Simulation {
                         &self.house_alliances,
                         &self.active_wave_links,
                         &self.houses,
-                        self.resolved_terrain.as_ref(),
-                        self.overlay_grid.as_ref(),
+                        self.map.resolved_terrain.as_ref(),
+                        self.map.overlay_grid.as_ref(),
                         &self.power_states,
                         id,
                         source,
@@ -1052,6 +1153,9 @@ impl Simulation {
                         Ok(false) => {}
                         Err(cause) => log::warn!("{id} did not scatter: {cause}"),
                     }
+                }
+                CallFollowUp::ExitBibNeighbours { producer, cell } => {
+                    self.scatter_exit_bib_neighbours(producer, cell, rules, frame_effects);
                 }
                 CallFollowUp::Idle { id } => {
                     super::enter_idle_mode(
@@ -1084,11 +1188,11 @@ impl Simulation {
                         &mut self.sound_events,
                         &self.team_script_vm,
                         &self.houses,
-                        self.zone_grid.as_ref(),
-                        &self.path_grid,
-                        &self.resolved_terrain,
-                        &self.shared_cell_dummy,
-                        self.overlay_grid.as_ref(),
+                        self.map.zone_grid.as_ref(),
+                        &self.map.path_grid,
+                        &self.map.resolved_terrain,
+                        &self.map.shared_cell_dummy,
+                        self.map.overlay_grid.as_ref(),
                         &self.ares_firestorm,
                         &self.ares_tunnels,
                         &self.trigger_runtime,
@@ -1112,7 +1216,12 @@ impl Simulation {
                     );
                 }
                 CallFollowUp::Deactivate { id } => self.techno_deactivate(id, rules, frame_effects),
-                CallFollowUp::Reactivate { id } => self.techno_reactivate(id, rules, frame_effects),
+                CallFollowUp::Reactivate { id } => self.techno_reactivate(id, rules),
+                CallFollowUp::ReactivateTail {
+                    id,
+                    was_offline,
+                    placement_depth,
+                } => self.techno_reactivate_tail(id, was_offline, placement_depth, rules),
                 CallFollowUp::TechRecheck { house } => {
                     if let Some(house) = self.houses.get_mut(&house) {
                         house.request_tech_recheck();
@@ -1171,14 +1280,18 @@ impl Simulation {
                     );
                 }
                 CallFollowUp::TeamAdd { team, id } => {
-                    let _ = self.team_add_member(team, id, false, rules, frame_effects);
+                    let _ = self.team_add_member(team, id, false, rules);
                 }
-                CallFollowUp::TeamRemoveTail {
+                CallFollowUp::DestroyTeam { team } => {
+                    self.destroy_team(team, rules);
+                }
+                CallFollowUp::TeamJoin {
                     team,
-                    other_initiated,
+                    id,
+                    constrained,
+                    slot,
                 } => {
-                    self.team_script_vm
-                        .finish_member_removal(team, other_initiated);
+                    let _ = self.team_join_member(team, id, constrained, slot, rules);
                 }
                 CallFollowUp::AssignMission { id, mission } => {
                     let now = self.session.binary_frame();
@@ -1260,7 +1373,7 @@ impl Simulation {
                     self.parasite_exit_unit(owner, rules, frame_effects);
                 }
                 CallFollowUp::GuardOrders { id } => {
-                    self.reset_orders_to_guard(id, rules, frame_effects);
+                    self.reset_orders_to_guard(id, rules);
                 }
                 CallFollowUp::OpenToppedLogic { id } => {
                     register_open_topped_passenger(
@@ -1269,12 +1382,26 @@ impl Simulation {
                         &mut self.lifecycle_test_events,
                         &mut self.projectiles,
                         &mut self.waves,
-                        self.smudge_grid.as_ref(),
+                        self.map.smudge_grid.as_ref(),
                         id,
                     );
                 }
                 CallFollowUp::BuildingStuff { id, enabled } => {
-                    self.set_building_stuff_enabled(id, enabled, rules);
+                    set_building_stuff_enabled(
+                        &mut self.substrate,
+                        &self.interner,
+                        &self.session,
+                        &mut self.fog,
+                        &self.house_alliances,
+                        &mut self.lifecycle_outputs,
+                        &mut self.lighting_sources,
+                        &self.houses,
+                        &self.map.resolved_terrain,
+                        &self.power_states,
+                        id,
+                        enabled,
+                        rules,
+                    );
                 }
                 CallFollowUp::ReleaseLift { id } => {
                     self.release_locomotor(
@@ -1320,6 +1447,17 @@ impl Simulation {
                         log::warn!("left destination setter for {id}: {error}");
                     }
                 }
+                CallFollowUp::StopDriver { id } => {
+                    if let Err(cause) = self.foot_stop_driver(id, rules) {
+                        log::warn!("Driver stop of {id}: {cause}");
+                    }
+                }
+                CallFollowUp::NavListRotate { id, head } => {
+                    if let Some(entity) = self.substrate.entities.get_mut(id) {
+                        let note = entity.note_names();
+                        entity.navigation.rotate_nav_list(head, note);
+                    }
+                }
                 CallFollowUp::NavQueuePop { id } => {
                     if let Some(entity) = self.substrate.entities.get_mut(id)
                         && !entity.navigation.nav_queue().is_empty()
@@ -1328,11 +1466,14 @@ impl Simulation {
                     }
                 }
                 CallFollowUp::FindPathFailureTail { id, left_team } => {
-                    if let Err(cause) =
-                        self.find_path_failure_tail(id, left_team, rules, frame_effects)
-                    {
+                    if let Err(cause) = self.find_path_failure_tail(id, left_team, rules) {
                         log::debug!("{id} Find_Path failure tail: {cause}");
                     }
+                }
+                CallFollowUp::Teardown(note) => self.apply_teardown(note, rules, frame_effects),
+                CallFollowUp::CloakFieldEntry { id, registry } => {
+                    let registry = registry.then(|| rules.overlay_registry());
+                    let _ = super::techno_ai_cloak::cloak_field_entry(self, id, rules, registry);
                 }
             }
             self.substrate
@@ -1340,6 +1481,43 @@ impl Simulation {
                 .move_to_front_of(&self.substrate.entities, &mut pending);
         }
         self.substrate.call_follow_ups.finish_applying(pending);
+    }
+
+    /// Apply one [`Teardown`] a callee left, outside
+    /// [`Self::apply_left_call_follow_ups`]: a Tag's spring chain nests that
+    /// applier once per level, so the contexts these calls build stay out of
+    /// its frame.
+    #[inline(never)]
+    fn apply_teardown(
+        &mut self,
+        note: Teardown,
+        rules: &RuleSet,
+        frame_effects: &mut FrameEffects<'_>,
+    ) {
+        match note {
+            Teardown::UnInit { id, effects } => {
+                let context = super::UninitContext::new(rules);
+                if effects {
+                    self.uninit_with_context(id, context.with_effects(frame_effects));
+                } else {
+                    self.uninit_with_context(id, context);
+                }
+            }
+            Teardown::DestroyBullet { id } => self.finalize_and_remove_common(
+                id,
+                super::UninitContext::new(rules).with_effects(frame_effects),
+                1,
+            ),
+            Teardown::RetireParticleSystem { id } => self.retire_particle_system(
+                id,
+                super::UninitContext::new(rules).with_effects(frame_effects),
+            ),
+            Teardown::DeleteParticleSystem { id } => self.delete_particle_system_now(
+                id,
+                super::UninitContext::new(rules).with_effects(frame_effects),
+            ),
+            Teardown::FlyRetreat { id } => self.fly_retreat_teardown(id, rules, frame_effects),
+        }
     }
 
     /// Commit one damage call a callee left ([`DamageNote`]). Its frame
