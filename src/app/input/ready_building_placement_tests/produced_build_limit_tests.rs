@@ -52,7 +52,10 @@ fn paid_e2_negative_build_limit_prunes_and_refuses_stale_produce_after_load() {
         .cost_of(owner, fixture.rules.object("E2").unwrap(), &fixture.rules);
     let first = press_cameo(&mut fixture, "E2", SidebarTab::Infantry, CameoPress::Left);
     assert_eq!(first.order, Some(CameoOrder::Produce));
-    assert_eq!(first.eva, Some(sidebar_eva::EVA_TRAINING));
+    assert_eq!(
+        first.eva,
+        Some(crate::sim::seat_sidebar::click::EVA_TRAINING)
+    );
     let owner_name = fixture.sim.resolve(owner).to_owned();
     assert!(
         crate::app::input::commands::schedule_command_in_sim(

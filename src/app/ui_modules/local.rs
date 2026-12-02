@@ -90,7 +90,7 @@ pub(crate) enum LocalEffect {
     Message { text: String, rgb: Option<[f32; 3]> },
     /// `BeginPlacement`: arm the native placement of the structure tab's
     /// ready building, as the tab's hotkey does.
-    BeginPlacement { tab: crate::ui::sidebar::SidebarTab },
+    BeginPlacement { tab: crate::sim::seat_sidebar::SidebarTab },
 }
 
 /// What the app applies after a module call.
@@ -713,10 +713,10 @@ fn message_rgb(value: i64) -> Result<Option<[f32; 3]>, Invalid> {
 fn ready_building_tab(
     view: &ClientView<'_>,
     id: i32,
-) -> Result<crate::ui::sidebar::SidebarTab, Status> {
+) -> Result<crate::sim::seat_sidebar::SidebarTab, Status> {
     use crate::rules::object_type::ObjectCategory;
     use crate::sim::production::ProductionCategory;
-    use crate::ui::sidebar::SidebarTab;
+    use crate::sim::seat_sidebar::SidebarTab;
     let sim = &view.runtime.simulation;
     let rules = &view.runtime.resources.rules;
     let object = usize::try_from(id)

@@ -55,7 +55,7 @@ fn view(screen: [i32; 2], side: usize, count: usize, scroll: usize) -> SidebarVi
         .collect();
     let allied = side == 0;
     let gadget = gadget_flash::SidebarGadgetState::default();
-    let mut cameos = super::cameo_order::CameoStrips::layout_fixture(&options, &[], &[]);
+    let mut cameos = crate::sim::seat_sidebar::cameo_order::CameoStrips::layout_fixture(&options, &[], &[]);
     cameos.set_scroll_row(SidebarTab::Building, scroll);
     build_sidebar_view_with_spec(
         spec(side),
@@ -264,4 +264,20 @@ fn radar_aperture_is_the_same_in_the_gdi_and_nod_tables() {
         let layout = compute_layout_with_spec(spec, frame);
         assert_eq!(layout.minimap_rect(&spec), aperture);
     }
+}
+
+/// A headless API seat uses the stock 1024x768 sidebar geometry; the core
+/// constants and this layout owner may not drift apart.
+#[test]
+fn api_sidebar_geometry_pins_the_stock_layout() {
+    let spec = SidebarChromeLayoutSpec::stock();
+    let layout = compute_layout_with_spec(spec, SidebarFrame::new(1024, 768, 100));
+    assert_eq!(
+        layout.side2_tile_count,
+        vera20k_core::sim::seat_sidebar::DEFAULT_VISIBLE_ROWS
+    );
+    assert_eq!(
+        spec.columns(),
+        vera20k_core::sim::seat_sidebar::DEFAULT_CAMEO_COLUMNS
+    );
 }

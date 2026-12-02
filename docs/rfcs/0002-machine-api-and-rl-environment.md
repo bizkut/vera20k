@@ -1573,11 +1573,47 @@ seat's capacity accounting and commit eligibility are its own house's: the
 stock commit no longer reads the session's one local house (finding 12), fixed
 with a two-house test. The order-mode and planning parity corpus (29 cases)
 pins the pre-move client's transitions for the core owner; it is a
-refactor fixture, not a native golden. Beacon placement, building placement,
+refactor fixture, not a native golden. The sidebar's `cameo_click` index
+addresses the whole retained strip, since API seats have no scrolled window;
+VERA's ShiftQueue click modifiers are not exposed to API seats. Beacon placement, building placement,
 superweapon targeting, the cursor clicks in those modes, and beacon transfer
 to an API seat are the phase 6 spatial chain.
 
-Sidebar, camera and radar remain later seat-interface chains. The client
+Protocol 0.13 moves the sidebar to `sim::seat_sidebar`. `SeatSidebar` owns
+the active tab, each strip's scroll, retained cameo order and membership,
+request words and predicted clocks, Factory links, prediction gates and ready
+buildings; `cameo_click_with_queue` and the shared
+`encoded_production_command` builder give the windowed client and the API the
+same native PRODUCE/SUSPEND/ABANDON/PLACE records. The client's projection
+keeps only the retained `SidebarView`, layout, hit regions, drawing, sound and
+EVA. `ActionSidebarTab`, `ActionSidebarScroll` and `ActionCameoClick` update a
+seat's own strip; `Observation.ui` reports the sidebar panel (section 12).
+Each API seat now runs its own retained strip at the frame boundary instead of
+the category-sorted `FactoryRegistry::strip_visits` lend, and a cleared cameo
+request reaches its own owner. The sidebar's lifecycle producers
+(`recheck_house_tech_tree`, `publish_cameo_factory_link`) now emit for every
+house the session represents with a sidebar — the local house offline and every
+human seat in a lockstep match — and consumers filter to the sidebar they own,
+so the windowed client's local behaviour is unchanged. The non-mutating facts
+(`SidebarConstructionOption`, `SidebarRecalculated`) are lifecycle outputs, not
+hashed state; the strip recalculation's ABANDON records are synchronized
+commands and stay under the original local-command-house gate
+(`HouseClass::Update004F8440` calls the sidebar only for PlayerPtr), so peers
+never duplicate them. Residual: an API lockstep seat that is not the local
+command house does not generate its own strip-recalculation ABANDONs (trigger:
+a tech-tree loss removes one of its cameos while a build is queued or active;
+effect: the abandoned copies stay queued until normal abandonment; frequency:
+rare; kept because that per-seat client path is not built). A headless seat also visits, after its strip's
+own entries, any factory its retained strip has no cameo for (a raw semantic
+production ordered before the cameo reconciles, or after it is gone, still
+yields its unit or ready building); the windowed client never takes that
+fallback, because its strip is the player's own. A headless seat's geometry is the stock
+1024x768 layout (10 rows, 2 columns), pinned by a client layout test. API
+seats use native click defaults: VERA's ShiftQueue modifiers are not exposed
+yet (residual). A lockstep replay records commands but not per-seat strips, so
+`ui.sidebar` is absent in playback, as for control groups.
+
+Camera and radar remain later seat-interface chains. The client
 still owns input capture, frame and
 screen projection, scheduling and presentation. Residuals: a headless seat
 orders its selection membership by entity-store order because the simulation
@@ -1637,6 +1673,7 @@ the observed seat's list; a lockstep replay records no per-seat lists.
 
 | Version | Date | Change |
 | --- | --- | --- |
+| 0.17.0 | 2026-12-02 | Phase 5 continues: the sidebar in core (`sim::seat_sidebar`), per-seat strips and cameo clicks, `ObservationUI.sidebar`, and the shared native production command builder. |
 | 0.16.0 | 2026-12-02 | Phase 5 continues: order-mode state and Planning Mode edit policy in core, `ActionRawPlan` and `ActionToggleMode`, the client switched, the per-seat capacity and commit fix, and the recorded order-mode parity. |
 | 0.15.0 | 2026-12-02 | Phase 5 continues: control-group policy in core, the client switched, the per-seat control-group actions and observation, and the recorded control-group parity. |
 | 0.13.0 | 2026-12-02 | Phase 5 begins: seat-specific tactical cursor and click decisions, `cursor_action` and `smart`. |

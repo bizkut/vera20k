@@ -61,6 +61,7 @@ pub fn construction_options_for_owner(
                 &sim.trigger_runtime,
                 &sim.ext_modules,
                 rules,
+                owner,
                 id,
                 &mut additions,
             );
@@ -74,6 +75,9 @@ pub fn construction_options_for_owner(
 /// Stable IDs retain constructor order; each Building port filters locality.
 pub fn initial_construction_options(sim: &Simulation, rules: &RuleSet) -> Vec<InternedId> {
     let mut additions = Vec::new();
+    let Some(owner) = sim.session.current_house() else {
+        return additions;
+    };
     for (id, building) in sim.entities().iter_sorted() {
         if building.category() == EntityCategory::Structure {
             append_construction_options(
@@ -87,6 +91,7 @@ pub fn initial_construction_options(sim: &Simulation, rules: &RuleSet) -> Vec<In
                 &sim.trigger_runtime,
                 &sim.ext_modules,
                 rules,
+                owner,
                 id,
                 &mut additions,
             );
@@ -111,6 +116,7 @@ fn append_construction_options(
     triggers: &TriggerRuntime,
     ext_modules: &ExtModules,
     rules: &RuleSet,
+    owner: InternedId,
     building_id: u64,
     additions: &mut Vec<InternedId>,
 ) {
@@ -121,7 +127,8 @@ fn append_construction_options(
     // (10053D80, hook 0x4456E5) adds IsUnderEMP (vt+0x37C, Building's is
     // Techno 0x0070EFD0: +0x504 > 0) to the limbo test.
     let disabled = rules.ares_form() && building.emp_remaining() > 0;
-    if session.current_house() != Some(building.owner())
+    let _ = session;
+    if building.owner() != owner
         || building.lifecycle.in_limbo()
         || disabled
         || !building.seldom.discovery.discovered_by_current_house()

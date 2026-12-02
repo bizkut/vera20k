@@ -709,7 +709,7 @@ pub struct Action {
     /// Chosen by the client and echoed in every result.
     #[prost(uint32, tag = "1")]
     pub action_id: u32,
-    #[prost(oneof = "action::Action", tags = "2, 3, 4, 5, 6, 10, 11, 9, 12")]
+    #[prost(oneof = "action::Action", tags = "2, 3, 4, 5, 6, 10, 11, 9, 12, 13, 14, 15")]
     pub action: ::core::option::Option<action::Action>,
 }
 /// Nested message and enum types in `Action`.
@@ -734,7 +734,41 @@ pub mod action {
         Plan(super::ActionRawPlan),
         #[prost(message, tag = "12")]
         Mode(super::ActionToggleMode),
+        #[prost(message, tag = "13")]
+        SidebarTab(super::ActionSidebarTab),
+        #[prost(message, tag = "14")]
+        SidebarScroll(super::ActionSidebarScroll),
+        #[prost(message, tag = "15")]
+        CameoClick(super::ActionCameoClick),
     }
+}
+/// The sidebar's four tabs (RFC 0002 section 12). `SidebarTab` changes the
+/// active strip; the Structures and Defense keys' ready-building tail is the
+/// phase 6 placement action.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ActionSidebarTab {
+    #[prost(enumeration = "SidebarTab", tag = "1")]
+    pub tab: i32,
+}
+/// Scroll the active strip. Positive rows scroll down, negative up; the game
+/// moves one queued row per Sidebar visit (one per frame).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ActionSidebarScroll {
+    #[prost(int32, tag = "1")]
+    pub rows: i32,
+}
+/// A press on a build cameo `index` of `tab`, in the strip's game order.
+/// `index` addresses the whole retained strip, not the scrolled rows: scroll
+/// is presentation only for an API seat. Left is build/resume/arm/place;
+/// right is hold then cancel, as the mouse.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ActionCameoClick {
+    #[prost(enumeration = "SidebarTab", tag = "1")]
+    pub tab: i32,
+    #[prost(uint32, tag = "2")]
+    pub index: u32,
+    #[prost(enumeration = "CameoButton", tag = "3")]
+    pub button: i32,
 }
 /// A seat-interface selection action (RFC 0002 section 12, `ActionUI`). The
 /// spatial `SelectPoint`/`SelectRect` belong to the phase 6 spatial interface.
@@ -1911,6 +1945,70 @@ impl EffectKind {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
 #[repr(i32)]
+pub enum SidebarTab {
+    Unspecified = 0,
+    Building = 1,
+    Defense = 2,
+    Infantry = 3,
+    Vehicle = 4,
+}
+impl SidebarTab {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "SIDEBAR_TAB_UNSPECIFIED",
+            Self::Building => "SIDEBAR_TAB_BUILDING",
+            Self::Defense => "SIDEBAR_TAB_DEFENSE",
+            Self::Infantry => "SIDEBAR_TAB_INFANTRY",
+            Self::Vehicle => "SIDEBAR_TAB_VEHICLE",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "SIDEBAR_TAB_UNSPECIFIED" => Some(Self::Unspecified),
+            "SIDEBAR_TAB_BUILDING" => Some(Self::Building),
+            "SIDEBAR_TAB_DEFENSE" => Some(Self::Defense),
+            "SIDEBAR_TAB_INFANTRY" => Some(Self::Infantry),
+            "SIDEBAR_TAB_VEHICLE" => Some(Self::Vehicle),
+            _ => None,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum CameoButton {
+    Unspecified = 0,
+    Left = 1,
+    Right = 2,
+}
+impl CameoButton {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "CAMEO_BUTTON_UNSPECIFIED",
+            Self::Left => "CAMEO_BUTTON_LEFT",
+            Self::Right => "CAMEO_BUTTON_RIGHT",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "CAMEO_BUTTON_UNSPECIFIED" => Some(Self::Unspecified),
+            "CAMEO_BUTTON_LEFT" => Some(Self::Left),
+            "CAMEO_BUTTON_RIGHT" => Some(Self::Right),
+            _ => None,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
 pub enum ActionResultCode {
     ActionResultUnspecified = 0,
     ActionResultSuccess = 1,
@@ -2981,6 +3079,59 @@ pub struct Observation {
     /// The seat's score. Absent in a whole-map view.
     #[prost(message, optional, tag = "4")]
     pub score: ::core::option::Option<Score>,
+    /// The player's panels, from the seat interface (RFC 0002 section 12).
+    #[prost(message, optional, tag = "5")]
+    pub ui: ::core::option::Option<ObservationUi>,
+}
+/// The player's panels. Only the sidebar is built so far; the other section 12
+/// panels follow.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ObservationUi {
+    #[prost(message, optional, tag = "1")]
+    pub sidebar: ::core::option::Option<SidebarPanel>,
+}
+/// The seat's sidebar: four strips in the game's cameo order.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct SidebarPanel {
+    #[prost(enumeration = "SidebarTab", tag = "1")]
+    pub active_tab: i32,
+    #[prost(uint32, tag = "2")]
+    pub scroll_row: u32,
+    #[prost(uint32, tag = "3")]
+    pub max_scroll_rows: u32,
+    #[prost(message, repeated, tag = "4")]
+    pub strips: ::prost::alloc::vec::Vec<SidebarStrip>,
+}
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct SidebarStrip {
+    #[prost(enumeration = "SidebarTab", tag = "1")]
+    pub tab: i32,
+    #[prost(message, repeated, tag = "2")]
+    pub cameos: ::prost::alloc::vec::Vec<SidebarCameo>,
+}
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct SidebarCameo {
+    /// The rules type ID, or the superweapon section for a superweapon cameo.
+    #[prost(string, tag = "1")]
+    pub r#type: ::prost::alloc::string::String,
+    #[prost(bool, tag = "2")]
+    pub superweapon: bool,
+    #[prost(bool, tag = "3")]
+    pub enabled: bool,
+    #[prost(bool, tag = "4")]
+    pub at_build_limit: bool,
+    #[prost(float, tag = "5")]
+    pub progress: f32,
+    #[prost(uint32, tag = "6")]
+    pub queued_count: u32,
+    #[prost(bool, tag = "7")]
+    pub building: bool,
+    #[prost(bool, tag = "8")]
+    pub held: bool,
+    #[prost(bool, tag = "9")]
+    pub ready: bool,
+    #[prost(bool, tag = "10")]
+    pub armed: bool,
 }
 /// The seat's score (RFC 0002 section 13). Fields 2 to 8 are the game's own
 /// counters; the rest are the server's bookkeeping from the frames it ran

@@ -5,7 +5,7 @@
 //! tools/sidebar_oracle/pending_production.{json,md}.
 
 use super::*;
-use crate::ui::sidebar::cameo_order::CameoRequestState;
+use crate::sim::seat_sidebar::cameo_order::CameoRequestState;
 
 fn infantry_fixture() -> Option<Fixture> {
     let mut fixture = stock_base_fixture(
@@ -103,7 +103,10 @@ fn pending_first_e2_right_holds_one_real_head_then_resumes_its_paid_exit() {
             );
             assert_eq!(right.order, Some(CameoOrder::Suspend));
             assert!(right.sound);
-            assert_eq!(right.eva, Some(sidebar_eva::EVA_ON_HOLD));
+            assert_eq!(
+                right.eva,
+                Some(crate::sim::seat_sidebar::click::EVA_ON_HOLD)
+            );
             assert_eq!(
                 fixture.projection.model.cameo_request(e2),
                 Some(CameoRequestState::Held)
@@ -159,7 +162,8 @@ fn pending_first_e2_right_holds_one_real_head_then_resumes_its_paid_exit() {
             assert_eq!(
                 fixture
                     .projection
-                    .model.saved_order()
+                    .model
+                    .saved_order()
                     .unwrap()
                     .prediction_categories(),
                 native_e2_category_gates("receive_produce_then_suspend", ares_way)
@@ -203,7 +207,8 @@ fn pending_first_e2_right_holds_one_real_head_then_resumes_its_paid_exit() {
             assert_eq!(
                 fixture
                     .projection
-                    .model.saved_order()
+                    .model
+                    .saved_order()
                     .unwrap()
                     .prediction_categories(),
                 native_e2_category_gates("left_held_resume", ares_way),
@@ -325,7 +330,8 @@ fn held_e2_resume_suppresses_a_vehicle_pending_request_before_dispatch() {
     assert!(
         fixture
             .projection
-            .model.saved_order()
+            .model
+            .saved_order()
             .unwrap()
             .prediction_categories()
             .is_empty()

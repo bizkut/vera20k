@@ -31,7 +31,7 @@ use std::any::Any;
 use std::sync::{Arc, Condvar, PoisonError};
 
 use crate::app::presentation::frame::PresentationFrame;
-use crate::app::sidebar_projection::SidebarTypes;
+use crate::sim::seat_sidebar::SidebarTypes;
 use crate::sim::command_queue::{FrameChecksumState, MultiplayerChecksumHistory};
 use crate::sim::runtime::SimRuntime;
 use crate::util::sync::Mutex;
@@ -460,7 +460,7 @@ impl SimHost {
     }
 
     /// Have every frame of this scenario answer the local sidebar's `types`
-    /// too (`SidebarModel::asked_types`). A home frame captured
+    /// too (`SeatSidebar::asked_types`). A home frame captured
     /// without one of them is dropped, so the next read captures it; a lent
     /// tick's frame stands, as the sidebar adds types only from a tick that
     /// has come back.

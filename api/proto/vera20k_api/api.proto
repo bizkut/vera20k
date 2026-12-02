@@ -528,6 +528,41 @@ message Observation {
   ObservationRaw raw_data = 3;
   // The seat's score. Absent in a whole-map view.
   Score score = 4;
+  // The player's panels, from the seat interface (RFC 0002 section 12).
+  ObservationUI ui = 5;
+}
+
+// The player's panels. Only the sidebar is built so far; the other section 12
+// panels follow.
+message ObservationUI {
+  SidebarPanel sidebar = 1;
+}
+
+// The seat's sidebar: four strips in the game's cameo order.
+message SidebarPanel {
+  SidebarTab active_tab = 1;
+  uint32 scroll_row = 2;
+  uint32 max_scroll_rows = 3;
+  repeated SidebarStrip strips = 4;
+}
+
+message SidebarStrip {
+  SidebarTab tab = 1;
+  repeated SidebarCameo cameos = 2;
+}
+
+message SidebarCameo {
+  // The rules type ID, or the superweapon section for a superweapon cameo.
+  string type = 1;
+  bool superweapon = 2;
+  bool enabled = 3;
+  bool at_build_limit = 4;
+  float progress = 5;
+  uint32 queued_count = 6;
+  bool building = 7;
+  bool held = 8;
+  bool ready = 9;
+  bool armed = 10;
 }
 
 // What `Score.score` counts.

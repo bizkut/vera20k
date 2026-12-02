@@ -14,7 +14,7 @@ use crate::sim::command::{
 use crate::sim::production::{ProductionCategory, ProductionSelection};
 use crate::sim::world::Simulation;
 use crate::ui::sidebar::SidebarAction;
-use crate::ui::sidebar::cameo_order::CameoId;
+use crate::sim::seat_sidebar::cameo_order::CameoId;
 use winit::event::ElementState;
 use winit::keyboard::{Key, KeyLocation};
 
@@ -1866,7 +1866,7 @@ impl BattleOpening {
                         .sidebar_projection
                         .model
                         .cameo_strips()
-                        .items(crate::ui::sidebar::SidebarTab::for_category(
+                        .items(crate::sim::seat_sidebar::SidebarTab::for_category(
                             ProductionCategory::Infantry,
                         ))
                         .iter()
@@ -3963,7 +3963,7 @@ fn cameo(
         .get(type_id)
         .context("retail cameo type")?;
     ensure!(
-        crate::ui::sidebar::SidebarTab::all()
+        crate::sim::seat_sidebar::SidebarTab::all()
             .iter()
             .any(|tab| match_state
                 .match_presentation

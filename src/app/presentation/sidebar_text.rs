@@ -17,7 +17,6 @@
 //!
 //! ## Dependency rules
 //! - Part of the app layer — may depend on everything.
-
 use std::borrow::Cow;
 
 use crate::app::presentation::picture_hud::covering;
@@ -144,12 +143,12 @@ mod tests {
     /// A stock 1024x768 view whose counter shows `credits`.
     fn stock_view(credits: i32) -> SidebarView {
         use crate::ui::sidebar::gadget_flash::SidebarGadgetState;
-        use crate::ui::sidebar::{SidebarTab, build_sidebar_view_with_spec};
+        use crate::ui::sidebar::build_sidebar_view_with_spec;
 
         build_sidebar_view_with_spec(
             SidebarChromeLayoutSpec::stock(),
             crate::ui::sidebar::SidebarFrame::native(1024, 768),
-            SidebarTab::Building,
+            crate::sim::seat_sidebar::SidebarTab::Building,
             credits,
             0,
             0,
@@ -166,7 +165,7 @@ mod tests {
             None,
             None,
             [None; 2],
-            &crate::ui::sidebar::cameo_order::CameoStrips::default(),
+            &crate::sim::seat_sidebar::cameo_order::CameoStrips::default(),
         )
     }
 

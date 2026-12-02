@@ -626,6 +626,7 @@ impl Session {
         };
         let interface_labels = tracked_labels(&log);
         Ok(Game {
+            csf: None,
             scenario,
             setup,
             seats: vec![Seat {

@@ -6,25 +6,27 @@
 //! native production cadence, whole-map loading, a window/GPU, or physical audio.
 //! The pending guard is HouseClass::Manual_Place4FB852..4FB859: any pending
 //! building rejects a new entry, including another type's completed building.
+use crate::sim::seat_sidebar::SidebarTab;
 
 use super::MatchInputState;
 use crate::app::input::hotkeys::HotkeyBindings;
-use crate::app::input::sidebar_eva::{self, CameoClick, CameoOrder, CameoPress};
-use crate::app::sidebar_projection::{SidebarProjectionState, cameo_candidates};
+use crate::app::sidebar_projection::SidebarProjectionState;
 use crate::app::types::TargetingMode;
 use crate::rules::ruleset::RuleSet;
 use crate::sim::command::{Command, CommandEnvelope};
 use crate::sim::house_state::HouseState;
 use crate::sim::intern::InternedId;
 use crate::sim::production::{self, BuildQueueState, ProductionCategory};
+use crate::sim::seat_sidebar::cameo_candidates;
+use crate::sim::seat_sidebar::cameo_order::{CameoId, CameoRequestState};
+use crate::sim::seat_sidebar::click::{CameoClick, CameoOrder, CameoPress};
 use crate::sim::world::{
     FrameEffects, LifecycleOutput, SimFrameOutput, SimSoundEvent, Simulation, TickLane,
 };
-use crate::ui::sidebar::cameo_order::{CameoId, CameoRequestState};
 use crate::ui::sidebar::gadget_flash::SidebarGadgetState;
 use crate::ui::sidebar::{
-    ArmedSidebarEntry, SidebarAction, SidebarChromeLayoutSpec, SidebarTab,
-    build_sidebar_view_with_spec, hit_test_item,
+    ArmedSidebarEntry, SidebarAction, SidebarChromeLayoutSpec, build_sidebar_view_with_spec,
+    hit_test_item,
 };
 
 /// The presentation frame of `sim` as `owner` sees it: the sidebar reads its
@@ -337,7 +339,7 @@ fn refresh_fixture_sidebar(
         .as_ref()
         .and_then(ArmedSidebarEntry::as_building_placement)
         .and_then(|name| fixture.sim.interner().get(name));
-    fixture.projection.model.apply_cameo_draw_state(
+    fixture.projection.apply_cameo_states(
         &mut view,
         &fixture.sim,
         &frame_for(&fixture.sim, &fixture.rules, fixture.owner),
@@ -438,7 +440,7 @@ fn press_cameo(
     };
     assert_eq!(dispatched_press, press);
     let category = production::category_for_object(fixture.rules.object(&type_id).unwrap());
-    let click = sidebar_eva::cameo_click(
+    let click = crate::sim::seat_sidebar::click::cameo_click(
         &queue,
         category,
         fixture.sim.interner().get(&type_id),
@@ -625,7 +627,7 @@ fn advance_commands(fixture: &mut Fixture, commands: &[CommandEnvelope]) -> SimF
     let visits = fixture
         .projection
         .model
-        .production_factory_visits(&fixture.sim);
+        .production_factory_visits(&fixture.sim, Some(fixture.owner));
     let projection = std::cell::RefCell::new(&mut fixture.projection);
     let mut clear_request = |type_id| {
         projection
@@ -680,11 +682,10 @@ fn loaded_ready_tabs_wait_for_the_saved_factory_changed_edge() {
             None,
         );
         assert_eq!(
-            fixture.projection.model.ready_building_tabs(
-                &fixture.sim,
-                &frame_for(&fixture.sim, RuleSet::empty_for_test(), owner),
-                owner
-            ),
+            fixture
+                .projection
+                .model
+                .ready_building_tabs(&fixture.sim, owner),
             [true, true],
         );
         let published = advance_commands(&mut fixture, &[]);
@@ -699,6 +700,54 @@ fn loaded_ready_tabs_wait_for_the_saved_factory_changed_edge() {
             "only the unconsumed changed edge registers the loaded reference",
         );
     }
+}
+
+#[test]
+fn older_cameo_linked_to_another_building_arms_the_held_type() {
+    let Some(mut fixture) = paid_ready_fixture() else {
+        return;
+    };
+    let owner = fixture.owner;
+    let gapowr = fixture.sim.interner().get("GAPOWR").unwrap();
+    let gapile = fixture.sim.interner().get("GAPILE").unwrap();
+    // The GAPOWR cameo's factory is the one ready to place it; an older $GAPILE$
+    // cameo still points at that factory.
+    let order = fixture
+        .projection
+        .model
+        .cameo_factory(&fixture.sim, owner, gapowr)
+        .expect("GAPOWR's linked factory")
+        .construction_order();
+    fixture.projection.model.apply_lifecycle_output(
+        &crate::sim::world::LifecycleOutput::ProductionFactoryLinked {
+            owner,
+            type_id: gapile,
+            category: crate::sim::production::ProductionCategory::Building,
+            construction_order: order,
+        },
+        Some(owner),
+        false,
+    );
+    let outcome = fixture
+        .projection
+        .model
+        .press_cameo_type(
+            &fixture.sim,
+            &fixture.rules,
+            owner,
+            gapile,
+            crate::sim::seat_sidebar::click::CameoPress::Left,
+            crate::sim::seat_sidebar::CameoClickOptions::default(),
+        )
+        .expect("the older cameo press resolves");
+    assert_eq!(
+        outcome
+            .place_building
+            .expect("the ready product arms")
+            .type_id,
+        gapowr,
+        "the linked Factory's held building, not the clicked cameo's type"
+    );
 }
 
 #[test]
@@ -833,7 +882,10 @@ fn pending_produce_right_click_suspends_on_arrival_without_duplicate_orders() {
         assert_eq!(running["events"].as_array().unwrap().len(), 1);
         assert_eq!(running["events"][0]["kind"], 15);
         assert!(right.sound && !right.clear_building_placement);
-        assert_eq!(right.eva, Some(sidebar_eva::EVA_ON_HOLD));
+        assert_eq!(
+            right.eva,
+            Some(crate::sim::seat_sidebar::click::EVA_ON_HOLD)
+        );
         crate::app::input::commands::schedule_command_in_sim(
             &mut fixture.sim,
             "Americans",
@@ -1607,7 +1659,10 @@ fn own_ready_cameo_right_clears_other_category_pending_before_abandon() {
 
         assert!(click.clear_building_placement);
         assert!(click.sound);
-        assert_eq!(click.eva, Some(sidebar_eva::EVA_CANCELED));
+        assert_eq!(
+            click.eva,
+            Some(crate::sim::seat_sidebar::click::EVA_CANCELED)
+        );
         assert_eq!(click.order, Some(CameoOrder::Abandon { all: shift }));
         assert!(fixture.input.targeting_mode.is_none());
         assert!(fixture.input.building_placement_preview.is_none());
@@ -2285,7 +2340,10 @@ fn null_product_cameo_right_retains_orphan_until_house_abandon() {
     );
     assert!(click.clear_building_placement);
     assert!(click.sound);
-    assert_eq!(click.eva, Some(sidebar_eva::EVA_CANCELED));
+    assert_eq!(
+        click.eva,
+        Some(crate::sim::seat_sidebar::click::EVA_CANCELED)
+    );
     assert_eq!(click.order, Some(CameoOrder::Abandon { all: false }));
     assert_current_matches_native(
         &fixture,

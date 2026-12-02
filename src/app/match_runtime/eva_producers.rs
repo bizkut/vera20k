@@ -7,7 +7,7 @@
 //! [`crate::sim::announcements`] (RFC 0002 E6), so the machine API reports
 //! the same lines. Lines gamemd speaks inside the click handler itself
 //! (before its `EventClass` is queued) are app events and live next to the
-//! click: `crate::app::input::sidebar_eva`,
+//! click: `crate::sim::seat_sidebar::click`,
 //! `crate::app::input::commands::place_ready_building_at_cell`,
 //! `crate::app::input::context_order` (rally).
 //!

@@ -1,8 +1,9 @@
+use crate::sim::seat_sidebar::SidebarTab;
 use super::*;
 use crate::rules::{ini_parser::IniFile, ruleset::RuleSet};
 use crate::sim::superweapon::{SuperWeaponInstance, superweapon_views_for_owner};
 use crate::sim::world::Simulation;
-use crate::ui::sidebar::{self, SidebarAction, SidebarChromeLayoutSpec, SidebarItem, SidebarTab};
+use crate::ui::sidebar::{self, SidebarAction, SidebarChromeLayoutSpec, SidebarItem};
 
 fn sidebar_item(
     sim: &Simulation,
@@ -11,7 +12,7 @@ fn sidebar_item(
     section: &str,
 ) -> SidebarItem {
     let views = superweapon_views_for_owner(sim, rules, &owner);
-    let cameos = sidebar::cameo_order::CameoStrips::layout_fixture(&[], &[], &views);
+    let cameos = crate::sim::seat_sidebar::cameo_order::CameoStrips::layout_fixture(&[], &[], &views);
     let view = sidebar::build_sidebar_view_with_spec(
         SidebarChromeLayoutSpec::stock(),
         sidebar::SidebarFrame::native(800, 600),

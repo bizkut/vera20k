@@ -2,11 +2,11 @@
 //! Native lifecycle: Mouse Save5BE6D0 / Load5BDF70 / no-init5BE9B0.
 
 use super::*;
-use crate::app::sidebar_projection::SidebarModel;
+use crate::sim::seat_sidebar::SeatSidebar;
 use crate::sim::intern::InternedId;
 use crate::sim::snapshot::{SavedCameoId, SavedSidebarOrder};
-use crate::ui::sidebar::SidebarTab;
-use crate::ui::sidebar::cameo_order::{Cameo, CameoKey, CameoRequestState};
+use crate::sim::seat_sidebar::SidebarTab;
+use crate::sim::seat_sidebar::cameo_order::{Cameo, CameoKey, CameoRequestState};
 use std::fmt::Write;
 
 fn fixture() -> (Simulation, RuleSet, InternedId, [InternedId; 2]) {
@@ -106,8 +106,8 @@ fn scrolling_fixture() -> (Simulation, RuleSet, InternedId, Vec<Cameo>) {
     (sim, rules, owner, candidates)
 }
 
-fn scrolled_projection(owner: InternedId, candidates: &[Cameo]) -> SidebarModel {
-    let mut projection = SidebarModel::default();
+fn scrolled_projection(owner: InternedId, candidates: &[Cameo]) -> SeatSidebar {
+    let mut projection = SeatSidebar::default();
     assert!(
         !projection
             .reconcile_fixture(owner, candidates, 1, false)
@@ -139,8 +139,8 @@ fn candidates(types: [InternedId; 2], first_cost: i32) -> Vec<Cameo> {
         .collect()
 }
 
-fn retained_history(owner: InternedId, types: [InternedId; 2]) -> SidebarModel {
-    let mut projection = SidebarModel::default();
+fn retained_history(owner: InternedId, types: [InternedId; 2]) -> SeatSidebar {
+    let mut projection = SeatSidebar::default();
     assert!(
         !projection
             .reconcile_fixture(owner, &candidates(types, 100), 3, false)
@@ -220,7 +220,7 @@ fn sw_sidebar_expanded_flag_survives_the_snapshot_envelope() {
 /// Mouse Save 5BE6D0 / Load 5BDF70 keep the open tab (ActiveTab, +0x539C).
 #[test]
 fn a_loaded_game_opens_the_tab_it_was_saved_on() {
-    use crate::ui::sidebar::SidebarTab;
+    use crate::sim::seat_sidebar::SidebarTab;
     let (sim, rules, owner, types) = fixture();
     let saved = retained_history(owner, types)
         .saved_order()
@@ -230,11 +230,11 @@ fn a_loaded_game_opens_the_tab_it_was_saved_on() {
     let mut runtime = crate::sim::runtime::SimRuntime::from_simulation(sim);
     let committed = prepared.commit_into(&mut runtime);
     assert_eq!(
-        crate::app::sidebar_projection::loaded_active_tab(committed.sidebar_order.as_ref()),
+        crate::sim::seat_sidebar::loaded_active_tab(committed.sidebar_order.as_ref()),
         SidebarTab::Infantry
     );
     assert_eq!(
-        crate::app::sidebar_projection::loaded_active_tab(None),
+        crate::sim::seat_sidebar::loaded_active_tab(None),
         SidebarTab::Building
     );
 }
@@ -292,7 +292,7 @@ fn sidebar_order_prepares_and_commits_unsorted_history_without_reinserting_survi
     let (sim, rules, owner, types) = fixture();
     let saved = retained_history(owner, types).saved_order().unwrap();
     let bytes = save(&sim, &rules, Some(&saved));
-    let mut outgoing = SidebarModel::default();
+    let mut outgoing = SeatSidebar::default();
     assert!(
         !outgoing
             .reconcile_fixture(owner, &candidates(types, 400), 3, false)
@@ -460,8 +460,8 @@ fn pending_requests_survive_the_save_transaction_with_reset_prediction() {
         &rules,
         owner,
         types[0],
-        crate::app::input::sidebar_eva::CameoClick {
-            order: Some(crate::app::input::sidebar_eva::CameoOrder::Produce),
+        crate::sim::seat_sidebar::click::CameoClick {
+            order: Some(crate::sim::seat_sidebar::click::CameoOrder::Produce),
             ..Default::default()
         },
     );
@@ -475,7 +475,7 @@ fn pending_requests_survive_the_save_transaction_with_reset_prediction() {
     let prepared = prepare(&bytes, &sim, &rules).expect("valid retained requests");
     let mut runtime = crate::sim::runtime::SimRuntime::from_simulation(Simulation::new());
     let committed = prepared.commit_into(&mut runtime);
-    let mut restored = SidebarModel::default();
+    let mut restored = SeatSidebar::default();
     restored.restore_order(committed.sidebar_order);
     assert_eq!(
         restored.cameo_request(types[0]),

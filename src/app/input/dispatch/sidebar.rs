@@ -9,21 +9,15 @@ use crate::app::PlatformState;
 use crate::app::audio_runtime::AppAudioRuntime;
 use crate::app::diagnostics::state::DiagnosticsState;
 use crate::app::frontend::state::FrontendState;
-use crate::app::input::commands::{
-    cancel_build_by_type, preferred_command_owner, queue_build_by_type, schedule_command,
-    suspend_build,
-};
-use crate::app::input::sidebar_eva;
+use crate::app::input::commands::{preferred_command_owner, schedule_command};
 use crate::app::match_audio::MatchAudioState;
-use crate::app::match_runtime::sim_host::SimHost;
 use crate::app::match_runtime::state::MatchState;
 use crate::app::persistence::PersistenceState;
 use crate::app::presentation::sidebar_render::current_sidebar_view;
 use crate::app::process_assets::ProcessAssets;
 use crate::app::renderer_state::RendererState;
 use crate::audio::sfx::SfxPlayer;
-use crate::map::entities::EntityCategory;
-use crate::sim::command::Command;
+use crate::sim::seat_sidebar::click;
 use crate::ui::game_screen::GameScreen;
 use crate::ui::sidebar::SidebarAction;
 
@@ -117,7 +111,7 @@ pub(crate) fn sidebar_scroll_command(
     }
     let presentation = &mut match_state.match_presentation;
     presentation.sidebar_projection.model.queue_scroll(
-        presentation.active_sidebar_tab,
+        presentation.sidebar_projection.model.active_tab(),
         action == WheelAction::SidebarDown,
         visible_rows,
         1,
@@ -143,13 +137,6 @@ pub(crate) fn local_queue_view(
     }
 }
 
-/// The interned id a type name already has in the sim (never interns).
-fn local_interned(sim_runtime: &SimHost, type_id: &str) -> Option<crate::sim::intern::InternedId> {
-    sim_runtime
-        .runtime()
-        .and_then(|rt| rt.simulation.interner().get(type_id))
-}
-
 /// Speak an app-local EVA line (`VoxClass::PlayEVA(name, -1)` inside a click
 /// handler): the entry's own `Type=`/`Priority=` route it.
 pub(crate) fn push_local_eva(match_audio: &mut MatchAudioState, event: &str) {
@@ -162,7 +149,7 @@ pub(crate) fn push_local_eva(match_audio: &mut MatchAudioState, event: &str) {
 }
 
 /// A press on a build cameo: `SelectClass::Action @ 0x006AAD00`'s decision
-/// (`sidebar_eva::cameo_click`) against the local player's queue, then its
+/// (`crate::sim::seat_sidebar::click::cameo_click`) against the local player's queue, then its
 /// `GUIBuildSound`, EVA line and event.
 ///
 /// `shift` also feeds VERA's own Shift repeat, off unless the player ticks
@@ -171,7 +158,7 @@ pub(crate) fn push_local_eva(match_audio: &mut MatchAudioState, event: &str) {
 /// unshifted or right-button press is byte-for-byte the ported decision. The
 /// sound and the EVA line are spoken once per click regardless of the repeat.
 /// When Ares plays in the game (`RuleSet::ares`) Shift repeats without the
-/// option, five copies ([`sidebar_eva::produce_copies`]).
+/// option, five copies ([`crate::sim::seat_sidebar::click::produce_copies`]).
 fn sidebar_cameo_press(
     platform: &PlatformState,
     renderer: &RendererState,
@@ -182,73 +169,31 @@ fn sidebar_cameo_press(
     sfx_player: &mut Option<SfxPlayer>,
     persistence: &PersistenceState,
     type_id: &str,
-    press: sidebar_eva::CameoPress,
+    press: crate::sim::seat_sidebar::click::CameoPress,
     at_build_limit: bool,
     shift: bool,
 ) {
+    use crate::sim::seat_sidebar::{CameoClickOptions, click};
+    let _ = at_build_limit;
     let Some(category) = crate::app::state::active_rules(frontend, match_state)
         .and_then(|rules| rules.object(type_id))
         .map(crate::sim::production::category_for_object)
     else {
         return;
     };
-    let queue = local_queue_view(frontend, match_state);
-    let type_iid = local_interned(&match_state.sim_runtime, type_id);
-    let linked_factory = preferred_command_owner(&match_state.sim_runtime).and_then(|owner| {
-        let sim = &match_state.sim_runtime.runtime()?.simulation;
-        match_state
-            .match_presentation
-            .sidebar_projection
-            .model
-            .cameo_factory(sim, sim.interner().get(&owner)?, type_iid?)
-            .map(|factory| {
-                (
-                    factory.cameo_state(),
-                    factory
-                        .complete_object()
-                        .and_then(|object| object.entity_id.map(|held| (object.type_id, held))),
-                )
-            })
-    });
-    // The linked Factory's state also decides whether Shift may repeat: a held
-    // or finished build takes the resume/placement arm, not a fresh PRODUCE.
-    let own_for_repeat = linked_factory.map(|(status, _)| status);
-    // The scenario's rules, as the simulation reads them, not the Options
-    // box: a change there waits for the next scenario.
-    let building_production_queue = crate::app::state::active_rules(frontend, match_state)
-        .is_some_and(|rules| rules.general.building_production_queue);
-    let click = sidebar_eva::cameo_click_with_queue(
-        &queue,
-        category,
-        type_iid,
-        own_for_repeat,
-        type_iid.and_then(|type_id| {
-            match_state
-                .match_presentation
-                .sidebar_projection
-                .model
-                .cameo_request(type_id)
-        }),
-        press,
-        at_build_limit,
-        building_production_queue,
-    );
-    // VERA's own modifiers, all behind the Options page's Shift-Click Batch
-    // Queue (`[VERA] ShiftQueue=`): Shift + right cancels a running build and
-    // its copies at once; Ctrl + left builds a mobile type endlessly, and a
-    // second Ctrl + left or any cancel ends that.
-    let vera_keys = persistence.options_profile.shift_queue;
-    let click = if vera_keys {
-        sidebar_eva::shift_right_cancels_running(click, press)
-    } else {
-        click
+    let Some(owner_name) = preferred_command_owner(&match_state.sim_runtime) else {
+        return;
     };
+    let profile = &persistence.options_profile;
+    let vera_keys = profile.shift_queue;
     let ctrl_repeat = vera_keys
-        && press == sidebar_eva::CameoPress::Left
+        && press == click::CameoPress::Left
         && is_ctrl_held(&match_state.input)
         && super::build_repeat::repeats(category);
-    let repeat = &mut match_state.input.build_repeat;
-    if ctrl_repeat && repeat.stop(type_id) {
+    // A second Ctrl+left on the same type ends VERA's repeat and issues no
+    // cameo event (the first press already queued its copy).
+    if ctrl_repeat && match_state.input.build_repeat.is_repeating(type_id) {
+        match_state.input.build_repeat.stop(type_id);
         crate::app::App::play_shell_rules_sound(
             frontend,
             match_state,
@@ -258,11 +203,49 @@ fn sidebar_cameo_press(
         );
         return;
     }
+    let options = CameoClickOptions {
+        building_production_queue: crate::app::state::active_rules(frontend, match_state)
+            .is_some_and(|rules| rules.general.building_production_queue),
+        shift_queue: vera_keys,
+        shift_queue_count: profile.shift_queue_count,
+        ares: crate::app::state::active_rules(frontend, match_state)
+            .is_some_and(|rules| rules.ares()),
+        shift,
+        front: vera_keys
+            && press == click::CameoPress::Left
+            && is_alt_held(&match_state.input)
+            && !click::is_structure_strip(category),
+    };
+    let outcome = {
+        let Some(runtime) = match_state.sim_runtime.runtime() else {
+            return;
+        };
+        let sim = &runtime.simulation;
+        let rules = &runtime.resources.rules;
+        let (Some(owner), Some(type_iid)) =
+            (sim.interner().get(&owner_name), sim.interner().get(type_id))
+        else {
+            return;
+        };
+        match match_state
+            .match_presentation
+            .sidebar_projection
+            .model
+            .press_cameo_type(sim, rules, owner, type_iid, press, options)
+        {
+            Ok(outcome) => outcome,
+            Err(_) => return,
+        }
+    };
+    let click = outcome.click;
+    // VERA's endless build toggles on the native decision the core owner
+    // produced.
+    let repeat = &mut match_state.input.build_repeat;
     match click.order {
-        Some(sidebar_eva::CameoOrder::Produce) if ctrl_repeat => {
+        Some(click::CameoOrder::Produce) if ctrl_repeat => {
             repeat.toggle(type_id);
         }
-        Some(sidebar_eva::CameoOrder::Abandon { .. }) => {
+        Some(click::CameoOrder::Abandon { .. }) => {
             repeat.stop(type_id);
         }
         _ if click.then_abandon.is_some() => {
@@ -284,9 +267,6 @@ fn sidebar_cameo_press(
     }
     if let Some(line) = click.eva {
         push_local_eva(&mut match_state.match_audio, line);
-        // Accessibility: `EVA_Building` / `EVA_Training` / `EVA_Canceled`
-        // name no object, but the clicked cameo's type key is right here.
-        // Other click lines (hold, refusal, target select) post nothing.
         crate::app::input::messages::post_eva_production_start(
             platform,
             renderer,
@@ -299,10 +279,7 @@ fn sidebar_cameo_press(
             line,
             type_id,
         );
-        // A single ABANDON removed exactly this cameo's build. ABANDON_ALL
-        // removed a set the voice does not name either, so it names nothing.
-        if line == sidebar_eva::EVA_CANCELED && sidebar_eva::cancel_names_clicked_type(click.order)
-        {
+        if line == click::EVA_CANCELED && click::cancel_names_clicked_type(click.order) {
             crate::app::input::messages::post_eva_cancel(
                 platform,
                 renderer,
@@ -313,148 +290,62 @@ fn sidebar_cameo_press(
                 sfx_player,
                 persistence,
                 type_id,
-                sidebar_eva::is_structure_strip(category),
+                click::is_structure_strip(category),
             );
         }
     }
-    let owner = preferred_command_owner(&match_state.sim_runtime).and_then(|name| {
-        match_state
+    // The core owner built the client's own native records (PRODUCE,
+    // SUSPEND, ABANDON, PLACE); schedule them in order.
+    for command in outcome.commands {
+        schedule_command(
+            platform,
+            renderer,
+            diag,
+            frontend,
+            match_state,
+            process_assets,
+            sfx_player,
+            persistence,
+            &owner_name,
+            command,
+        );
+    }
+    if outcome.place_refused {
+        push_local_eva(&mut match_state.match_audio, click::EVA_UNABLE_TO_COMPLY);
+        return;
+    }
+    if let Some(arm) = outcome.place_building {
+        let held_type = {
+            let Some(runtime) = match_state.sim_runtime.runtime() else {
+                return;
+            };
+            runtime
+                .simulation
+                .interner()
+                .try_resolve(arm.type_id)
+                .unwrap_or_default()
+                .to_owned()
+        };
+        let Some(owner_id) = match_state
             .sim_runtime
-            .runtime()?
-            .simulation
-            .interner()
-            .get(&name)
-    });
-    if let (Some(runtime), Some(owner), Some(type_id)) =
-        (match_state.sim_runtime.runtime(), owner, type_iid)
-    {
-        match_state
-            .match_presentation
-            .sidebar_projection
-            .model
-            .record_cameo_click(
-                &runtime.simulation,
-                &runtime.resources.rules,
-                owner,
-                type_id,
-                click,
+            .runtime()
+            .and_then(|runtime| runtime.simulation.interner().get(&owner_name))
+        else {
+            return;
+        };
+        if match_state
+            .input
+            .begin_building_placement(&held_type, arm.held, owner_id)
+        {
+            centre_placement_on_factory(
+                platform,
+                renderer,
+                frontend,
+                match_state,
+                persistence,
+                arm.builder,
             );
-    }
-    match click.order {
-        None => {}
-        Some(sidebar_eva::CameoOrder::Produce) => {
-            // The copies carry the current tick, so they execute in one frame in
-            // issue order; the sound and EVA above were spoken once. Shift
-            // repeats while the Options page's Shift-Click Batch Queue
-            // (`[VERA] ShiftQueue=`) is ticked, `[VERA] ShiftQueueCount=` times,
-            // and always when Ares plays in the game (`RuleSet::ares`; Ares.dll
-            // 10064520, hook 0x6AB773).
-            let ares = crate::app::state::active_rules(frontend, match_state)
-                .is_some_and(|rules| rules.ares());
-            let profile = &persistence.options_profile;
-            let repeat = sidebar_eva::produce_copies(
-                category,
-                own_for_repeat,
-                shift,
-                profile.shift_queue,
-                profile.shift_queue_count,
-                building_production_queue,
-                ares,
-            );
-            // VERA's Alt + left click (same option): the new copies jump the
-            // waiting builds of other types, through ordinary ABANDON and
-            // PRODUCE events in one frame (`sidebar_eva::front_of_queue`).
-            // A held or finished build of this type takes the resume arm.
-            let appends = !matches!(
-                own_for_repeat,
-                Some(
-                    crate::sim::production::BuildQueueState::Paused
-                        | crate::sim::production::BuildQueueState::Done
-                )
-            );
-            let front = (profile.shift_queue
-                && press == sidebar_eva::CameoPress::Left
-                && is_alt_held(&match_state.input)
-                && !sidebar_eva::is_structure_strip(category)
-                && appends)
-                .then(|| {
-                    sidebar_eva::front_of_queue(
-                        &queue,
-                        category,
-                        type_iid?,
-                        repeat,
-                        crate::app::state::active_rules(frontend, match_state)?
-                            .general
-                            .maximum_queued_objects,
-                    )
-                })
-                .flatten();
-            match front {
-                Some((jumped, copies)) => {
-                    let jumped: Vec<String> = jumped
-                        .into_iter()
-                        .filter_map(|id| {
-                            let sim = &match_state.sim_runtime.runtime()?.simulation;
-                            Some(sim.interner().resolve(id).to_string())
-                        })
-                        .collect();
-                    for queued in &jumped {
-                        cancel_build_by_type(
-                            platform,
-                            renderer,
-                            diag,
-                            frontend,
-                            match_state,
-                            process_assets,
-                            sfx_player,
-                            persistence,
-                            queued,
-                            false,
-                        );
-                    }
-                    queue_build_by_type(
-                        platform,
-                        renderer,
-                        diag,
-                        frontend,
-                        match_state,
-                        process_assets,
-                        sfx_player,
-                        persistence,
-                        type_id,
-                        copies,
-                    );
-                    for queued in &jumped {
-                        queue_build_by_type(
-                            platform,
-                            renderer,
-                            diag,
-                            frontend,
-                            match_state,
-                            process_assets,
-                            sfx_player,
-                            persistence,
-                            queued,
-                            1,
-                        );
-                    }
-                }
-                None => queue_build_by_type(
-                    platform,
-                    renderer,
-                    diag,
-                    frontend,
-                    match_state,
-                    process_assets,
-                    sfx_player,
-                    persistence,
-                    type_id,
-                    repeat,
-                ),
-            }
-        }
-        Some(sidebar_eva::CameoOrder::Suspend) => {
-            suspend_build(
+            queue_selection_snapshot_command(
                 platform,
                 renderer,
                 diag,
@@ -463,179 +354,14 @@ fn sidebar_cameo_press(
                 process_assets,
                 sfx_player,
                 persistence,
-                type_id,
+                Vec::new(),
+                false,
             );
-            // Select6AB1D4 plays GUIBuildSound again before this ABANDON.
-            if let Some(all) = click.then_abandon {
-                crate::app::App::play_shell_rules_sound(
-                    frontend,
-                    match_state,
-                    process_assets,
-                    sfx_player,
-                    |rules| rules.general.gui_build_sound.as_deref(),
-                );
-                cancel_build_by_type(
-                    platform,
-                    renderer,
-                    diag,
-                    frontend,
-                    match_state,
-                    process_assets,
-                    sfx_player,
-                    persistence,
-                    type_id,
-                    all,
-                );
-            }
+            match_state
+                .match_presentation
+                .sidebar_gadget_state
+                .disable_cursor_modes();
         }
-        Some(sidebar_eva::CameoOrder::Abandon { all }) => {
-            cancel_build_by_type(
-                platform,
-                renderer,
-                diag,
-                frontend,
-                match_state,
-                process_assets,
-                sfx_player,
-                persistence,
-                type_id,
-                all,
-            );
-        }
-        Some(sidebar_eva::CameoOrder::Place) => {
-            // Select6AB30D plays GUIBuildSound before ObjectFindFactory5F5C20
-            // (0,0) at6AB31A, including repeated pending clicks. A null builder
-            // instead queues ABANDON16 before EVA_UnableToComply6AB3A9.
-            let ready_target =
-                preferred_command_owner(&match_state.sim_runtime).and_then(|owner| {
-                    let runtime = match_state.sim_runtime.runtime()?;
-                    let sim = &runtime.simulation;
-                    let rules = &runtime.resources.rules;
-                    let owner_id = sim.interner().get(&owner)?;
-                    // Select6AB2CC reads this linked Factory's actual product;
-                    // an older cameo can still refer to a rearmed Factory.
-                    let (held_type, held) = linked_factory?.1?;
-                    let builder = ready_cameo_factory(sim, rules, held)?;
-                    Some((
-                        owner_id,
-                        held,
-                        sim.interner().resolve(held_type).to_string(),
-                        sim.entities().get(held)?.category() == EntityCategory::Structure,
-                        builder,
-                    ))
-                });
-            let Some((owner_id, held, held_type, is_building, builder)) = ready_target else {
-                return;
-            };
-            let Some(builder) = builder else {
-                cancel_build_by_type(
-                    platform,
-                    renderer,
-                    diag,
-                    frontend,
-                    match_state,
-                    process_assets,
-                    sfx_player,
-                    persistence,
-                    type_id,
-                    false,
-                );
-                push_local_eva(
-                    &mut match_state.match_audio,
-                    sidebar_eva::EVA_UNABLE_TO_COMPLY,
-                );
-                return;
-            };
-            if !is_building {
-                // Select6AB3D9..6AB459 emits PLACE11 using the requested
-                // cameo's kind/Naval slot and index -1, without HasChanged.
-                // The existing receiver resolves the current complete head.
-                // Source: tools/sidebar_oracle/factory_sale_sidebar.md.
-                let issued = match_state.sim_runtime.runtime().and_then(|runtime| {
-                    let sim = &runtime.simulation;
-                    let rules = &runtime.resources.rules;
-                    let mut selection = crate::sim::production::ProductionSelection::for_type(
-                        rules,
-                        rules.object(type_id)?,
-                    )?;
-                    selection.type_index = -1;
-                    //6AB3D9 reads the clicked type's Naval; EBP retains its
-                    //type RTTI.6AB3F4 instead takes the House from the product.
-                    let product_owner = sim.entities().get(held)?.owner();
-                    let record = sim.encode_place_record(product_owner, selection, (0, 0))?;
-                    Some((sim.interner().resolve(product_owner).to_owned(), record))
-                });
-                if let Some((owner, record)) = issued {
-                    schedule_command(
-                        platform,
-                        renderer,
-                        diag,
-                        frontend,
-                        match_state,
-                        process_assets,
-                        sfx_player,
-                        persistence,
-                        &owner,
-                        Command::SynchronizedRecord { record },
-                    );
-                }
-                return;
-            }
-            // ManualPlace4FB852 refuses while any building placement is pending.
-            if match_state
-                .input
-                .begin_building_placement(&held_type, held, owner_id)
-            {
-                centre_placement_on_factory(
-                    platform,
-                    renderer,
-                    frontend,
-                    match_state,
-                    persistence,
-                    builder,
-                );
-                // ManualPlace4FB881 calls UnselectAll48DC90 only on entry.
-                // This existing owner clears immediate selection/follow and
-                // schedules the authoritative membership commit. A clear has
-                // no additions, so its effects do not depend on cursor mode.
-                queue_selection_snapshot_command(
-                    platform,
-                    renderer,
-                    diag,
-                    frontend,
-                    match_state,
-                    process_assets,
-                    sfx_player,
-                    persistence,
-                    Vec::new(),
-                    false,
-                );
-                let gadgets = &mut match_state.match_presentation.sidebar_gadget_state;
-                gadgets.disable_cursor_modes();
-            }
-        }
-    }
-}
-
-/// The factory a ready cameo's click places `held` from: the product's
-/// `ObjectClass::FindFactory(0, 0)` (`0x005F5C20`, called at `0x006AB31A`),
-/// or with Ares `HouseExt::FindFactory(owner, type, 0, 1, 0, 1)`
-/// (SidebarClass_ProcessCameoClick_Power, Ares.dll `10025170`, hook
-/// `0x006AB312`). None where Ares ends the click because only factories
-/// without power fit (`0x006AB95A`): no abandon and no EVA follow.
-pub(in crate::app::input) fn ready_cameo_factory(
-    sim: &crate::sim::world::Simulation,
-    rules: &crate::rules::ruleset::RuleSet,
-    held: u64,
-) -> Option<Option<u64>> {
-    use crate::sim::production::AresObjectFactory;
-    if !rules.ares_form() {
-        return Some(sim.object_find_factory(rules, held, false, false));
-    }
-    match crate::sim::production::ares_object_factory(sim, rules, held) {
-        AresObjectFactory::Unpowered => None,
-        AresObjectFactory::Missing => Some(None),
-        AresObjectFactory::Found(id) => Some(Some(id)),
     }
 }
 
@@ -704,7 +430,11 @@ fn apply_sidebar_action_inner(
         ),
         SidebarAction::SelectTab(tab) => {
             // Retained strips own their rows; changing tabs only selects a strip.
-            match_state.match_presentation.active_sidebar_tab = tab;
+            match_state
+                .match_presentation
+                .sidebar_projection
+                .model
+                .set_active_tab(tab);
         }
         SidebarAction::CameoPress {
             type_id,
@@ -713,9 +443,9 @@ fn apply_sidebar_action_inner(
             at_build_limit,
         } => {
             let press = if right {
-                sidebar_eva::CameoPress::Right { shift }
+                click::CameoPress::Right { shift }
             } else {
-                sidebar_eva::CameoPress::Left
+                click::CameoPress::Left
             };
             sidebar_cameo_press(
                 platform,

@@ -8,6 +8,7 @@
 //! superweapons, build lists, selection, teams and orders itself. The page
 //! decides when the browser's plays; Android's plays each battle that begins
 //! with the Options page's Touch Controls box on (`[VERA] TouchControls=`).
+use crate::sim::seat_sidebar::SidebarTab;
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -15,7 +16,7 @@ use serde_json::{Value, json};
 use crate::app::AppState;
 use crate::app::input::hotkeys::HotkeyCommand;
 use crate::ui::game_screen::GameScreen;
-use crate::ui::sidebar::{SidebarAction, SidebarTab};
+use crate::ui::sidebar::{SidebarAction};
 
 /// How often the overlay's state is published.
 const PUBLISH_EVERY_MS: f64 = 150.0;

@@ -74,6 +74,20 @@ class EffectKind(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     EFFECT_KIND_PSYCHIC_REVEAL: _ClassVar[EffectKind]
     EFFECT_KIND_GAP_GENERATOR: _ClassVar[EffectKind]
 
+class SidebarTab(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+    __slots__ = ()
+    SIDEBAR_TAB_UNSPECIFIED: _ClassVar[SidebarTab]
+    SIDEBAR_TAB_BUILDING: _ClassVar[SidebarTab]
+    SIDEBAR_TAB_DEFENSE: _ClassVar[SidebarTab]
+    SIDEBAR_TAB_INFANTRY: _ClassVar[SidebarTab]
+    SIDEBAR_TAB_VEHICLE: _ClassVar[SidebarTab]
+
+class CameoButton(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+    __slots__ = ()
+    CAMEO_BUTTON_UNSPECIFIED: _ClassVar[CameoButton]
+    CAMEO_BUTTON_LEFT: _ClassVar[CameoButton]
+    CAMEO_BUTTON_RIGHT: _ClassVar[CameoButton]
+
 class ActionResultCode(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     __slots__ = ()
     ACTION_RESULT_UNSPECIFIED: _ClassVar[ActionResultCode]
@@ -213,6 +227,14 @@ EFFECT_KIND_IRON_CURTAIN: EffectKind
 EFFECT_KIND_RADIATION_SITE: EffectKind
 EFFECT_KIND_PSYCHIC_REVEAL: EffectKind
 EFFECT_KIND_GAP_GENERATOR: EffectKind
+SIDEBAR_TAB_UNSPECIFIED: SidebarTab
+SIDEBAR_TAB_BUILDING: SidebarTab
+SIDEBAR_TAB_DEFENSE: SidebarTab
+SIDEBAR_TAB_INFANTRY: SidebarTab
+SIDEBAR_TAB_VEHICLE: SidebarTab
+CAMEO_BUTTON_UNSPECIFIED: CameoButton
+CAMEO_BUTTON_LEFT: CameoButton
+CAMEO_BUTTON_RIGHT: CameoButton
 ACTION_RESULT_UNSPECIFIED: ActionResultCode
 ACTION_RESULT_SUCCESS: ActionResultCode
 ACTION_RESULT_INVALID_ARGUMENT: ActionResultCode
@@ -895,7 +917,7 @@ class RequestAction(_message.Message):
     def __init__(self, actions: _Optional[_Iterable[_Union[Action, _Mapping]]] = ...) -> None: ...
 
 class Action(_message.Message):
-    __slots__ = ("action_id", "order", "cheer", "resign", "diplomacy", "chat", "smart", "selection", "plan", "mode")
+    __slots__ = ("action_id", "order", "cheer", "resign", "diplomacy", "chat", "smart", "selection", "plan", "mode", "sidebar_tab", "sidebar_scroll", "cameo_click")
     ACTION_ID_FIELD_NUMBER: _ClassVar[int]
     ORDER_FIELD_NUMBER: _ClassVar[int]
     CHEER_FIELD_NUMBER: _ClassVar[int]
@@ -906,6 +928,9 @@ class Action(_message.Message):
     SELECTION_FIELD_NUMBER: _ClassVar[int]
     PLAN_FIELD_NUMBER: _ClassVar[int]
     MODE_FIELD_NUMBER: _ClassVar[int]
+    SIDEBAR_TAB_FIELD_NUMBER: _ClassVar[int]
+    SIDEBAR_SCROLL_FIELD_NUMBER: _ClassVar[int]
+    CAMEO_CLICK_FIELD_NUMBER: _ClassVar[int]
     action_id: int
     order: ActionRawOrder
     cheer: ActionCheer
@@ -916,7 +941,32 @@ class Action(_message.Message):
     selection: ActionSelection
     plan: ActionRawPlan
     mode: ActionToggleMode
-    def __init__(self, action_id: _Optional[int] = ..., order: _Optional[_Union[ActionRawOrder, _Mapping]] = ..., cheer: _Optional[_Union[ActionCheer, _Mapping]] = ..., resign: _Optional[_Union[ActionResign, _Mapping]] = ..., diplomacy: _Optional[_Union[ActionDiplomacy, _Mapping]] = ..., chat: _Optional[_Union[ActionChat, _Mapping]] = ..., smart: _Optional[_Union[ActionSmart, _Mapping]] = ..., selection: _Optional[_Union[ActionSelection, _Mapping]] = ..., plan: _Optional[_Union[ActionRawPlan, _Mapping]] = ..., mode: _Optional[_Union[ActionToggleMode, _Mapping]] = ...) -> None: ...
+    sidebar_tab: ActionSidebarTab
+    sidebar_scroll: ActionSidebarScroll
+    cameo_click: ActionCameoClick
+    def __init__(self, action_id: _Optional[int] = ..., order: _Optional[_Union[ActionRawOrder, _Mapping]] = ..., cheer: _Optional[_Union[ActionCheer, _Mapping]] = ..., resign: _Optional[_Union[ActionResign, _Mapping]] = ..., diplomacy: _Optional[_Union[ActionDiplomacy, _Mapping]] = ..., chat: _Optional[_Union[ActionChat, _Mapping]] = ..., smart: _Optional[_Union[ActionSmart, _Mapping]] = ..., selection: _Optional[_Union[ActionSelection, _Mapping]] = ..., plan: _Optional[_Union[ActionRawPlan, _Mapping]] = ..., mode: _Optional[_Union[ActionToggleMode, _Mapping]] = ..., sidebar_tab: _Optional[_Union[ActionSidebarTab, _Mapping]] = ..., sidebar_scroll: _Optional[_Union[ActionSidebarScroll, _Mapping]] = ..., cameo_click: _Optional[_Union[ActionCameoClick, _Mapping]] = ...) -> None: ...
+
+class ActionSidebarTab(_message.Message):
+    __slots__ = ("tab",)
+    TAB_FIELD_NUMBER: _ClassVar[int]
+    tab: SidebarTab
+    def __init__(self, tab: _Optional[_Union[SidebarTab, str]] = ...) -> None: ...
+
+class ActionSidebarScroll(_message.Message):
+    __slots__ = ("rows",)
+    ROWS_FIELD_NUMBER: _ClassVar[int]
+    rows: int
+    def __init__(self, rows: _Optional[int] = ...) -> None: ...
+
+class ActionCameoClick(_message.Message):
+    __slots__ = ("tab", "index", "button")
+    TAB_FIELD_NUMBER: _ClassVar[int]
+    INDEX_FIELD_NUMBER: _ClassVar[int]
+    BUTTON_FIELD_NUMBER: _ClassVar[int]
+    tab: SidebarTab
+    index: int
+    button: CameoButton
+    def __init__(self, tab: _Optional[_Union[SidebarTab, str]] = ..., index: _Optional[int] = ..., button: _Optional[_Union[CameoButton, str]] = ...) -> None: ...
 
 class ActionSelection(_message.Message):
     __slots__ = ("kind", "unit_tags", "additive", "group")

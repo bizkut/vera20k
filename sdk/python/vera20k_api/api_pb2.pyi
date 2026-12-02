@@ -556,16 +556,68 @@ class PlayerResult(_message.Message):
     def __init__(self, player_id: _Optional[int] = ..., result: _Optional[_Union[Result, str]] = ...) -> None: ...
 
 class Observation(_message.Message):
-    __slots__ = ("game_loop", "player_common", "raw_data", "score")
+    __slots__ = ("game_loop", "player_common", "raw_data", "score", "ui")
     GAME_LOOP_FIELD_NUMBER: _ClassVar[int]
     PLAYER_COMMON_FIELD_NUMBER: _ClassVar[int]
     RAW_DATA_FIELD_NUMBER: _ClassVar[int]
     SCORE_FIELD_NUMBER: _ClassVar[int]
+    UI_FIELD_NUMBER: _ClassVar[int]
     game_loop: int
     player_common: _raw_pb2.PlayerCommon
     raw_data: _raw_pb2.ObservationRaw
     score: Score
-    def __init__(self, game_loop: _Optional[int] = ..., player_common: _Optional[_Union[_raw_pb2.PlayerCommon, _Mapping]] = ..., raw_data: _Optional[_Union[_raw_pb2.ObservationRaw, _Mapping]] = ..., score: _Optional[_Union[Score, _Mapping]] = ...) -> None: ...
+    ui: ObservationUI
+    def __init__(self, game_loop: _Optional[int] = ..., player_common: _Optional[_Union[_raw_pb2.PlayerCommon, _Mapping]] = ..., raw_data: _Optional[_Union[_raw_pb2.ObservationRaw, _Mapping]] = ..., score: _Optional[_Union[Score, _Mapping]] = ..., ui: _Optional[_Union[ObservationUI, _Mapping]] = ...) -> None: ...
+
+class ObservationUI(_message.Message):
+    __slots__ = ("sidebar",)
+    SIDEBAR_FIELD_NUMBER: _ClassVar[int]
+    sidebar: SidebarPanel
+    def __init__(self, sidebar: _Optional[_Union[SidebarPanel, _Mapping]] = ...) -> None: ...
+
+class SidebarPanel(_message.Message):
+    __slots__ = ("active_tab", "scroll_row", "max_scroll_rows", "strips")
+    ACTIVE_TAB_FIELD_NUMBER: _ClassVar[int]
+    SCROLL_ROW_FIELD_NUMBER: _ClassVar[int]
+    MAX_SCROLL_ROWS_FIELD_NUMBER: _ClassVar[int]
+    STRIPS_FIELD_NUMBER: _ClassVar[int]
+    active_tab: _raw_pb2.SidebarTab
+    scroll_row: int
+    max_scroll_rows: int
+    strips: _containers.RepeatedCompositeFieldContainer[SidebarStrip]
+    def __init__(self, active_tab: _Optional[_Union[_raw_pb2.SidebarTab, str]] = ..., scroll_row: _Optional[int] = ..., max_scroll_rows: _Optional[int] = ..., strips: _Optional[_Iterable[_Union[SidebarStrip, _Mapping]]] = ...) -> None: ...
+
+class SidebarStrip(_message.Message):
+    __slots__ = ("tab", "cameos")
+    TAB_FIELD_NUMBER: _ClassVar[int]
+    CAMEOS_FIELD_NUMBER: _ClassVar[int]
+    tab: _raw_pb2.SidebarTab
+    cameos: _containers.RepeatedCompositeFieldContainer[SidebarCameo]
+    def __init__(self, tab: _Optional[_Union[_raw_pb2.SidebarTab, str]] = ..., cameos: _Optional[_Iterable[_Union[SidebarCameo, _Mapping]]] = ...) -> None: ...
+
+class SidebarCameo(_message.Message):
+    __slots__ = ("type", "superweapon", "enabled", "at_build_limit", "progress", "queued_count", "building", "held", "ready", "armed")
+    TYPE_FIELD_NUMBER: _ClassVar[int]
+    SUPERWEAPON_FIELD_NUMBER: _ClassVar[int]
+    ENABLED_FIELD_NUMBER: _ClassVar[int]
+    AT_BUILD_LIMIT_FIELD_NUMBER: _ClassVar[int]
+    PROGRESS_FIELD_NUMBER: _ClassVar[int]
+    QUEUED_COUNT_FIELD_NUMBER: _ClassVar[int]
+    BUILDING_FIELD_NUMBER: _ClassVar[int]
+    HELD_FIELD_NUMBER: _ClassVar[int]
+    READY_FIELD_NUMBER: _ClassVar[int]
+    ARMED_FIELD_NUMBER: _ClassVar[int]
+    type: str
+    superweapon: bool
+    enabled: bool
+    at_build_limit: bool
+    progress: float
+    queued_count: int
+    building: bool
+    held: bool
+    ready: bool
+    armed: bool
+    def __init__(self, type: _Optional[str] = ..., superweapon: _Optional[bool] = ..., enabled: _Optional[bool] = ..., at_build_limit: _Optional[bool] = ..., progress: _Optional[float] = ..., queued_count: _Optional[int] = ..., building: _Optional[bool] = ..., held: _Optional[bool] = ..., ready: _Optional[bool] = ..., armed: _Optional[bool] = ...) -> None: ...
 
 class Score(_message.Message):
     __slots__ = ("score_type", "score", "kills", "units_lost", "buildings_lost", "built", "credits", "spent_credits", "army_value", "structure_value", "killed_value_units", "killed_value_structures", "lost_value_units", "lost_value_structures", "damage_dealt", "damage_taken", "power_output", "power_drain", "low_power_frames", "idle_factory_frames", "idle_harvester_frames", "apm", "epm", "current_apm", "current_epm")

@@ -2533,7 +2533,10 @@ fn advance_one_simulation_frame(
         .match_presentation
         .sidebar_projection
         .model
-        .production_factory_visits(&rt.simulation);
+        .production_factory_visits(
+            &rt.simulation,
+            rt.simulation.session().current_house(),
+        );
     let mut finish = FrameFinish {
         native_frame,
         local_owner_for_fog,
@@ -2639,13 +2642,18 @@ fn advance_one_simulation_frame(
             }
         };
         let active_tab = crate::app::persistence::commands::saved_active_tab(
-            state.match_state.match_presentation.active_sidebar_tab,
+            state
+                .match_state
+                .match_presentation
+                .sidebar_projection
+                .model
+                .active_tab(),
         );
         let mut prepared = initial_save;
         let persistence = &mut state.persistence;
         let mut campaign_save =
             |sim: &crate::sim::world::Simulation,
-             sidebar: &mut crate::app::sidebar_projection::SidebarModel,
+             sidebar: &mut crate::sim::seat_sidebar::SeatSidebar,
              elapsed_clock: &mut super::frame_pacer::ScenarioElapsedClock| {
                 if let Some(Ok(prepared)) = prepared.as_mut() {
                     // Strip6A8F42 clears requests before MainTick55DBCD.
@@ -3928,7 +3936,7 @@ pub(crate) fn apply_trigger_effects(state: &mut AppState, effects: &[TriggerEffe
                 if let Some(tab) = presentation.sidebar_projection.model.selectable_tab(*index) {
                     // Trigger6E4100 bypasses the player-input lock, retaining
                     // each strip's independent scroll state.
-                    presentation.active_sidebar_tab = tab;
+                    presentation.sidebar_projection.model.set_active_tab(tab);
                 }
             }
             TriggerEffect::FlashSidebarCameo {

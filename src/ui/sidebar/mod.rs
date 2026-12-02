@@ -6,9 +6,6 @@
 //! Native screen geometry comes from `6A5090`/`6A5130`, with shape sizes
 //! from the loaded assets and fixed 60×48 cameo hit zones (`6A8220`).
 
-pub(crate) mod cameo_order;
-#[cfg(all(test, any(tests_ui, tests_app_presentation)))]
-mod cameo_order_tests;
 pub mod command_bar;
 mod frame;
 pub mod gadget_flash;
@@ -30,7 +27,6 @@ pub(crate) use sidebar_view::append_added_grids;
 pub(crate) use sidebar_view::strip_items;
 pub(crate) use sidebar_view::apply_observer_strip;
 pub(crate) use sidebar_view::build_sidebar_view_with_spec;
-pub(crate) use sidebar_view::{CameoFactoryStatus, ObjectCameoDrawInputs, draw_object_cameo};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rect {
@@ -60,65 +56,7 @@ impl Rect {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SidebarTab {
-    Building,
-    Defense,
-    Infantry,
-    Vehicle,
-}
-
-impl SidebarTab {
-    /// TypeToTab 6ABC60 / GetObjectTabIdx 6ABCD0: buildings 0, or 1 with a
-    /// combat BuildCat (production_tech's Defense), infantry 2, units and
-    /// aircraft 3. Super weapons take strip 1 in `CameoStrips`.
-    pub(crate) fn for_category(category: ProductionCategory) -> Self {
-        match category {
-            ProductionCategory::Building => Self::Building,
-            ProductionCategory::Defense => Self::Defense,
-            ProductionCategory::Infantry => Self::Infantry,
-            ProductionCategory::Vehicle
-            | ProductionCategory::Aircraft
-            | ProductionCategory::Ship => Self::Vehicle,
-        }
-    }
-
-    pub fn all() -> [Self; 4] {
-        [Self::Building, Self::Defense, Self::Infantry, Self::Vehicle]
-    }
-
-    pub fn category(self) -> ProductionCategory {
-        match self {
-            Self::Building => ProductionCategory::Building,
-            Self::Defense => ProductionCategory::Defense,
-            Self::Infantry => ProductionCategory::Infantry,
-            Self::Vehicle => ProductionCategory::Vehicle,
-        }
-    }
-
-    pub fn default_active_tab() -> Self {
-        default_active_tab()
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Building => "Build",
-            Self::Defense => "Def",
-            Self::Infantry => "Inf",
-            Self::Vehicle => "Veh",
-        }
-    }
-
-    /// Index into tab00..tab03 SHP array.
-    pub fn tab_index(self) -> usize {
-        match self {
-            Self::Building => 0,
-            Self::Defense => 1,
-            Self::Infantry => 2,
-            Self::Vehicle => 3,
-        }
-    }
-}
+use crate::sim::seat_sidebar::SidebarTab;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SidebarAction {

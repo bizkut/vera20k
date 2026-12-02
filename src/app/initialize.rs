@@ -10,7 +10,7 @@ use crate::app::persistence::options_profile::{RetailOptionsLoad, RetailOptionsP
 use super::{
     ActiveEventLoop, App, AppState, Arc, BTreeMap, BasicSection,
     BitFont, GameConfig, GameScreen, GpuContext, HashMap, HouseRoster, Instant, PhysicalSize,
-    PlatformState, RandomMapGenerationRetention, Result, SidebarChromeLayoutSpec, SidebarTab,
+    PlatformState, RandomMapGenerationRetention, Result, SidebarChromeLayoutSpec,
     StartupAudioDisposition, Window, WindowAttributes, frontend::startup_splash,
 };
 #[cfg(test)]
@@ -1267,7 +1267,6 @@ impl App {
                     ),
                     in_game_chrome: Default::default(),
                     sidebar_projection: Default::default(),
-                    active_sidebar_tab: SidebarTab::default_active_tab(),
                     sidebar_layout_spec,
                     match_layouts: crate::ui::match_layout::MatchLayoutFile::none(),
                     mod_layout_ini: None,

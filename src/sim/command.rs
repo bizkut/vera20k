@@ -310,6 +310,14 @@ pub struct CommandRecord {
     bytes: [u8; COMMAND_RECORD_LEN],
 }
 
+impl CommandRecord {
+    /// The native record's bytes, for a consumer that reports or decodes the
+    /// event's own header.
+    pub fn bytes(&self) -> &[u8; COMMAND_RECORD_LEN] {
+        &self.bytes
+    }
+}
+
 impl Serialize for CommandRecord {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where

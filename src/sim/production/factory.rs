@@ -1354,6 +1354,17 @@ impl FactoryRegistry {
             .get_mut(&FactoryHolder::House(owner, category))
     }
 
+    /// Test-only mutable access to the factory holding `type_id`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn test_held_factory_mut(&mut self, type_id: InternedId) -> Option<&mut Factory> {
+        self.factories.values_mut().find(|factory| {
+            factory
+                .object
+                .as_ref()
+                .is_some_and(|object| object.type_id == type_id)
+        })
+    }
+
     /// Test-only mutable access to building `building`'s factory.
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn test_building_factory_mut(&mut self, building: u64) -> Option<&mut Factory> {
