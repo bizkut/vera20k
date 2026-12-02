@@ -104,13 +104,25 @@ fn queue_context_order(
             crate::app::match_runtime::sim_tick::screen_point_to_world_cell(match_state, x, y),
         ContextOrderTarget::Radar(target) => target.cell,
     };
+    // The selection and the translucent viewer come from the runtime the
+    // presentation last saw, before the write borrow below.
+    let translucent_viewer = match_state.sim_runtime.runtime().and_then(|rt| {
+        crate::app::presentation::instances::translucent_fog_viewer(
+            platform,
+            match_state,
+            &rt.simulation,
+        )
+    });
+    let selected = selected_stable_ids_in_order(
+        match_state.sim_runtime.runtime().map(|rt| &rt.simulation),
+        crate::app::state::active_rules(frontend, match_state),
+        &match_state.input.selection_order,
+        match_state.input.selection_order_pending,
+    );
     if match_state.sim_runtime.write_sim(SimWrite::Command).is_none() { return false; }
     let Some(rt) = match_state.sim_runtime.runtime() else { return false };
     let sim = &rt.simulation;
     let rules = &rt.resources.rules;
-    let translucent_viewer = crate::app::presentation::instances::translucent_fog_viewer(
-        platform, match_state, sim,
-    );
     let hover_object = match target {
         ContextOrderTarget::ScreenPoint(x, y) => {
             let (world_x, world_y) = crate::app::match_runtime::sim_tick::screen_point_to_world(
@@ -133,10 +145,6 @@ fn queue_context_order(
                 .and_then(|house| crate::sim::seat_cursor::hover_object_by_id(sim, id, house))
         }),
     };
-    let selected = selected_stable_ids_in_order(
-        Some(sim), crate::app::state::active_rules(frontend, match_state),
-        &match_state.input.selection_order, match_state.input.selection_order_pending,
-    );
     let control = sim.control_projection();
     let owner_id = sim.interner().get(&owner).unwrap_or_default();
     let tick = sim.session().tick();
