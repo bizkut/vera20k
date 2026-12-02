@@ -1253,6 +1253,64 @@ pub fn encode_megamission_record(
 }
 
 impl Simulation {
+    /// Encode one freshly produced local command as the native event the
+    /// windowed client's scheduler would carry: the planning producer's
+    /// MegaMission record for movement and mission orders, the object-action
+    /// record for sell/primary/archive, and the dedicated records for a
+    /// producer cycle, game speed, Stop and Repair. Other commands stay typed
+    /// for their frame-ingress owner. Moved from
+    /// `app/input/commands.rs::encode_ordinary_local_command` so an API seat
+    /// and a planning edit share one encoder.
+    pub fn encode_local_command(&self, envelope: CommandEnvelope) -> Option<CommandEnvelope> {
+        let CommandEnvelope {
+            owner,
+            execute_tick,
+            payload,
+        } = envelope;
+        match payload {
+            Command::Move { .. }
+            | Command::MoveToObject { .. }
+            | Command::Attack { .. }
+            | Command::ForceAttackCell { .. }
+            | Command::AttackMove { .. }
+            | Command::Guard { .. }
+            | Command::DeployMcv { .. }
+            | Command::ToggleInfantryDeploy { .. }
+            | Command::UnloadPassengers { .. }
+            | Command::PlantC4 { .. }
+            | Command::CaptureBuilding { .. }
+            | Command::MegaMission { .. } => {
+                let record = self.encode_megamission_record(owner, &payload)?;
+                Some(CommandEnvelope::synchronized(record, execute_tick))
+            }
+            Command::SellBuilding { .. }
+            | Command::TogglePrimaryFactory { .. }
+            | Command::EjectBunker { .. } => {
+                let record = self.encode_object_action_record(owner, &payload)?;
+                Some(CommandEnvelope::synchronized(record, execute_tick))
+            }
+            Command::CycleProducerFocus { category } => {
+                let record = self.encode_cycle_producer_record(owner, category)?;
+                Some(CommandEnvelope::synchronized(record, execute_tick))
+            }
+            Command::LiveGameSpeed { speed } => {
+                let record = self.encode_game_speed_record(owner, speed)?;
+                Some(CommandEnvelope::synchronized(record, execute_tick))
+            }
+            Command::Stop { entity_id } => {
+                let record = self.encode_stop_record(owner, entity_id)?;
+                Some(CommandEnvelope::synchronized(record, execute_tick))
+            }
+            Command::ToggleRepair { entity_id } => {
+                let record = self.encode_repair_record(owner, entity_id)?;
+                Some(CommandEnvelope::synchronized(record, execute_tick))
+            }
+            payload => Some(CommandEnvelope::new(owner, execute_tick, payload)),
+        }
+    }
+}
+
+impl Simulation {
     /// Encode the native synchronized record for one locally issued wall sale.
     /// House bytes are HouseClass registration indices, never interner ids.
     pub fn encode_sell_wall_at_cell_record(

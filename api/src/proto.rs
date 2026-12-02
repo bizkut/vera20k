@@ -704,17 +704,17 @@ pub struct RequestAction {
     #[prost(message, repeated, tag = "1")]
     pub actions: ::prost::alloc::vec::Vec<Action>,
 }
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+#[derive(Clone, PartialEq, ::prost::Message)]
 pub struct Action {
     /// Chosen by the client and echoed in every result.
     #[prost(uint32, tag = "1")]
     pub action_id: u32,
-    #[prost(oneof = "action::Action", tags = "2, 3, 4, 5, 6, 10, 11")]
+    #[prost(oneof = "action::Action", tags = "2, 3, 4, 5, 6, 10, 11, 9, 12")]
     pub action: ::core::option::Option<action::Action>,
 }
 /// Nested message and enum types in `Action`.
 pub mod action {
-    #[derive(Clone, PartialEq, Eq, Hash, ::prost::Oneof)]
+    #[derive(Clone, PartialEq, ::prost::Oneof)]
     pub enum Action {
         #[prost(message, tag = "2")]
         Order(super::ActionRawOrder),
@@ -730,6 +730,10 @@ pub mod action {
         Smart(super::ActionSmart),
         #[prost(message, tag = "11")]
         Selection(super::ActionSelection),
+        #[prost(message, tag = "9")]
+        Plan(super::ActionRawPlan),
+        #[prost(message, tag = "12")]
+        Mode(super::ActionToggleMode),
     }
 }
 /// A seat-interface selection action (RFC 0002 section 12, `ActionUI`). The
@@ -833,6 +837,123 @@ pub mod action_selection {
         }
     }
 }
+/// The seat's order modes (RFC 0002 section 12, `ActionUI`: ToggleMode). These
+/// are interface state, never a command, and enter neither the frame, the
+/// replay nor the state hash. The transition is the game's own Display setter
+/// (`SetRepairMode 0x004AC8C0`, `SetSellMode 0x004AC660`,
+/// `SetTogglePowerMode 0x004AC820`), so a toggle means what the key means.
+/// Beacon placement, building placement and superweapon targeting are the
+/// phase 6 spatial actions (the beacon store is the client's out-of-band owner).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ActionToggleMode {
+    #[prost(enumeration = "action_toggle_mode::Mode", tag = "1")]
+    pub mode: i32,
+}
+/// Nested message and enum types in `ActionToggleMode`.
+pub mod action_toggle_mode {
+    #[derive(
+        Clone,
+        Copy,
+        Debug,
+        PartialEq,
+        Eq,
+        Hash,
+        PartialOrd,
+        Ord,
+        ::prost::Enumeration
+    )]
+    #[repr(i32)]
+    pub enum Mode {
+        Unspecified = 0,
+        /// Repair (+0x11B0). Needs an owned building and no pending placement.
+        Repair = 1,
+        /// Sell (+0x11B1).
+        Sell = 2,
+        /// On/off-line (Ares' TogglePower, +0x11B2). Needs `TogglePowerAllowed`
+        /// and an owned building.
+        Online = 3,
+        /// Planning Mode. Leaving commits the seat's plan with PLANCOMMIT, as the
+        /// key does.
+        Planning = 4,
+    }
+    impl Mode {
+        /// String value of the enum field names used in the ProtoBuf definition.
+        ///
+        /// The values are not transformed in any way and thus are considered stable
+        /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+        pub fn as_str_name(&self) -> &'static str {
+            match self {
+                Self::Unspecified => "MODE_UNSPECIFIED",
+                Self::Repair => "MODE_REPAIR",
+                Self::Sell => "MODE_SELL",
+                Self::Online => "MODE_ONLINE",
+                Self::Planning => "MODE_PLANNING",
+            }
+        }
+        /// Creates an enum from field names used in the ProtoBuf definition.
+        pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+            match value {
+                "MODE_UNSPECIFIED" => Some(Self::Unspecified),
+                "MODE_REPAIR" => Some(Self::Repair),
+                "MODE_SELL" => Some(Self::Sell),
+                "MODE_ONLINE" => Some(Self::Online),
+                "MODE_PLANNING" => Some(Self::Planning),
+                _ => None,
+            }
+        }
+    }
+}
+/// One planned order in an `ActionRawPlan` append: a command-table row and the
+/// cell or object it names, exactly as `ActionRawOrder` encodes them. The row
+/// must be one the game's planning producer carries (Move, MoveToObject,
+/// Attack, AttackMove, Guard, DeployMcv, ToggleInfantryDeploy,
+/// UnloadPassengers, CaptureBuilding, PlantC4, ForceAttackCell, Enter-style
+/// MegaMission rows); a row it cannot carry refuses the whole plan.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ActionRawPlanNode {
+    #[prost(uint32, tag = "1")]
+    pub command: u32,
+    #[prost(oneof = "action_raw_plan_node::Target", tags = "2, 3")]
+    pub target: ::core::option::Option<action_raw_plan_node::Target>,
+}
+/// Nested message and enum types in `ActionRawPlanNode`.
+pub mod action_raw_plan_node {
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Oneof)]
+    pub enum Target {
+        #[prost(message, tag = "2")]
+        Cell(super::CellPoint),
+        #[prost(uint64, tag = "3")]
+        UnitTag(u64),
+    }
+}
+/// Planning Mode (RFC 0002 section 9, "Plan"; open question 3). The seat's
+/// planned orders: append nodes to the named units' paths, connect them to a
+/// node (the loop), delete a node, and optionally commit. The server emits the
+/// game's own records — one planned MegaMission record per unit per node, then
+/// PLANCOMMIT — and applies the game's limits: the 16-node path bound and the
+/// 128-unit accounting. A plan over a limit is refused whole. An append fans
+/// out over every live member of the tail it extends, selected or not, inside
+/// the simulation. `unit_tags` is the seat's units the action names (for
+/// DELETE the tags are not read: the node at `delete_cell` is deleted).
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ActionRawPlan {
+    #[prost(uint64, repeated, tag = "1")]
+    pub unit_tags: ::prost::alloc::vec::Vec<u64>,
+    /// APPEND: one node per order. Nodes apply in order, and all units get each
+    /// node (the client's one record per unit per node).
+    #[prost(message, repeated, tag = "2")]
+    pub nodes: ::prost::alloc::vec::Vec<ActionRawPlanNode>,
+    /// After the appends, issue the header-only PLANCOMMIT.
+    #[prost(bool, tag = "3")]
+    pub commit: bool,
+    /// CONNECT: connect each unit (its tail group, as the game's click does) to
+    /// the plan node at this cell; `0x2A` makes the loop.
+    #[prost(message, optional, tag = "4")]
+    pub connect_cell: ::core::option::Option<CellPoint>,
+    /// DELETE: remove the seat's plan node at this cell (`0x2C`).
+    #[prost(message, optional, tag = "5")]
+    pub delete_cell: ::core::option::Option<CellPoint>,
+}
 /// One row of the game's command table (RFC 0001 appendix 8.3).
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ActionRawOrder {
@@ -933,7 +1054,7 @@ pub struct ActionResult {
 }
 /// An action that executed: what was sent, the frame, and the units it
 /// applied to.
-#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+#[derive(Clone, PartialEq, ::prost::Message)]
 pub struct ExecutedAction {
     #[prost(uint32, tag = "1")]
     pub action_id: u32,

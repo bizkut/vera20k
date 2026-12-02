@@ -576,9 +576,11 @@ message Action {
     ActionChat chat = 6;
     ActionSmart smart = 10;
     ActionSelection selection = 11;
+    ActionRawPlan plan = 9;
+    ActionToggleMode mode = 12;
   }
-  // beacon 7, camera_move 8, plan 9.
-  reserved 7, 8, 9;
+  // beacon 7, camera_move 8 (phase 6).
+  reserved 7, 8;
 }
 
 // A seat-interface selection action (RFC 0002 section 12, `ActionUI`). The
@@ -621,6 +623,67 @@ message ActionSelection {
   // KIND_GROUP_* only: the control-group slot, 0..9. The windowed game's
   // keyboard slot is 0-based here, not the native raw group number.
   uint32 group = 4;
+}
+
+// The seat's order modes (RFC 0002 section 12, `ActionUI`: ToggleMode). These
+// are interface state, never a command, and enter neither the frame, the
+// replay nor the state hash. The transition is the game's own Display setter
+// (`SetRepairMode 0x004AC8C0`, `SetSellMode 0x004AC660`,
+// `SetTogglePowerMode 0x004AC820`), so a toggle means what the key means.
+// Beacon placement, building placement and superweapon targeting are the
+// phase 6 spatial actions (the beacon store is the client's out-of-band owner).
+message ActionToggleMode {
+  enum Mode {
+    MODE_UNSPECIFIED = 0;
+    // Repair (+0x11B0). Needs an owned building and no pending placement.
+    MODE_REPAIR = 1;
+    // Sell (+0x11B1).
+    MODE_SELL = 2;
+    // On/off-line (Ares' TogglePower, +0x11B2). Needs `TogglePowerAllowed`
+    // and an owned building.
+    MODE_ONLINE = 3;
+    // Planning Mode. Leaving commits the seat's plan with PLANCOMMIT, as the
+    // key does.
+    MODE_PLANNING = 4;
+  }
+  Mode mode = 1;
+}
+
+// One planned order in an `ActionRawPlan` append: a command-table row and the
+// cell or object it names, exactly as `ActionRawOrder` encodes them. The row
+// must be one the game's planning producer carries (Move, MoveToObject,
+// Attack, AttackMove, Guard, DeployMcv, ToggleInfantryDeploy,
+// UnloadPassengers, CaptureBuilding, PlantC4, ForceAttackCell, Enter-style
+// MegaMission rows); a row it cannot carry refuses the whole plan.
+message ActionRawPlanNode {
+  uint32 command = 1;
+  oneof target {
+    CellPoint cell = 2;
+    uint64 unit_tag = 3;
+  }
+}
+
+// Planning Mode (RFC 0002 section 9, "Plan"; open question 3). The seat's
+// planned orders: append nodes to the named units' paths, connect them to a
+// node (the loop), delete a node, and optionally commit. The server emits the
+// game's own records — one planned MegaMission record per unit per node, then
+// PLANCOMMIT — and applies the game's limits: the 16-node path bound and the
+// 128-unit accounting. A plan over a limit is refused whole. An append fans
+// out over every live member of the tail it extends, selected or not, inside
+// the simulation. `unit_tags` is the seat's units the action names (for
+// DELETE the tags are not read: the node at `delete_cell` is deleted).
+message ActionRawPlan {
+  repeated uint64 unit_tags = 1;
+  // APPEND: one node per order. Nodes apply in order, and all units get each
+  // node (the client's one record per unit per node).
+  repeated ActionRawPlanNode nodes = 2;
+  // After the appends, issue the header-only PLANCOMMIT.
+  bool commit = 3;
+  // CONNECT: connect each unit (its tail group, as the game's click does) to
+  // the plan node at this cell; `0x2A` makes the loop.
+  CellPoint connect_cell = 4;
+  // DELETE: remove the seat's plan node at this cell (`0x2C`).
+  CellPoint delete_cell = 5;
 }
 
 // One row of the game's command table (RFC 0001 appendix 8.3).

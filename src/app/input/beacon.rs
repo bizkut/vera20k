@@ -34,50 +34,12 @@ use crate::app::process_assets::ProcessAssets;
 use crate::app::renderer_state::RendererState;
 use crate::audio::sfx::SfxPlayer;
 
-/// SetPlaceBeaconMode's argument.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum BeaconModeRequest {
-    /// -1. Native negates RepairMode (`+0x11B0`, read at `0x004AC96B`), not
-    /// the beacon byte: the button never turns the mode off.
-    Toggle,
-    /// 0.
-    Off,
-}
+/// The beacon setter's argument (`DisplayClass::SetPlaceBeaconMode
+/// 0x004AC960`). The transition is the core seat interface's
+/// (`sim::seat_order_modes`) so an API seat toggles the same bytes.
+pub(crate) use crate::sim::seat_order_modes::BeaconModeRequest;
 
-/// The Display mode bytes SetPlaceBeaconMode reads and writes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct DisplayModes {
-    pub(crate) repair: bool,
-    pub(crate) sell: bool,
-    pub(crate) beacon: bool,
-}
-
-/// `DisplayClass::SetPlaceBeaconMode 0x004AC960`. Nothing changes when the
-/// requested state equals the beacon byte or a building placement is
-/// pending (`+0x11A8`). Entry needs a free slot (`CanPlaceBeacon`,
-/// `0x004AC9AD`); otherwise the mode stays off, but Sell and Repair are
-/// still cleared (`0x004AC9C0..0x004AC9D5`). The caller unselects on entry.
-pub(crate) fn place_beacon_mode_transition(
-    request: BeaconModeRequest,
-    modes: DisplayModes,
-    placement_armed: bool,
-    can_place: bool,
-) -> Option<DisplayModes> {
-    let target = match request {
-        BeaconModeRequest::Toggle => !modes.repair,
-        BeaconModeRequest::Off => false,
-    };
-    if target == modes.beacon || placement_armed {
-        return None;
-    }
-    Some(DisplayModes {
-        repair: false,
-        sell: false,
-        beacon: target && can_place,
-    })
-}
-
-/// The live owner of [`place_beacon_mode_transition`]: Display's bytes are
+/// The live owner of the core transition: Display's bytes are
 /// the sidebar gadget state's, and entry runs Unselect_All (`0x004AC9EA`).
 /// A change also clears the power byte (`0x004AC9C7`). The cursor rows reset
 /// by vt+0x48/+0x50 follow from the bytes.
@@ -92,28 +54,17 @@ pub(crate) fn set_place_beacon_mode(
     persistence: &PersistenceState,
     request: BeaconModeRequest,
 ) {
-    let gadgets = &match_state.match_presentation.sidebar_gadget_state;
-    let modes = DisplayModes {
-        repair: gadgets.repair_mode_on,
-        sell: gadgets.sell_mode_on,
-        beacon: gadgets.place_beacon_mode_on,
-    };
     let can_place = beacons::local_house_index(&match_state.sim_runtime)
         .is_some_and(|house| match_state.match_presentation.beacons.can_place(house));
-    let Some(next) = place_beacon_mode_transition(
-        request,
-        modes,
-        match_state.input.armed_building_type().is_some(),
-        can_place,
-    ) else {
-        return;
-    };
-    let gadgets = &mut match_state.match_presentation.sidebar_gadget_state;
-    gadgets.repair_mode_on = next.repair;
-    gadgets.sell_mode_on = next.sell;
-    gadgets.place_beacon_mode_on = next.beacon;
-    gadgets.power_mode_on = false;
-    if next.beacon {
+    let entered = match_state
+        .match_presentation
+        .sidebar_gadget_state
+        .set_beacon_mode(
+            request,
+            match_state.input.armed_building_type().is_some(),
+            can_place,
+        );
+    if entered == Some(true) {
         crate::app::input::dispatch::unselect_all(
             platform,
             renderer,
@@ -302,59 +253,37 @@ mod tests {
     use crate::app::match_runtime::beacons::feedback_mode;
     use crate::app::match_runtime::session::SessionMode;
 
-    const OFF: DisplayModes = DisplayModes {
-        repair: false,
-        sell: false,
-        beacon: false,
-    };
-
     #[test]
     fn the_key_admits_network_modes_and_the_toggle_reads_repair_mode() {
         assert!(feedback_mode(SessionMode::Lan) && feedback_mode(SessionMode::Wol));
         assert!(!feedback_mode(SessionMode::Skirmish) && !feedback_mode(SessionMode::Campaign));
-        let toggle = BeaconModeRequest::Toggle;
-        let on = DisplayModes {
-            beacon: true,
-            ..OFF
-        };
+    }
+
+    #[test]
+    fn the_gadget_adapter_writes_the_core_transition() {
+        use crate::ui::sidebar::gadget_flash::SidebarGadgetState;
+        let mut gadgets = SidebarGadgetState::new();
+        gadgets.sell_mode_on = true;
         assert_eq!(
-            place_beacon_mode_transition(toggle, DisplayModes { sell: true, ..OFF }, false, true),
-            Some(on),
-            "entry clears Sell"
+            gadgets.set_beacon_mode(BeaconModeRequest::Toggle, false, true),
+            Some(true),
+            "entry clears Sell and clears the power byte"
         );
+        assert!(gadgets.place_beacon_mode_on && !gadgets.sell_mode_on && !gadgets.power_mode_on);
         assert_eq!(
-            place_beacon_mode_transition(toggle, on, false, true),
+            gadgets.set_beacon_mode(BeaconModeRequest::Toggle, false, true),
             None,
             "a second press leaves the mode on"
         );
         assert_eq!(
-            place_beacon_mode_transition(
-                toggle,
-                DisplayModes {
-                    repair: true,
-                    ..OFF
-                },
-                false,
-                true
-            ),
+            gadgets.set_beacon_mode(BeaconModeRequest::Toggle, true, true),
             None,
-            "with Repair on the toggle asks for off, which it already is"
+            "a pending placement refuses the whole transition"
         );
         assert_eq!(
-            place_beacon_mode_transition(BeaconModeRequest::Off, on, false, true),
-            Some(OFF)
+            gadgets.set_beacon_mode(BeaconModeRequest::Off, false, true),
+            Some(false)
         );
-    }
-
-    #[test]
-    fn full_slots_or_a_pending_placement_keep_the_mode_off() {
-        let toggle = BeaconModeRequest::Toggle;
-        let sell = DisplayModes { sell: true, ..OFF };
-        assert_eq!(
-            place_beacon_mode_transition(toggle, sell, false, false),
-            Some(OFF),
-            "no free slot: off, Sell cleared anyway"
-        );
-        assert_eq!(place_beacon_mode_transition(toggle, sell, true, true), None);
+        assert!(!gadgets.place_beacon_mode_on);
     }
 }

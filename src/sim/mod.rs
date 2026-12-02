@@ -70,6 +70,8 @@ pub mod seat_formation;
 pub mod seat_building;
 pub mod seat_interface;
 pub mod seat_control_groups;
+pub mod seat_order_modes;
+pub mod seat_planning;
 pub mod seat_pick;
 pub mod seat_selection;
 pub mod visual_position;

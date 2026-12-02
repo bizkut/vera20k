@@ -18,9 +18,7 @@ use crate::audio::sfx::SfxPlayer;
 use crate::rules::ruleset::RuleSet;
 use crate::sim::command::CommandEnvelope;
 use crate::sim::selection::SelectionState;
-use crate::sim::world::{
-    ClientWorld, PlanningAppendMessage, PlanningPressRefusal, PlanningSelectionCheck,
-};
+use crate::sim::world::{ClientWorld, PlanningAppendMessage, PlanningPressRefusal};
 use crate::ui::game_screen::GameScreen;
 use winit::event::ElementState;
 use winit::keyboard::KeyCode;
@@ -33,28 +31,14 @@ pub(crate) fn plan_commit_command(sim: ClientWorld<'_>) -> Option<CommandEnvelop
     Some(CommandEnvelope::synchronized(record, sim.session().tick()))
 }
 
+/// The windowed client's Planning Mode adapter: the core seat owner's editing
+/// state (`sim::seat_planning::SeatPlanningMode`) plus the pieces that stay
+/// with the window — the pressed physical key and the hover cache the draw
+/// reads through `&AppState`.
 #[derive(Debug, Default)]
 pub(crate) struct PlanningInputState {
-    active: bool,
+    mode: crate::sim::seat_planning::SeatPlanningMode,
     key: Option<KeyCode>,
-    /// AC4C08: one refusal message and ScoldSound per PlanMgr637270 pass.
-    refusal_latched: bool,
-    /// PlanMgr AC4BF0, the node a click with nothing selected retains
-    /// (0x0063B02F) for Delete (0x00731A10). Local display state, never
-    /// synchronized; a destroyed node's id no longer resolves.
-    highlighted_node: Option<u64>,
-    /// AC4C90: the append's message for the next frame pass (0x006383BF).
-    frame_pass_message: Option<PlanningAppendMessage>,
-    /// AC4BF4..AC4C04: the help counters 0x0063A120 (0 Intro1Button,
-    /// 1 Intro1Key, 2 Intro3) and 0x0063A1B0 (3 LoopHelp, 4 DeleteHelp)
-    /// index. Planning__ResetState clears them (0x00637212).
-    help_shown: [i32; 5],
-    /// AC4C68/AC4C6C: the right press point 0x0063AAC0 keeps for the
-    /// highlight's release test, -1 when it keeps none.
-    right_press: [i32; 2],
-    /// AC4CB0 set by the right press 0x0063AAC0, holding the hover AC4CCC
-    /// that 0x00638E60 then stops updating, until the release 0x0063AB00.
-    right_hover: Option<Option<u64>>,
     /// The hover node last found with the world home, which a draw beside
     /// a lent tick reads (docs/sim-thread.md): the hover asks the selection,
     /// which reads the live objects. A `RefCell`: the draw asks through
@@ -64,20 +48,19 @@ pub(crate) struct PlanningInputState {
 
 impl PlanningInputState {
     pub(crate) fn active(&self) -> bool {
-        self.active
+        self.mode.active()
     }
     pub(crate) fn highlighted_node(&self) -> Option<u64> {
-        self.highlighted_node
+        self.mode.highlighted_node()
+    }
+    pub(crate) fn right_hover(&self) -> Option<Option<u64>> {
+        self.mode.right_hover()
     }
     /// Planning__ExecuteEvent's delete hands the local house's highlight to
     /// the deleted node's first member successor (0x006380EE); the node's
     /// destructor clears a highlight on the node itself.
     pub(crate) fn node_deleted(&mut self, node_id: u64, next_node: Option<u64>) {
-        if next_node.is_some() {
-            self.highlighted_node = next_node;
-        } else if self.highlighted_node == Some(node_id) {
-            self.highlighted_node = None;
-        }
+        self.mode.node_deleted(node_id, next_node);
     }
     pub(crate) fn owns_key(&self, key: KeyCode) -> bool {
         self.key == Some(key)
@@ -90,7 +73,11 @@ impl PlanningInputState {
     #[cfg(test)]
     pub(crate) fn restore_active(&mut self, active: bool) {
         *self = Self {
-            active,
+            mode: {
+                let mut mode = crate::sim::seat_planning::SeatPlanningMode::default();
+                mode.set_active(active);
+                mode
+            },
             ..Self::default()
         };
     }
@@ -98,6 +85,8 @@ impl PlanningInputState {
     /// The single PlanMgr6379C0/637A10 transition, also reached by
     /// House4FC1EE. Return the native OutList event to the caller's existing
     /// scheduler; a House visit must admit it before this frame's dispatch.
+    /// The bytes and highlight are the core seat owner's; the defeat guard,
+    /// PLANCOMMIT, drag cancel and sounds stay here.
     /// Original gamemd controls: tools/spatial_oracle/planning_local_defeat.
     pub(crate) fn set_active(
         &mut self,
@@ -109,23 +98,17 @@ impl PlanningInputState {
     ) -> Option<CommandEnvelope> {
         // Command536750 ->731A50 rejects entry after Session+300 is set.
         // Release731A70 still reaches637A10, including after defeat.
-        if self.active == active || (active && sim.is_some_and(ClientWorld::local_player_defeated))
+        if self.mode.active() == active
+            || (active && sim.is_some_and(ClientWorld::local_player_defeated))
         {
             return None;
         }
+        self.mode.set_active(active);
         let commit = if active {
             None
         } else {
             sim.and_then(plan_commit_command)
         };
-        // Planning__EndMode clears AC4CCC and AC4BF0 (0x00637A52..0x00637A5E).
-        if !active {
-            self.highlighted_node = None;
-            if let Some(held) = self.right_hover.as_mut() {
-                *held = None;
-            }
-        }
-        self.active = active;
         selection.cancel_drag();
         let sound = rules.and_then(|rules| {
             if active {
@@ -142,27 +125,22 @@ impl PlanningInputState {
     }
 
     fn admit_refusal(&mut self) -> bool {
-        !std::mem::replace(&mut self.refusal_latched, true)
+        self.mode.admit_refusal()
     }
 
     /// One key walk's `calls` to 639FD0 (ClickedEvent6FFE00 in Planning
     /// Mode). Each call posts the message with a ScoldSound when AC4C08 is
-    /// clear (`0x00639FD6..0x0063A09E`), then plays ScoldSound again whatever
-    /// the latch (`0x0063A0A3..0x0063A0BB`). Returns whether the message
+    /// clear (0x00639FD6..0x0063A09E), then plays ScoldSound again whatever
+    /// the latch (0x0063A0A3..0x0063A0BB). Returns whether the message
     /// posts and how many ScoldSounds start.
     fn clicked_event_refusal(&mut self, calls: usize) -> (bool, usize) {
-        let posts = calls > 0 && self.admit_refusal();
-        (posts, calls + usize::from(posts))
+        self.mode.clicked_event_refusal(calls)
     }
 
     /// The help counter test of 0x0063A1B0 (`threshold` 1) and 0x0063A120,
     /// which counts every attempt it shows.
     fn admit_help(&mut self, index: usize, threshold: i32) -> bool {
-        if self.help_shown[index] >= threshold {
-            return false;
-        }
-        self.help_shown[index] += 1;
-        true
+        self.mode.admit_help(index, threshold)
     }
 
     /// FUN_0063A120 after PlanningModeCommand__OnPress 0x00731A50 (DL=1) or
@@ -170,67 +148,43 @@ impl PlanningInputState {
     /// keyboard's (CL=0) show once per scenario; the button's (CL=1) compare
     /// against count+1 and so show every time, still counting.
     fn intro(&mut self, button: bool, press: bool) -> Option<&'static str> {
-        let (index, csf_key) = match (press, button) {
-            (true, true) => (0, "MSG:PlanningModeIntro1Button"),
-            (true, false) => (1, "MSG:PlanningModeIntro1Key"),
-            (false, _) => (2, "MSG:PlanningModeIntro3"),
-        };
-        let threshold = if button {
-            self.help_shown[index] + 1
-        } else {
-            1
-        };
-        self.admit_help(index, threshold).then_some(csf_key)
+        self.mode.intro(button, press)
     }
 
     /// Planning__ConnectSelectionToNode 0x0063AD50 with nothing selected
     /// (0x0063AD79 -> 0x0063B02F): retain the node as AC4BF0, then
     /// 0x0063A1B0(4) answers DeleteHelp once.
     fn retain_clicked_node(&mut self, node: u64) -> Option<&'static str> {
-        self.highlighted_node = Some(node);
-        self.admit_help(4, 1)
-            .then_some("MSG:PlanningModeDeleteHelp")
+        self.mode.retain_clicked_node(node)
     }
 
     /// FUN_0063AAC0: hold the current hover (AC4CB0) and keep `point` only
     /// while planning with nothing selected, else -1.
     fn right_press(&mut self, hover: Option<u64>, empty_selection: bool, point: [i32; 2]) {
-        self.right_hover = Some(hover);
-        self.right_press = if self.active && empty_selection {
-            point
-        } else {
-            [-1, -1]
-        };
+        self.mode.right_press(hover, empty_selection, point);
     }
 
     /// Game__PlanningManager_WM_RBUTTONUP 0x0063AB00: release the hover; a
     /// release within 3 pixels of the press, planning with nothing selected,
     /// drops the retained highlight.
     fn right_release(&mut self, empty_selection: bool, point: [i32; 2]) {
-        self.right_hover = None;
-        if self.active
-            && empty_selection
-            && self.highlighted_node.is_some()
-            && (point[0] - self.right_press[0]).abs() <= 3
-            && (point[1] - self.right_press[1]).abs() <= 3
-        {
-            self.highlighted_node = None;
-        }
+        self.mode.right_release(empty_selection, point);
     }
 
     /// PlanMgr_Process_Frame's input head: a selection drops the retained
     /// highlight (0x0063727B..0x0063728F); answers the queued AC4C90
     /// message (0x0063744E), consumed (0x00637524).
     fn begin_frame_pass(&mut self, empty_selection: bool) -> Option<PlanningAppendMessage> {
-        if !empty_selection {
-            self.highlighted_node = None;
-        }
-        self.frame_pass_message.take()
+        self.mode.begin_frame_pass(empty_selection)
     }
 
     /// PlanMgr_Process_Frame's input tail: AC4C08 resets (0x0063753F).
     fn end_frame_pass(&mut self) {
-        self.refusal_latched = false;
+        self.mode.end_frame_pass();
+    }
+
+    fn queue_frame_pass_message(&mut self, message: PlanningAppendMessage) {
+        self.mode.queue_frame_pass_message(message);
     }
 
     fn key_transition(
@@ -247,7 +201,7 @@ impl PlanningInputState {
             if !repeat {
                 self.key = Some(key);
             }
-            Some(if repeat { self.active } else { true })
+            Some(if repeat { self.active() } else { true })
         } else if self.key == Some(key) {
             self.key = None;
             Some(false)
@@ -452,7 +406,7 @@ pub(crate) fn append_output(
         return;
     }
     if frame_pass {
-        match_state.input.planning.frame_pass_message = Some(message);
+        match_state.input.planning.queue_frame_pass_message(message);
     } else {
         refuse(
             platform,
@@ -666,54 +620,19 @@ fn queue_orders_in_sim(
     orders: Vec<CommandEnvelope>,
     clicked_cell: Option<(u16, u16)>,
 ) -> Result<bool, PlanningRefusal> {
-    //4ABF7F's selection-wide admission precedes4AE750 for primary clicks
-    // and ordinary planned missions. It is not a receiver/encoding guard.
-    // 0x004ABF78 runs both checks before testing either, so under the
-    // per-frame refusal latch the mixed-selection message wins.
-    let check = sim.planning_selection_check(selected);
-    let capacity = sim.planning_selection_has_capacity(owner, selected);
-    match check {
-        PlanningSelectionCheck::Admit => {}
-        PlanningSelectionCheck::Heterogeneous => return Err(PlanningRefusal::Heterogeneous),
-        PlanningSelectionCheck::Refuse if capacity => return Err(PlanningRefusal::Silent),
-        PlanningSelectionCheck::Refuse => {}
-    }
-    if !capacity {
-        return Err(PlanningRefusal::Capacity);
-    }
-    let mut added = false;
-    for order in orders {
-        if matches!(
-            order.payload,
-            crate::sim::command::Command::TogglePrimaryFactory { .. }
-                | crate::sim::command::Command::SetRally { .. }
-                | crate::sim::command::Command::ArchiveObject { .. }
-                | crate::sim::command::Command::SellBuilding { .. }
-                | crate::sim::command::Command::UndeployBuilding { .. }
-                | crate::sim::command::Command::MoveFlash { .. }
-        ) {
-            // Selection4AE750 -> Building443410/4436F0 sends direct
-            // PRIMARY17 / ARCHIVE1E / SELL16. These do not use
-            // Player_Send_Command6FFBE0. The deploy key is separately
-            // refused as DEPLOY9; a mobile self-click is Unload16.
-            // ClickedAction_Cell builds the MoveFlash (`0x004D7EB5`) before
-            // its Move reaches Player_Send_Command.
-            let Some(order) = super::commands::encode_ordinary_local_command(sim, order) else {
-                continue;
-            };
-            sim.issue_local_command(order);
-            added = true;
-            continue;
-        }
-        let Some(record) =
-            sim.encode_planning_order_record(order.owner, &order.payload, clicked_cell)
-        else {
-            continue;
-        };
-        sim.issue_local_command(CommandEnvelope::synchronized(record, order.execute_tick));
-        added = true;
-    }
-    Ok(added)
+    // The selection-wide admission, the 128-unit accounting and the direct
+    // versus planned split are the core seat interface's
+    // (`sim::seat_planning::queue_planning_orders`), shared with an API seat.
+    crate::sim::seat_planning::queue_planning_orders(sim, owner, selected, orders, clicked_cell)
+        .map_err(|refusal| match refusal {
+            crate::sim::seat_planning::PlanRefusal::Heterogeneous => PlanningRefusal::Heterogeneous,
+            crate::sim::seat_planning::PlanRefusal::Silent => PlanningRefusal::Silent,
+            crate::sim::seat_planning::PlanRefusal::Capacity => PlanningRefusal::Capacity,
+            crate::sim::seat_planning::PlanRefusal::NodeLimit => {
+                PlanningRefusal::Append(PlanningAppendMessage::NodeMaximum)
+            }
+            crate::sim::seat_planning::PlanRefusal::Unsupported => PlanningRefusal::Silent,
+        })
 }
 
 fn selected_planning_actors(frontend: &FrontendState, match_state: &MatchState) -> Vec<u64> {
@@ -723,7 +642,8 @@ fn selected_planning_actors(frontend: &FrontendState, match_state: &MatchState) 
     {
         let sim = &rt.simulation;
         let control = sim.control_projection();
-        selected.retain(|&id| crate::sim::seat_interface::projected_actor_can_order(sim, &control, id));
+        selected
+            .retain(|&id| crate::sim::seat_interface::projected_actor_can_order(sim, &control, id));
     }
     selected
 }
@@ -738,7 +658,7 @@ pub(crate) fn hover_node(
     match_state: &MatchState,
     persistence: &PersistenceState,
 ) -> Option<u64> {
-    if let Some(held) = match_state.input.planning.right_hover {
+    if let Some(held) = match_state.input.planning.right_hover() {
         // Planning nodes are not objects: the presentation copy keeps them.
         let sim = &match_state.sim_runtime.runtime()?.simulation;
         return held.filter(|&node| sim.planning_node_exists(node));
@@ -795,7 +715,7 @@ pub(crate) fn node_at_cursor(
     match_state: &MatchState,
     persistence: &PersistenceState,
 ) -> Option<u64> {
-    if match_state.input.planning.right_hover.is_some() {
+    if match_state.input.planning.right_hover().is_some() {
         return None;
     }
     live_hover_node(platform, renderer, frontend, match_state, persistence)
@@ -971,7 +891,7 @@ pub(crate) fn connect_at_cursor(
 /// (Planning__QueueNodeDeleteEvent 0x00637D00); false without one, where
 /// Delete turns to the selected beacon (0x00731A24).
 pub(crate) fn delete_highlighted(match_state: &mut MatchState) -> bool {
-    let Some(node) = match_state.input.planning.highlighted_node else {
+    let Some(node) = match_state.input.planning.highlighted_node() else {
         return false;
     };
     let Some(rt) = match_state.sim_runtime.write_sim(SimWrite::Command) else {
@@ -1090,9 +1010,9 @@ mod tests {
         assert_eq!(input.highlighted_node(), Some(5));
         // 63AB00 compares |dx|,|dy| <= 3 against the 63AAC0 press point.
         input.right_press(Some(9), true, [10, 10]);
-        assert_eq!(input.right_hover, Some(Some(9)));
+        assert_eq!(input.right_hover(), Some(Some(9)));
         input.right_release(true, [14, 10]);
-        assert_eq!(input.right_hover, None);
+        assert_eq!(input.right_hover(), None);
         assert_eq!(input.highlighted_node(), Some(5));
         input.right_press(None, true, [10, 10]);
         input.right_release(true, [13, 7]);
@@ -1174,7 +1094,7 @@ mod tests {
             input.key_transition(true, KeyCode::KeyZ, true, false),
             Some(true)
         );
-        input.active = true;
+        input.mode.set_active(true);
         assert_eq!(
             input.key_transition(true, KeyCode::KeyZ, true, true),
             Some(true)
@@ -1563,7 +1483,7 @@ mod tests {
         let mut input = PlanningInputState::default();
         assert!(input.admit_refusal());
         assert!(!input.admit_refusal());
-        input.refusal_latched = false;
+        input.end_frame_pass();
         assert!(input.admit_refusal());
         input.restore_active(true);
         assert!(input.admit_refusal());

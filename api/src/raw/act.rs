@@ -16,13 +16,15 @@
 
 use vera20k_core::headless_scenario::HeadlessScenario;
 use vera20k_core::rules::ruleset::RuleSet;
-use vera20k_core::sim::command::{Command, CommandRefusal};
+use vera20k_core::sim::command::{Command, CommandEnvelope, CommandRefusal};
 use vera20k_core::sim::ext_modules::client_reads::{self, ClientView};
 use vera20k_core::sim::ext_modules::{check_client_order, client_cell_ref, house_ref, type_ref};
 use vera20k_core::sim::house_diplomacy::{AlliesBoxSwitches, alliance_change_allowed, allies_box};
 use vera20k_core::sim::intern::InternedId;
 use vera20k_core::sim::seat_control_groups::{SeatControlGroups, raw_group_for_slot};
+use vera20k_core::sim::seat_order_modes::{self, SeatOrderModes};
 use vera20k_core::sim::seat_pick::PickFrame;
+use vera20k_core::sim::seat_planning::{self, PlanRefusal, PlanReservation, SeatPlanningMode};
 use vera20k_core::sim::seat_selection::{
     self, CategoryNavigation, CategoryNavigationKind, ObjectDirection, SeatSelection,
     SelectionMutation,
@@ -77,6 +79,8 @@ pub(crate) fn check_actions_with_staged(
 ) -> Result<Vec<CheckedAction>, Vec<proto::ActionResult>> {
     let mut selection = SeatSelection::default();
     let mut control_groups = SeatControlGroups::default();
+    let mut order_modes = SeatOrderModes::default();
+    let mut planning = SeatPlanningMode::default();
     check_actions_with_options(
         scenario,
         seat,
@@ -85,6 +89,9 @@ pub(crate) fn check_actions_with_staged(
         false,
         &mut selection,
         &mut control_groups,
+        &mut order_modes,
+        &mut planning,
+        &PlanReservation::default(),
     )
 }
 
@@ -99,6 +106,9 @@ pub(crate) fn check_actions_with_options(
     raw_affects_selection: bool,
     selection: &mut SeatSelection,
     control_groups: &mut SeatControlGroups,
+    order_modes: &mut SeatOrderModes,
+    planning: &mut SeatPlanningMode,
+    plan_reservation: &PlanReservation,
 ) -> Result<Vec<CheckedAction>, Vec<proto::ActionResult>> {
     // An empty batch is the no-op (RFC 0002 section 8).
     if actions.is_empty() {
@@ -131,12 +141,23 @@ pub(crate) fn check_actions_with_options(
     // the draft.
     let mut draft = selection.clone();
     let mut draft_groups = control_groups.clone();
+    let mut draft_modes = *order_modes;
+    let mut draft_planning = planning.clone();
+    let mut draft_reservation = plan_reservation.clone();
     let mut outcomes: Vec<Result<CheckedAction, proto::ActionResult>> =
         Vec::with_capacity(actions.len());
     for action in actions {
         outcomes.push(
-            check_action(&context, action, &mut draft, &mut draft_groups)
-                .map_err(|(code, details)| result(action.action_id, code, details)),
+            check_action(
+                &context,
+                action,
+                &mut draft,
+                &mut draft_groups,
+                &mut draft_modes,
+                &mut draft_planning,
+                &mut draft_reservation,
+            )
+            .map_err(|(code, details)| result(action.action_id, code, details)),
         );
     }
     if outcomes.iter().any(Result::is_err) {
@@ -192,6 +213,8 @@ pub(crate) fn check_actions_with_options(
     }
     *selection = draft;
     *control_groups = draft_groups;
+    *order_modes = draft_modes;
+    *planning = draft_planning;
     Ok(outcomes.drain(..).filter_map(Result::ok).collect())
 }
 
@@ -231,6 +254,12 @@ pub(crate) fn command_unit(command: &Command) -> Option<u64> {
         | Command::SetBuildingOnLine { entity_id, .. }
         | Command::ArchiveObject { entity_id, .. }
         | Command::MegaMission { entity_id, .. } => Some(*entity_id),
+        // A planned record names its actor in the record header; the
+        // formation spread rewrites its destination payload per member, so
+        // the ledger must match it by this actor, not by payload equality.
+        Command::PlanningRecord { record } | Command::SynchronizedRecord { record } => {
+            vera20k_core::sim::world::planning_record_actor(record)
+        }
         Command::Attack { attacker_id, .. }
         | Command::ForceAttackCell { attacker_id, .. }
         | Command::PlantC4 { attacker_id, .. } => Some(*attacker_id),
@@ -259,6 +288,9 @@ fn check_action(
     action: &proto::Action,
     selection: &mut SeatSelection,
     control_groups: &mut SeatControlGroups,
+    order_modes: &mut SeatOrderModes,
+    planning: &mut SeatPlanningMode,
+    plan_reservation: &mut PlanReservation,
 ) -> Result<CheckedAction, Failure> {
     let Some(kind) = action.action.as_ref() else {
         return Err(failure(
@@ -284,10 +316,21 @@ fn check_action(
             no_commands_ok: false,
         }),
         proto::action::Action::Diplomacy(diplomacy) => check_diplomacy(context, action, diplomacy),
-        proto::action::Action::Smart(smart) => check_smart(context, action, smart),
+        proto::action::Action::Smart(smart) => {
+            check_smart(context, action, smart, planning.active(), plan_reservation)
+        }
         proto::action::Action::Order(order) => check_raw_order(context, action, order),
-        proto::action::Action::Selection(choice) => {
-            check_selection(context, action, choice, selection, control_groups)
+        proto::action::Action::Selection(choice) => check_selection(
+            context,
+            action,
+            choice,
+            selection,
+            control_groups,
+            planning.active(),
+        ),
+        proto::action::Action::Plan(plan) => check_plan(context, action, plan, plan_reservation),
+        proto::action::Action::Mode(mode) => {
+            check_toggle_mode(context, action, mode, selection, order_modes, planning)
         }
         // The session delivers chat itself, before this check: it is a
         // network message, never a command (RFC 0002 section 19).
@@ -304,10 +347,15 @@ fn check_smart(
     context: &Context<'_>,
     action: &proto::Action,
     smart: &proto::ActionSmart,
+    planning_active: bool,
+    plan_reservation: &mut PlanReservation,
 ) -> Result<CheckedAction, Failure> {
     use super::click;
     use vera20k_core::sim::seat_click::{self, ClickMode, ClickModifiers, ClickTarget};
     use vera20k_core::sim::seat_cursor;
+    use vera20k_core::sim::seat_cursor::OrderMode;
+    use vera20k_core::sim::seat_formation::FormationLocks;
+    use vera20k_core::sim::seat_planning::{PlanningOrder, plan_order};
 
     let selected = click::selection(context.sim, context.house, &smart.unit_tags)
         .map_err(|reason| failure(proto::ActionResultCode::ActionResultInvalidArgument, reason))?;
@@ -360,6 +408,19 @@ fn check_smart(
         shift: keys.is_some_and(|keys| keys.shift),
         alt: keys.is_some_and(|keys| keys.alt),
     };
+    let formation_locks = FormationLocks::default();
+    let mode = if planning_active {
+        ClickMode::Tactical {
+            owner: context.house,
+            order_mode: OrderMode::Move,
+            planning: true,
+            formation_locks: &formation_locks,
+            select_friendly_clicks: false,
+            full_visibility: false,
+        }
+    } else {
+        ClickMode::Normal
+    };
     let resolution = seat_click::resolve_click(
         context.sim,
         context.rules,
@@ -367,13 +428,71 @@ fn check_smart(
         &selected,
         target,
         modifiers,
-        ClickMode::Normal,
+        mode,
     );
+    if !planning_active {
+        return Ok(CheckedAction {
+            action: action.clone(),
+            units: selected,
+            commands: resolution.commands,
+            no_commands_ok: false,
+        });
+    }
+    // Planning Mode routes the click to the planned-order producer, as the
+    // windowed client's `queue_orders` does: the selection-wide admission and
+    // the press refusal, then one planned record per resolved per-unit order.
+    if resolution.commands.is_empty() {
+        return Ok(CheckedAction {
+            action: action.clone(),
+            units: selected,
+            commands: Vec::new(),
+            no_commands_ok: true,
+        });
+    }
+    seat_planning::admit_plan_selection_reserved(
+        context.sim,
+        context.house,
+        &selected,
+        plan_reservation,
+    )
+    .map_err(|refusal| plan_refusal(refusal))?;
+    if let Some(refusal) = context.sim.planning_selection_refusal(&selected) {
+        return Err(planning_press_failure(refusal));
+    }
+    // The client's own per-order split: direct issues stay ordinary commands,
+    // unencodable orders are consumed (skipped), never refused.
+    let mut commands = Vec::with_capacity(resolution.commands.len());
+    let mut planned = Vec::new();
+    for command in resolution.commands {
+        match plan_order(
+            context.sim,
+            CommandEnvelope::new(context.house, 0, command),
+            resolution.planning_cell,
+        ) {
+            PlanningOrder::Direct(order) => commands.push(order.payload),
+            PlanningOrder::Planned(record) => planned.push(record),
+            PlanningOrder::Skipped => {}
+        }
+    }
+    // The records this click will add count against the path bound, with the
+    // batch's and the ledger's reservations.
+    seat_planning::admit_plan_node_room_reserved(
+        context.sim,
+        &selected,
+        planned.len(),
+        plan_reservation,
+    )
+    .map_err(|refusal| plan_refusal(refusal))?;
+    for record in planned {
+        commands.push(Command::PlanningRecord { record });
+    }
+    plan_reservation.extend(commands.iter().cloned());
+    let no_commands_ok = commands.is_empty();
     Ok(CheckedAction {
         action: action.clone(),
         units: selected,
-        commands: resolution.commands,
-        no_commands_ok: false,
+        commands,
+        no_commands_ok,
     })
 }
 
@@ -387,6 +506,7 @@ fn check_selection(
     selection: &proto::ActionSelection,
     owner: &mut SeatSelection,
     control_groups: &mut SeatControlGroups,
+    planning_active: bool,
 ) -> Result<CheckedAction, Failure> {
     use super::click;
     use proto::action_selection::Kind;
@@ -539,6 +659,7 @@ fn check_selection(
                 &current,
                 owner,
                 control_groups,
+                planning_active,
             );
         }
     };
@@ -551,7 +672,7 @@ fn check_selection(
         current,
         None,
         false,
-        false,
+        planning_active,
         Some(house),
         Some(&control),
         &mutation,
@@ -589,6 +710,7 @@ fn check_control_group(
     current: &[u64],
     owner: &mut SeatSelection,
     control_groups: &mut SeatControlGroups,
+    planning_active: bool,
 ) -> Result<CheckedAction, Failure> {
     use proto::action_selection::Kind;
 
@@ -612,6 +734,7 @@ fn check_control_group(
             current,
             owner,
             control_groups,
+            planning_active,
         );
     }
     let units = match kind {
@@ -631,7 +754,7 @@ fn check_control_group(
                 current.to_vec(),
                 None,
                 false,
-                false,
+                planning_active,
                 Some(context.house),
                 Some(control),
                 &SelectionMutation {
@@ -664,6 +787,7 @@ fn check_offline_control_group(
     current: &[u64],
     owner: &mut SeatSelection,
     control_groups: &mut SeatControlGroups,
+    planning_active: bool,
 ) -> Result<CheckedAction, Failure> {
     use proto::action_selection::Kind;
 
@@ -695,7 +819,7 @@ fn check_offline_control_group(
                 current.to_vec(),
                 None,
                 false,
-                false,
+                planning_active,
                 Some(context.house),
                 Some(control),
                 &SelectionMutation {
@@ -779,6 +903,374 @@ fn check_diplomacy(
         units: Vec::new(),
         commands: vec![Command::Ally { house_index }],
         no_commands_ok: false,
+    })
+}
+
+/// `ActionRawPlan` (RFC 0002 section 9, "Plan"; open question 3): append
+/// nodes, connect a loop, delete a node and/or commit. Every planned record
+/// is built here, at issue, exactly as the windowed client's
+/// `queue_orders`/`connect`/`delete` build it; the simulation applies the
+/// receiver's checks on the frame that runs them.
+fn check_plan(
+    context: &Context<'_>,
+    action: &proto::Action,
+    plan: &proto::ActionRawPlan,
+    reservation: &mut PlanReservation,
+) -> Result<CheckedAction, Failure> {
+    use proto::action_raw_plan_node::Target as NodeTarget;
+
+    let sim = context.sim;
+    let house = context.house;
+    let delete_only = plan.nodes.is_empty()
+        && plan.connect_cell.is_none()
+        && !plan.commit
+        && plan.delete_cell.is_some();
+    let units = if delete_only {
+        Vec::new()
+    } else {
+        super::click::selection(sim, house, &plan.unit_tags).map_err(|reason| {
+            failure(proto::ActionResultCode::ActionResultInvalidArgument, reason)
+        })?
+    };
+    if !plan.nodes.is_empty() || plan.connect_cell.is_some() {
+        if units.is_empty() {
+            return Err(failure(
+                proto::ActionResultCode::ActionResultInvalidArgument,
+                "the plan names no units",
+            ));
+        }
+    }
+    // An append is LeftUp4ABF7F: the selection-wide admission, the press
+    // refusal (0x00639DA0: aircraft, buildings, unknown) and the path bound.
+    // A connect-only action is ConnectSelectionToNode 0x0063AD50, which runs
+    // none of those checks.
+    if !plan.nodes.is_empty() {
+        seat_planning::admit_plan_selection_reserved(sim, house, &units, reservation)
+            .map_err(|refusal| plan_refusal(refusal))?;
+        if let Some(refusal) = sim.planning_selection_refusal(&units) {
+            return Err(planning_press_failure(refusal));
+        }
+        seat_planning::admit_plan_node_room_reserved(sim, &units, plan.nodes.len(), reservation)
+            .map_err(|refusal| plan_refusal(refusal))?;
+    }
+    if plan.nodes.is_empty()
+        && plan.connect_cell.is_none()
+        && plan.delete_cell.is_none()
+        && !plan.commit
+    {
+        return Err(failure(
+            proto::ActionResultCode::ActionResultInvalidArgument,
+            "the plan carries no append, connect, delete or commit",
+        ));
+    }
+    let mut records = Vec::new();
+    // One planned record per unit per node, in node order (the windowed
+    // client's queue sends its resolved per-unit orders the same way).
+    for node in &plan.nodes {
+        let Some((target_spec, value_spec, takes_units)) = row_spec(node.command) else {
+            return Err(failure(
+                proto::ActionResultCode::ActionResultNotSupported,
+                format!(
+                    "command {} is not in the game's command table",
+                    node.command
+                ),
+            ));
+        };
+        if !takes_units || value_spec != ValueSpec::None {
+            return Err(failure(
+                proto::ActionResultCode::ActionResultNotSupported,
+                format!("row {} is not a planned unit order", node.command),
+            ));
+        }
+        let raw_target = match node.target.as_ref() {
+            Some(NodeTarget::Cell(cell)) => Some(proto::action_raw_order::Target::Cell(*cell)),
+            Some(NodeTarget::UnitTag(tag)) => Some(proto::action_raw_order::Target::UnitTag(*tag)),
+            None => None,
+        };
+        let order = proto::ActionRawOrder {
+            command: node.command,
+            target: raw_target,
+            value: None,
+            unit_tags: units.clone(),
+        };
+        let target = encode_target(&order, target_spec, &context.view)?;
+        let order_units = encode_units(&order, takes_units, sim, house)?;
+        let kind = i32::try_from(node.command).map_err(|_| {
+            failure(
+                proto::ActionResultCode::ActionResultNotSupported,
+                "the node's command is not in the table",
+            )
+        })?;
+        let raw = Order {
+            kind,
+            target,
+            // A planned node's row takes no value; `encode_value`'s
+            // `ValueSpec::None` encoding is 0.
+            value: 0,
+            units: order_units,
+        };
+        let checked = match check_client_order(
+            sim.entities(),
+            sim.session(),
+            sim.houses(),
+            context.rules,
+            house_ref(context.seat as usize),
+            &raw,
+        ) {
+            Ok(Ok(checked)) => checked,
+            Ok(Err(Status::Unsupported)) => {
+                return Err(failure(
+                    proto::ActionResultCode::ActionResultNotSupported,
+                    "the game's command table does not run this node",
+                ));
+            }
+            Ok(Err(Status::Gone | Status::NotFound)) => {
+                return Err(failure(
+                    proto::ActionResultCode::ActionResultInvalidTarget,
+                    "the node names an object that is gone",
+                ));
+            }
+            Ok(Err(Status::Refused | Status::Ok)) => {
+                return Err(failure(
+                    proto::ActionResultCode::ActionResultInvalidArgument,
+                    "the game's command table refused the node",
+                ));
+            }
+            Err(invalid) => {
+                return Err(failure(
+                    proto::ActionResultCode::ActionResultInvalidArgument,
+                    invalid.0,
+                ));
+            }
+        };
+        let Some(commands) = checked.commands(sim, context.rules) else {
+            return Err(failure(
+                proto::ActionResultCode::ActionResultInvalidArgument,
+                "the node names a type this match does not have",
+            ));
+        };
+        let clicked_cell = match &order.target {
+            Some(proto::action_raw_order::Target::Cell(cell)) => {
+                Some((cell.x as u16, cell.y as u16))
+            }
+            _ => None,
+        };
+        for command in commands {
+            let Some(record) = sim.encode_planning_order_record(house, &command, clicked_cell)
+            else {
+                return Err(failure(
+                    proto::ActionResultCode::ActionResultNotSupported,
+                    "the game's planning producer does not carry this order",
+                ));
+            };
+            records.push(record);
+        }
+    }
+    if let Some(point) = plan.connect_cell.as_ref() {
+        let cell = delete_or_connect_cell(context, point)?;
+        let actors = sim.planning_connect_actors(&units);
+        let mut connected = false;
+        for actor in actors {
+            if let Some(record) = sim.encode_plan_connect_record(house, actor, cell) {
+                records.push(record);
+                connected = true;
+            }
+        }
+        if !connected {
+            return Err(failure(
+                proto::ActionResultCode::ActionResultInvalidTarget,
+                "no plan node at that cell this seat may connect to",
+            ));
+        }
+    }
+    if let Some(point) = plan.delete_cell.as_ref() {
+        let cell = delete_or_connect_cell(context, point)?;
+        let Some(record) = sim.encode_plan_node_delete_record_at_cell(house, cell) else {
+            return Err(failure(
+                proto::ActionResultCode::ActionResultInvalidTarget,
+                "no plan node at that cell this seat may delete",
+            ));
+        };
+        records.push(record);
+    }
+    if plan.commit {
+        let Some(record) = sim.encode_plan_commit_record(house) else {
+            return Err(failure(
+                proto::ActionResultCode::ActionResultNotParticipant,
+                "the seat has no plan to commit",
+            ));
+        };
+        records.push(record);
+    }
+    let commands: Vec<Command> = records
+        .into_iter()
+        .map(|record| Command::PlanningRecord { record })
+        .collect();
+    // Earlier plan actions in this batch (and the ledger's staged ones) count
+    // against the next action's limits.
+    reservation.extend(commands.iter().cloned());
+    Ok(CheckedAction {
+        action: action.clone(),
+        units,
+        commands,
+        no_commands_ok: false,
+    })
+}
+
+fn planning_press_failure(refusal: vera20k_core::sim::world::PlanningPressRefusal) -> Failure {
+    use vera20k_core::sim::world::PlanningPressRefusal as Press;
+    let details = match refusal {
+        Press::InvalidNode => "the plan node is not one this seat may use",
+        Press::NoAircraft => "aircraft cannot be planned",
+        Press::NoBuildings => "buildings cannot be planned",
+        Press::NoUnknowns => "the selection holds an object a plan cannot start",
+    };
+    failure(
+        proto::ActionResultCode::ActionResultInvalidArgument,
+        details,
+    )
+}
+
+fn plan_refusal(refusal: PlanRefusal) -> Failure {
+    let (code, details) = match refusal {
+        PlanRefusal::Heterogeneous => (
+            proto::ActionResultCode::ActionResultInvalidArgument,
+            "the selection mixes actors that may not share a plan",
+        ),
+        PlanRefusal::Silent => (
+            proto::ActionResultCode::ActionResultInvalidArgument,
+            "the selection has no actor a plan can start",
+        ),
+        PlanRefusal::Capacity => (
+            proto::ActionResultCode::ActionResultInvalidArgument,
+            "the seat's plan would pass the 128-unit accounting",
+        ),
+        PlanRefusal::NodeLimit => (
+            proto::ActionResultCode::ActionResultInvalidArgument,
+            "a path would pass its 16-node bound",
+        ),
+        PlanRefusal::Unsupported => (
+            proto::ActionResultCode::ActionResultNotSupported,
+            "the game's planning producer does not carry this order",
+        ),
+    };
+    failure(code, details)
+}
+
+fn delete_or_connect_cell(
+    context: &Context<'_>,
+    point: &proto::CellPoint,
+) -> Result<(u16, u16), Failure> {
+    let x = u16::try_from(point.x).map_err(|_| {
+        failure(
+            proto::ActionResultCode::ActionResultInvalidArgument,
+            "the plan cell is outside the map",
+        )
+    })?;
+    let y = u16::try_from(point.y).map_err(|_| {
+        failure(
+            proto::ActionResultCode::ActionResultInvalidArgument,
+            "the plan cell is outside the map",
+        )
+    })?;
+    if context
+        .sim
+        .resolved_terrain()
+        .is_none_or(|terrain| terrain.cell(x, y).is_none())
+    {
+        return Err(failure(
+            proto::ActionResultCode::ActionResultInvalidArgument,
+            "the plan cell is outside the map",
+        ));
+    }
+    Ok((x, y))
+}
+
+/// `ActionToggleMode` (RFC 0002 section 12, `ActionUI` ToggleMode): Display's
+/// Repair, Sell and Power setters and the Planning Mode transition. These are
+/// interface state, never commands; only leaving Planning Mode emits the
+/// `PLANCOMMIT` the key emits.
+fn check_toggle_mode(
+    context: &Context<'_>,
+    action: &proto::Action,
+    mode: &proto::ActionToggleMode,
+    selection: &mut SeatSelection,
+    order_modes: &mut SeatOrderModes,
+    planning: &mut SeatPlanningMode,
+) -> Result<CheckedAction, Failure> {
+    use proto::action_toggle_mode::Mode;
+
+    let sim = context.sim;
+    let house = context.house;
+    let kind = Mode::try_from(mode.mode).map_err(|_| {
+        failure(
+            proto::ActionResultCode::ActionResultInvalidArgument,
+            "the toggle names no mode",
+        )
+    })?;
+    let mut commands = Vec::new();
+    let mut unselect = false;
+    match kind {
+        Mode::Unspecified => {
+            return Err(failure(
+                proto::ActionResultCode::ActionResultInvalidArgument,
+                "the toggle names no mode",
+            ));
+        }
+        Mode::Repair | Mode::Sell => {
+            let owned = seat_order_modes::house_has_manageable_building(sim, house);
+            let mode = if matches!(kind, Mode::Repair) {
+                seat_order_modes::SelectionMode::Repair
+            } else {
+                seat_order_modes::SelectionMode::Sell
+            };
+            // The API has no pending placement (the placement action is
+            // phase 6), so nothing refuses the transition but the gate.
+            unselect = order_modes.toggle_selection_mode(mode, false, i32::from(owned));
+        }
+        Mode::Online => {
+            if !context.rules.ares() || !context.rules.ares_toggle_power_allowed() {
+                return Err(failure(
+                    proto::ActionResultCode::ActionResultNotSupported,
+                    "TogglePower exists only while Ares allows it",
+                ));
+            }
+            let owned = seat_order_modes::house_has_manageable_building(sim, house);
+            unselect = order_modes.set_power_mode(true, false, i32::from(owned));
+        }
+        Mode::Planning => {
+            if planning.active() {
+                planning.set_active(false);
+                let Some(record) = sim.encode_plan_commit_record(house) else {
+                    return Err(failure(
+                        proto::ActionResultCode::ActionResultNotParticipant,
+                        "the seat has no plan to commit",
+                    ));
+                };
+                commands.push(Command::PlanningRecord { record });
+            } else {
+                if sim
+                    .houses()
+                    .get(&house)
+                    .is_some_and(|house| house.is_defeated())
+                {
+                    return Err(failure(
+                        proto::ActionResultCode::ActionResultVetoed,
+                        "a defeated seat cannot enter Planning Mode",
+                    ));
+                }
+                planning.set_active(true);
+            }
+        }
+    }
+    if unselect {
+        selection.clear();
+    }
+    Ok(CheckedAction {
+        action: action.clone(),
+        units: Vec::new(),
+        no_commands_ok: commands.is_empty(),
+        commands,
     })
 }
 
@@ -1235,6 +1727,33 @@ mod tests {
     };
     use vera20k_core::sim::world::{FrameEffects, TickLane};
     use vera20k_core::skirmish_launch::LaunchCountry;
+
+    /// The old seven-argument check for tests that only exercise selection or
+    /// control groups: the seat's order-mode and planning state start fresh.
+    fn check_options(
+        scenario: &HeadlessScenario,
+        seat: u32,
+        actions: &[proto::Action],
+        staged_commands: usize,
+        raw_affects_selection: bool,
+        selection: &mut SeatSelection,
+        control_groups: &mut SeatControlGroups,
+    ) -> Result<Vec<CheckedAction>, Vec<proto::ActionResult>> {
+        let mut order_modes = SeatOrderModes::default();
+        let mut planning = SeatPlanningMode::default();
+        check_actions_with_options(
+            scenario,
+            seat,
+            actions,
+            staged_commands,
+            raw_affects_selection,
+            selection,
+            control_groups,
+            &mut order_modes,
+            &mut planning,
+            &PlanReservation::default(),
+        )
+    }
 
     /// A command table row as the test writes it.
     #[derive(Clone)]
@@ -2043,7 +2562,7 @@ mod tests {
             );
             let before = selection.ordered().to_vec();
             let invalid = OrderAction::new(2, 999).units(&[mcv]).proto();
-            let failures = check_actions_with_options(
+            let failures = check_options(
                 &scenario,
                 0,
                 &[
@@ -2063,7 +2582,7 @@ mod tests {
             assert_eq!(selection.ordered(), before);
             // Rate-limited: a selection action plus a command that does not
             // fit the remaining capacity.
-            let limited = check_actions_with_options(
+            let limited = check_options(
                 &scenario,
                 0,
                 &[
@@ -2100,7 +2619,7 @@ mod tests {
             let mut selection = SeatSelection::default();
             let mut groups = SeatControlGroups::default();
             use proto::action_selection::Kind;
-            let checked = check_actions_with_options(
+            let checked = check_options(
                 &scenario,
                 0,
                 &[
@@ -2127,7 +2646,7 @@ mod tests {
             );
             assert_eq!(scenario.sim().projected_control_groups()[3], [mcv]);
 
-            let added = check_actions_with_options(
+            let added = check_options(
                 &scenario,
                 0,
                 &[
@@ -2150,7 +2669,7 @@ mod tests {
             run_commands(&mut scenario, house, &added[1].commands);
             assert_eq!(scenario.sim().projected_control_groups()[3], expected);
 
-            let recalled = check_actions_with_options(
+            let recalled = check_options(
                 &scenario,
                 0,
                 &[
@@ -2170,7 +2689,7 @@ mod tests {
             assert_eq!(selected, expected);
 
             let before = scenario.sim().projected_control_groups()[3].clone();
-            let refused = check_actions_with_options(
+            let refused = check_options(
                 &scenario,
                 0,
                 &[
@@ -2231,7 +2750,7 @@ mod tests {
                 .expect("the seat starts with another unit");
             let mut selection = SeatSelection::default();
             let mut groups = SeatControlGroups::default();
-            let first = check_actions_with_options(
+            let first = check_options(
                 &scenario,
                 0,
                 &[selection_action(
@@ -2248,7 +2767,7 @@ mod tests {
             .expect("the tags are the seat's");
             assert!(first[0].commands.is_empty(), "selection is never a command");
             assert_eq!(selection.ordered(), &[mcv]);
-            let added = check_actions_with_options(
+            let added = check_options(
                 &scenario,
                 0,
                 &[selection_action(
@@ -2276,7 +2795,7 @@ mod tests {
             let scenario = fixture::alamo();
             let mut selection = SeatSelection::default();
             let mut groups = SeatControlGroups::default();
-            check_actions_with_options(
+            check_options(
                 &scenario,
                 0,
                 &[selection_action(
@@ -2292,7 +2811,7 @@ mod tests {
             )
             .expect("object navigation is admitted");
             assert_eq!(selection.ordered().len(), 1);
-            check_actions_with_options(
+            check_options(
                 &scenario,
                 0,
                 &[selection_action(
@@ -2330,7 +2849,7 @@ mod tests {
                 .proto();
             let mut selection = SeatSelection::default();
             let mut groups = SeatControlGroups::default();
-            check_actions_with_options(
+            check_options(
                 &scenario,
                 0,
                 &[first, last],
@@ -2341,7 +2860,7 @@ mod tests {
             )
             .expect("both orders are admitted");
             assert_eq!(selection.ordered(), &[second]);
-            let without = check_actions_with_options(
+            let without = check_options(
                 &scenario,
                 0,
                 &[OrderAction::new(3, 0).cell(mx, my).units(&[mcv]).proto()],
@@ -2360,6 +2879,353 @@ mod tests {
                 without[0].commands.last(),
                 Some(Command::Select { .. })
             ));
+        });
+    }
+    fn plan_node(command: u32, x: u16, y: u16) -> proto::ActionRawPlanNode {
+        proto::ActionRawPlanNode {
+            command,
+            target: Some(proto::action_raw_plan_node::Target::Cell(
+                proto::CellPoint {
+                    x: u32::from(x),
+                    y: u32::from(y),
+                },
+            )),
+        }
+    }
+
+    fn plan_action(id: u32, units: &[u64], plan: proto::ActionRawPlan) -> proto::Action {
+        proto::Action {
+            action_id: id,
+            action: Some(proto::action::Action::Plan(proto::ActionRawPlan {
+                unit_tags: units.to_vec(),
+                ..plan
+            })),
+        }
+    }
+
+    /// RFC 0002 section 9: one planned record per unit per node, then
+    /// PLANCOMMIT, built at issue with the planning flag.
+    #[test]
+    #[ignore = "requires the retail install: set RA2_DIR to the game folder"]
+    fn plan_appends_one_record_per_unit_per_node_and_commits() {
+        fixture::on_game_stack(|| {
+            let scenario = fixture::alamo();
+            let (_, mcv, (mx, my)) = seat_state(&scenario);
+            let action = plan_action(
+                1,
+                &[mcv],
+                proto::ActionRawPlan {
+                    nodes: vec![plan_node(0, mx, my), plan_node(0, mx + 1, my)],
+                    commit: true,
+                    ..Default::default()
+                },
+            );
+            let checked = check_actions(&scenario, 0, &[action]).expect("the plan is admitted");
+            assert_eq!(checked.len(), 1);
+            assert_eq!(checked[0].commands.len(), 3, "two nodes and the commit");
+            for command in &checked[0].commands[..2] {
+                let Command::PlanningRecord { record } = command else {
+                    panic!("a node is not a planning record");
+                };
+                assert_eq!(record.opcode(), 0x04);
+                assert_eq!(record.payload()[22], 1, "the planning flag");
+            }
+            let Command::PlanningRecord { record } = checked[0].commands.last().unwrap() else {
+                panic!("the commit is not a planning record");
+            };
+            assert_eq!(record.opcode(), 0x2b, "PLANCOMMIT is header only");
+        });
+    }
+
+    /// A plan over the 16-node path bound is refused whole, before any record.
+    #[test]
+    #[ignore = "requires the retail install: set RA2_DIR to the game folder"]
+    fn a_plan_over_the_path_bound_is_refused_whole() {
+        fixture::on_game_stack(|| {
+            let scenario = fixture::alamo();
+            let (_, mcv, (mx, my)) = seat_state(&scenario);
+            let nodes = (0..17).map(|i| plan_node(0, mx + i, my)).collect();
+            let action = plan_action(
+                1,
+                &[mcv],
+                proto::ActionRawPlan {
+                    nodes,
+                    ..Default::default()
+                },
+            );
+            let refused = check_actions(&scenario, 0, &[action])
+                .expect_err("seventeen nodes pass the path bound");
+            assert_eq!(
+                refused[0].code,
+                proto::ActionResultCode::ActionResultInvalidArgument as i32
+            );
+        });
+    }
+
+    /// Entering Planning Mode is only interface state; leaving it emits the
+    /// PLANCOMMIT the key emits, and neither is a command on entry.
+    #[test]
+    #[ignore = "requires the retail install: set RA2_DIR to the game folder"]
+    fn the_planning_toggle_commits_on_exit() {
+        fixture::on_game_stack(|| {
+            let scenario = fixture::alamo();
+            let (_, mcv, (mx, my)) = seat_state(&scenario);
+            let mut selection = SeatSelection::default();
+            let mut groups = SeatControlGroups::default();
+            let mut modes = SeatOrderModes::default();
+            let mut planning = SeatPlanningMode::default();
+            let enter = proto::Action {
+                action_id: 1,
+                action: Some(proto::action::Action::Mode(proto::ActionToggleMode {
+                    mode: proto::action_toggle_mode::Mode::Planning as i32,
+                })),
+            };
+            let checked = check_actions_with_options(
+                &scenario,
+                0,
+                std::slice::from_ref(&enter),
+                0,
+                false,
+                &mut selection,
+                &mut groups,
+                &mut modes,
+                &mut planning,
+                &PlanReservation::default(),
+            )
+            .expect("entering is admitted");
+            assert!(checked[0].commands.is_empty());
+            assert!(planning.active());
+            let append = plan_action(
+                2,
+                &[mcv],
+                proto::ActionRawPlan {
+                    nodes: vec![plan_node(0, mx, my)],
+                    ..Default::default()
+                },
+            );
+            let _ = check_actions_with_options(
+                &scenario,
+                0,
+                &[append],
+                0,
+                false,
+                &mut selection,
+                &mut groups,
+                &mut modes,
+                &mut planning,
+                &PlanReservation::default(),
+            )
+            .expect("the append is admitted");
+            let leave = proto::Action {
+                action_id: 3,
+                action: Some(proto::action::Action::Mode(proto::ActionToggleMode {
+                    mode: proto::action_toggle_mode::Mode::Planning as i32,
+                })),
+            };
+            let checked = check_actions_with_options(
+                &scenario,
+                0,
+                &[leave],
+                0,
+                false,
+                &mut selection,
+                &mut groups,
+                &mut modes,
+                &mut planning,
+                &PlanReservation::default(),
+            )
+            .expect("leaving is admitted");
+            assert!(!planning.active());
+            assert_eq!(checked[0].commands.len(), 1);
+            let Command::PlanningRecord { record } = &checked[0].commands[0] else {
+                panic!("leaving did not commit");
+            };
+            assert_eq!(record.opcode(), 0x2b);
+        });
+    }
+    /// A batch's own earlier plan action reserves its nodes: the second one
+    /// over the path bound refuses the batch whole.
+    #[test]
+    #[ignore = "requires the retail install: set RA2_DIR to the game folder"]
+    fn a_batch_of_plan_actions_counts_its_own_nodes() {
+        fixture::on_game_stack(|| {
+            let scenario = fixture::alamo();
+            let (_, mcv, (mx, my)) = seat_state(&scenario);
+            let nine = |id| proto::Action {
+                action_id: id,
+                action: Some(proto::action::Action::Plan(proto::ActionRawPlan {
+                    unit_tags: vec![mcv],
+                    nodes: (0..9).map(|i| plan_node(0, mx + i, my)).collect(),
+                    ..Default::default()
+                })),
+            };
+            let refused = check_actions(&scenario, 0, &[nine(1), nine(2)])
+                .expect_err("two nine-node plans pass the sixteen-node bound");
+            assert_eq!(
+                refused[1].code,
+                proto::ActionResultCode::ActionResultInvalidArgument as i32
+            );
+        });
+    }
+    fn smart_planning_move(mcv: u64, x: u16, y: u16) -> proto::Action {
+        proto::Action {
+            action_id: 2,
+            action: Some(proto::action::Action::Smart(proto::ActionSmart {
+                unit_tags: vec![mcv],
+                target: Some(proto::action_smart::Target::Cell(proto::CellPoint {
+                    x: u32::from(x),
+                    y: u32::from(y),
+                })),
+                ..Default::default()
+            })),
+        }
+    }
+
+    fn planning_toggle(id: u32) -> proto::Action {
+        proto::Action {
+            action_id: id,
+            action: Some(proto::action::Action::Mode(proto::ActionToggleMode {
+                mode: proto::action_toggle_mode::Mode::Planning as i32,
+            })),
+        }
+    }
+
+    /// A Planning Mode `smart` click resolves through the client's tactical
+    /// planning path and its own direct/planned split: a ground move is
+    /// admitted, never refused as an unencodable MoveFlash.
+    #[test]
+    #[ignore = "requires the retail install: set RA2_DIR to the game folder"]
+    fn a_smart_ground_move_in_planning_mode_takes_the_client_path() {
+        fixture::on_game_stack(|| {
+            let scenario = fixture::alamo();
+            let (_, mcv, (mx, my)) = seat_state(&scenario);
+            let mut selection = SeatSelection::default();
+            let mut groups = SeatControlGroups::default();
+            let mut modes = SeatOrderModes::default();
+            let mut planning = SeatPlanningMode::default();
+            let mut reservation = PlanReservation::default();
+            let checked = check_actions_with_options(
+                &scenario,
+                0,
+                &[planning_toggle(1), smart_planning_move(mcv, mx + 1, my)],
+                0,
+                false,
+                &mut selection,
+                &mut groups,
+                &mut modes,
+                &mut planning,
+                &mut reservation,
+            )
+            .expect("the planning click is admitted");
+            assert!(planning.active());
+            assert!(
+                !checked[1].commands.is_empty(),
+                "the click produced records"
+            );
+            assert!(
+                checked[1]
+                    .commands
+                    .iter()
+                    .any(|command| matches!(command, Command::MoveFlash { .. })),
+                "the MoveFlash stays an ordinary direct command"
+            );
+            assert!(
+                checked[1].commands.iter().any(|command| matches!(
+                    command,
+                    Command::PlanningRecord { record }
+                        if record.opcode() == 0x04 && record.payload()[22] == 1
+                )),
+                "the ground move is a planned record"
+            );
+        });
+    }
+
+    /// A lone self-click in Planning Mode is the client's consumed NoDeploy
+    /// (`Planning__AllowsAction(4)`, `0x00637DB0`): no command. With the
+    /// click-mode planning flag clear it resolves the deploy instead.
+    #[test]
+    #[ignore = "requires the retail install: set RA2_DIR to the game folder"]
+    fn a_smart_self_click_in_planning_mode_is_consumed() {
+        fixture::on_game_stack(|| {
+            let scenario = fixture::alamo();
+            let (_, mcv, _) = seat_state(&scenario);
+            let mut selection = SeatSelection::default();
+            let mut groups = SeatControlGroups::default();
+            let mut modes = SeatOrderModes::default();
+            let mut planning = SeatPlanningMode::default();
+            let mut reservation = PlanReservation::default();
+            let self_click = proto::Action {
+                action_id: 2,
+                action: Some(proto::action::Action::Smart(proto::ActionSmart {
+                    unit_tags: vec![mcv],
+                    target: Some(proto::action_smart::Target::UnitTag(mcv)),
+                    ..Default::default()
+                })),
+            };
+            let checked = check_actions_with_options(
+                &scenario,
+                0,
+                &[planning_toggle(1), self_click],
+                0,
+                false,
+                &mut selection,
+                &mut groups,
+                &mut modes,
+                &mut planning,
+                &mut reservation,
+            )
+            .expect("the self-click is consumed");
+            assert!(planning.active());
+            assert!(
+                checked[1].commands.is_empty(),
+                "Planning Mode refuses the self action: {:?}",
+                checked[1].commands
+            );
+        });
+    }
+
+    /// A smart planning click counts the nodes the batch's earlier plan
+    /// action reserved; over the bound the batch is refused whole.
+    #[test]
+    #[ignore = "requires the retail install: set RA2_DIR to the game folder"]
+    fn a_plan_and_smart_in_one_batch_share_the_node_bound() {
+        fixture::on_game_stack(|| {
+            let scenario = fixture::alamo();
+            let (_, mcv, (mx, my)) = seat_state(&scenario);
+            let sixteen = proto::Action {
+                action_id: 2,
+                action: Some(proto::action::Action::Plan(proto::ActionRawPlan {
+                    unit_tags: vec![mcv],
+                    nodes: (0..16).map(|i| plan_node(0, mx + i, my)).collect(),
+                    ..Default::default()
+                })),
+            };
+            let mut selection = SeatSelection::default();
+            let mut groups = SeatControlGroups::default();
+            let mut modes = SeatOrderModes::default();
+            let mut planning = SeatPlanningMode::default();
+            let mut reservation = PlanReservation::default();
+            let refused = check_actions_with_options(
+                &scenario,
+                0,
+                &[
+                    planning_toggle(1),
+                    sixteen,
+                    smart_planning_move(mcv, mx + 1, my),
+                ],
+                0,
+                false,
+                &mut selection,
+                &mut groups,
+                &mut modes,
+                &mut planning,
+                &mut reservation,
+            )
+            .expect_err("the smart click passes the node bound");
+            assert_eq!(
+                refused[2].code,
+                proto::ActionResultCode::ActionResultInvalidArgument as i32
+            );
         });
     }
 }
