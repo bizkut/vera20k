@@ -123,8 +123,8 @@
 //!   a value the simulation computes with.
 
 use vera20k_wasm_ext::{
-    Area, FindPage, Invalid, NAME_TECHNO_TYPE, NAME_WARHEAD, NAME_WEAPON, Query, SCOPE_CELLS,
-    Status,
+    Area, ENGAGE_ILLEGAL, ENGAGE_NO_DAMAGE, ENGAGE_OK, ENGAGE_OUT_OF_RANGE, FindPage, Invalid,
+    NAME_TECHNO_TYPE, NAME_WARHEAD, NAME_WEAPON, Query, SCOPE_CELLS, Status,
 };
 
 use super::{Reader, Ref, cell_ref, decode_ref, house_ref, techno_type, type_ref};
@@ -133,11 +133,13 @@ use crate::rules::object_type::ObjectCategory;
 use crate::rules::ruleset::RuleSet;
 use crate::sim::combat::TargetKind;
 use crate::sim::combat::combat_weapon;
+use crate::sim::combat::fire_error::FireError;
 use crate::sim::components::NavTargetRef;
 use crate::sim::ext_modules::held::ext_module_image;
 use crate::sim::game_entity::GameEntity;
 use crate::sim::intern::InternedId;
 use crate::sim::superweapon::invulnerability::InvulnKind;
+use crate::sim::world::engage_check;
 use crate::sim::world::entity_display_layer;
 use crate::sim::world::entity_object_type;
 use crate::sim::world::object_seen_by;
@@ -186,10 +188,9 @@ impl Reader<'_> {
             None => (None, None),
             Some(Ref::House(index)) => (Some(index), None),
             Some(Ref::Object(id)) => (
-                self.sim
-                    .entities()
+                self.entities
                     .get(id)
-                    .and_then(|entity| self.sim.houses.index_of(entity.owner())),
+                    .and_then(|entity| self.houses.index_of(entity.owner())),
                 Some(id),
             ),
             Some(_) => {
@@ -217,12 +218,7 @@ impl Reader<'_> {
     /// houses.
     pub(super) fn viewpoint(&self, view: View) -> Result<InternedId, Status> {
         let index = view.house.ok_or(Status::Unsupported)?;
-        self.sim
-            .houses
-            .order()
-            .get(index)
-            .copied()
-            .ok_or(Status::Gone)
+        self.houses.order().get(index).copied().ok_or(Status::Gone)
     }
 
     /// `Relation` of house `owner` to the viewpoint house: itself, an ally
@@ -235,14 +231,9 @@ impl Reader<'_> {
         };
         let value = if owner == viewer {
             RELATION_SELF
-        } else if self
-            .sim
-            .house_alliances
-            .is_allied(&self.sim.interner, viewer, owner)
-        {
+        } else if self.alliances.is_allied(self.interner, viewer, owner) {
             RELATION_ALLY
         } else if self
-            .sim
             .houses
             .get(&owner)
             .is_some_and(|house| house.multiplay_passive())
@@ -256,14 +247,14 @@ impl Reader<'_> {
 
     /// The appendix 7.1 properties `object_property` leaves to this module.
     pub(super) fn more_object_property(&self, entity: &GameEntity, name: &str) -> (i64, Status) {
-        let object = || entity_object_type(&self.sim.interner, entity, self.rules);
-        let frame = self.sim.session.binary_frame();
+        let object = || entity_object_type(self.interner, entity, self.rules);
+        let frame = self.session.binary_frame();
         let id = entity.stable_id();
         let value = match name {
             "Layer" => match entity_display_layer(
-                &self.sim.substrate.entities,
-                &self.sim.interner,
-                self.sim.resolved_terrain.as_ref(),
+                self.entities,
+                self.interner,
+                self.map.resolved_terrain.as_ref(),
                 id,
                 self.rules,
             ) {
@@ -313,11 +304,11 @@ impl Reader<'_> {
                 };
                 cargo.unwrap_or_else(garrison).max(0)
             }
-            "Team" => match self.sim.team_script_vm.team_for_member(id) {
+            "Team" => match self.teams.team_for_member(id) {
                 None => 0,
                 Some(_) => return (0, Status::Unsupported),
             },
-            "Tag" => match self.sim.trigger_runtime.object_tag(id) {
+            "Tag" => match self.triggers.object_tag(id) {
                 None => 0,
                 Some(_) => return (0, Status::Unsupported),
             },
@@ -333,12 +324,12 @@ impl Reader<'_> {
                 if name == "DisguiseOwner" {
                     disguise
                         .house()
-                        .and_then(|house| self.sim.houses.index_of(house))
+                        .and_then(|house| self.houses.index_of(house))
                         .map_or(0, house_ref)
                 } else {
                     match disguise
                         .type_id()
-                        .and_then(|ty| self.sim.interner.type_handle(ty, self.rules))
+                        .and_then(|ty| self.interner.type_handle(ty, self.rules))
                     {
                         Some(handle) => type_ref(NAME_TECHNO_TYPE, handle.0),
                         None => return (0, Status::Unsupported),
@@ -380,19 +371,19 @@ impl Reader<'_> {
                 None => 0,
                 Some(target) => {
                     let (in_range, can_fire) = target_check(
-                        &self.sim.substrate.occupancy,
-                        &self.sim.substrate.entities,
-                        &self.sim.substrate.voxel_anims,
-                        &self.sim.interner,
-                        &self.sim.terrain_objects,
-                        &self.sim.session,
-                        &self.sim.fog,
-                        &self.sim.house_alliances,
-                        &self.sim.active_wave_links,
-                        &self.sim.houses,
-                        self.sim.resolved_terrain.as_ref(),
-                        self.sim.overlay_grid.as_ref(),
-                        &self.sim.power_states,
+                        self.occupancy,
+                        self.entities,
+                        self.voxel_anims,
+                        self.interner,
+                        self.terrain_objects,
+                        self.session,
+                        self.fog,
+                        self.alliances,
+                        self.active_wave_links,
+                        self.houses,
+                        self.map.resolved_terrain.as_ref(),
+                        self.map.overlay_grid.as_ref(),
+                        self.power_states,
                         self.rules,
                         id,
                         target,
@@ -419,7 +410,7 @@ impl Reader<'_> {
                 i64::from(entity.in_active_bstate())
             }
             "Animating" => return (0, Status::Unsupported),
-            "ImageOverride" => match ext_module_image(&self.sim.ext_modules, id) {
+            "ImageOverride" => match ext_module_image(self.ext_modules, id) {
                 None => 0,
                 Some(image) => match self.rules.type_handle(image) {
                     Some(handle) => type_ref(NAME_TECHNO_TYPE, handle.0),
@@ -458,9 +449,9 @@ impl Reader<'_> {
                 let weapon = combat_weapon::current_weapon(
                     entity,
                     object,
-                    self.sim.entities(),
+                    self.entities,
                     self.rules,
-                    &self.sim.interner,
+                    self.interner,
                 );
                 match self.weapon_reference(weapon) {
                     Ok(value) => value,
@@ -475,9 +466,9 @@ impl Reader<'_> {
                     entity,
                     object,
                     1,
-                    self.sim.entities(),
+                    self.entities,
                     self.rules,
-                    &self.sim.interner,
+                    self.interner,
                 );
                 match self.weapon_reference(weapon) {
                     Ok(value) => value,
@@ -505,7 +496,7 @@ impl Reader<'_> {
             }
             "RallyPoint" => return (0, Status::Unsupported),
             "PrimaryFactory" if entity.category() == EntityCategory::Structure => {
-                i64::from(self.sim.production.is_primary_factory(id))
+                i64::from(self.production.is_primary_factory(id))
             }
             "PrimaryFactory" => return (0, Status::Unsupported),
             "Repairing" if entity.category() == EntityCategory::Structure => {
@@ -594,7 +585,7 @@ impl Reader<'_> {
         owner_of: impl Fn(&GameEntity) -> Option<InternedId>,
     ) -> i64 {
         use crate::sim::movement::ground_pose::position_world_xy;
-        let Some(owner) = self.sim.houses.index_of(entity.owner()) else {
+        let Some(owner) = self.houses.index_of(entity.owner()) else {
             return 0;
         };
         let view = View {
@@ -603,8 +594,7 @@ impl Reader<'_> {
         };
         let reach = i64::from(entity.seldom.sight.range().max(0)) * 256;
         let [x, y] = position_world_xy(&entity.position);
-        self.sim
-            .entities()
+        self.entities
             .values()
             .filter(|other| other.lifecycle.object_alive() && !other.lifecycle.in_limbo())
             .filter(|other| {
@@ -627,15 +617,15 @@ impl Reader<'_> {
         Ok(match self.viewpoint(view) {
             Ok(house) => (
                 i64::from(crate::sim::production::buildable_by_player(
-                    &self.sim.substrate.entities,
-                    &self.sim.interner,
-                    &self.sim.type_tech_levels,
-                    &self.sim.production,
-                    &self.sim.session,
-                    &self.sim.debug_tools,
-                    &self.sim.houses,
-                    &self.sim.trigger_runtime,
-                    &self.sim.ext_modules,
+                    self.entities,
+                    self.interner,
+                    self.type_tech_levels,
+                    self.production,
+                    self.session,
+                    self.debug_tools,
+                    self.houses,
+                    self.triggers,
+                    self.ext_modules,
                     self.rules,
                     house,
                     object,
@@ -662,8 +652,8 @@ impl Reader<'_> {
         };
         let category = crate::sim::production::category_for_object(object);
         let (Some(type_id), Some(factory)) = (
-            self.sim.interner.get(&object.id),
-            self.sim.production.factories().owner_view(house, category),
+            self.interner.get(&object.id),
+            self.production.factories().owner_view(house, category),
         ) else {
             return Ok((0, Status::Ok));
         };
@@ -741,7 +731,6 @@ impl Reader<'_> {
                 None => Err(Status::Unsupported),
             },
             (Ref::Global, "GameMode") => Ok(self
-                .sim
                 .session
                 .multiplayer_mode_class()
                 .map_or("", crate::skirmish_modes::MpModeClass::section)
@@ -756,11 +745,11 @@ impl Reader<'_> {
         match self.viewpoint(view) {
             Ok(viewer) => (
                 i64::from(object_seen_by(
-                    &self.sim.interner,
-                    &self.sim.session,
-                    &self.sim.fog,
-                    &self.sim.house_alliances,
-                    self.sim.resolved_terrain.as_ref(),
+                    self.interner,
+                    self.session,
+                    self.fog,
+                    self.alliances,
+                    self.map.resolved_terrain.as_ref(),
                     self.rules,
                     entity,
                     viewer,
@@ -783,13 +772,34 @@ impl Reader<'_> {
         let Some(shooter) = view.object else {
             return (0, Status::Unsupported);
         };
-        if self.sim.entities().get(shooter).is_none() {
+        if self.entities.get(shooter).is_none() {
             return (0, Status::Gone);
         }
-        (
-            self.sim.engage_check_for(self.rules, shooter, target),
-            Status::Ok,
-        )
+        let (error, no_damage, in_range) = engage_check(
+            self.occupancy,
+            self.entities,
+            self.voxel_anims,
+            self.interner,
+            self.terrain_objects,
+            self.session,
+            self.fog,
+            self.alliances,
+            self.active_wave_links,
+            self.houses,
+            self.map.resolved_terrain.as_ref(),
+            self.map.overlay_grid.as_ref(),
+            self.power_states,
+            self.rules,
+            shooter,
+            target,
+        );
+        let value = match error {
+            FireError::Illegal | FireError::Cant => ENGAGE_ILLEGAL,
+            _ if no_damage => ENGAGE_NO_DAMAGE,
+            _ if !in_range => ENGAGE_OUT_OF_RANGE,
+            _ => ENGAGE_OK,
+        };
+        (value, Status::Ok)
     }
 
     /// A house's `Factory.<Kind>.*` property (appendix 7.5) from the factory
@@ -818,13 +828,13 @@ impl Reader<'_> {
         if !matches!(field, "Type" | "Progress" | "Ready" | "Queued") {
             return (0, Status::Unsupported);
         }
-        let Some(factory) = self.sim.production.factories().owner_view(house, category) else {
+        let Some(factory) = self.production.factories().owner_view(house, category) else {
             return (0, Status::Ok);
         };
         let value = match field {
             "Type" => match factory.object {
                 None => 0,
-                Some(object) => match self.sim.interner.type_handle(object.type_id, self.rules) {
+                Some(object) => match self.interner.type_handle(object.type_id, self.rules) {
                     Some(handle) => type_ref(NAME_TECHNO_TYPE, handle.0),
                     None => return (0, Status::NotFound),
                 },

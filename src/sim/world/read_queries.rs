@@ -52,8 +52,8 @@ impl Simulation {
             &self.house_alliances,
             &self.active_wave_links,
             &self.houses,
-            self.resolved_terrain.as_ref(),
-            self.overlay_grid.as_ref(),
+            self.map.resolved_terrain.as_ref(),
+            self.map.overlay_grid.as_ref(),
             &self.power_states,
             rules,
             shooter,
@@ -95,10 +95,10 @@ impl Simulation {
                 &self.active_wave_links,
                 &self.team_script_vm,
                 &self.houses,
-                self.zone_grid.as_ref(),
-                self.path_grid.as_deref(),
-                self.resolved_terrain.as_ref(),
-                self.overlay_grid.as_ref(),
+                self.map.zone_grid.as_ref(),
+                self.map.path_grid.as_deref(),
+                self.map.resolved_terrain.as_ref(),
+                self.map.overlay_grid.as_ref(),
                 &self.power_states,
                 rules,
                 Some(rules.overlay_registry()),
@@ -106,7 +106,7 @@ impl Simulation {
                 candidates,
             )
         };
-        match self.resolved_terrain.as_ref() {
+        match self.map.resolved_terrain.as_ref() {
             Some(terrain) => terrain.shared_cell_dummy().detached_stamps(query).0,
             None => query(),
         }
@@ -125,7 +125,7 @@ impl Simulation {
             return None;
         }
         let grid = self.path_grid_snapshot()?;
-        let terrain = self.resolved_terrain.as_ref()?;
+        let terrain = self.map.resolved_terrain.as_ref()?;
         // The blocker plane the search reads is rebuilt from the live owners,
         // exactly as the movement pass's `blocker_plane` does, without the
         // pass cache the query must not write.
@@ -134,7 +134,7 @@ impl Simulation {
             grid.height(),
             Some(terrain),
             &self.terrain_objects,
-            self.overlay_grid.as_ref(),
+            self.map.overlay_grid.as_ref(),
         );
         let goal = crate::sim::components::DriveCoord::cell(to.0, to.1, 0);
         // Native lookup misses stamp the shared Dummy's coordinate; a query
@@ -154,9 +154,9 @@ impl Simulation {
                 &self.house_alliances,
                 &self.team_script_vm,
                 &self.houses,
-                self.zone_grid.as_ref(),
+                self.map.zone_grid.as_ref(),
                 Some(terrain),
-                self.overlay_grid.as_ref(),
+                self.map.overlay_grid.as_ref(),
                 &self.ares_firestorm,
                 unit,
                 goal,
