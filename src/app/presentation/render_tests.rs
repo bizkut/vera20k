@@ -1,4 +1,4 @@
-use super::HoverTargetKind;
+use crate::sim::seat_cursor::HoverTargetKind;
 use crate::app::input::entity_pick::{
     compute_box_selection_snapshot, compute_click_selection_snapshot, hover_target_at_point,
 };

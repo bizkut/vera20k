@@ -35,9 +35,9 @@ use crate::app::PlatformState;
 use crate::app::diagnostics::state::DiagnosticsState;
 use crate::app::frontend::state::FrontendState;
 use crate::app::input::commands::PlaceAction;
-use crate::app::input::cursor::ActionQuery;
+use crate::sim::seat_cursor::ActionQuery;
 use crate::app::input::dispatch::LeftUp;
-use crate::app::input::entity_pick::HoverObject;
+use crate::sim::seat_cursor::HoverObject;
 use crate::app::match_runtime::state::MatchState;
 use crate::app::persistence::PersistenceState;
 use crate::app::process_assets::ProcessAssets;
@@ -296,6 +296,7 @@ pub(crate) fn action(
         Armed::Unlisted => {
             let (kind, overrides) = query.selection_action(cell, object);
             kind.and_then(|kind| {
+                let kind: CursorFeedbackKind = kind.into();
                 // Ares RadarClass_GetMouseAction_AllowMinimap 100583F0 (hook
                 // 0x653CA6).
                 crate::app::input::ares_cursor::radar_action(
@@ -396,25 +397,25 @@ fn hover(
     }
     let sim = &match_state.sim_runtime.runtime()?.simulation;
     let owner = crate::app::input::commands::preferred_local_owner_name(match_state)?;
-    let object = target
-        .tracker_hit
-        .and_then(|id| crate::app::input::entity_pick::hover_object_by_id(sim, id, &owner));
+    let object = target.tracker_hit.and_then(|id| {
+        crate::sim::seat_cursor::hover_object_by_id(sim, id, sim.interner().get(&owner)?)
+    });
     let selected = crate::app::input::dispatch::selected_stable_ids_in_order(
         Some(sim),
         crate::app::state::active_rules(frontend, match_state),
         &match_state.input.selection_order,
         match_state.input.selection_order_pending,
     );
-    let selected = crate::app::input::context_order::projected_order_selection(
+    let selected = crate::sim::seat_interface::projected_order_selection(
         sim,
         crate::app::state::active_rules(frontend, match_state),
         &selected,
         object
-            .and_then(crate::app::input::entity_pick::HoverObject::techno)
+            .and_then(HoverObject::techno)
             .map(|target| target.stable_id),
     );
     // The Cell's What_Action without mouse-over (`0x00653C9A`).
-    let query = ActionQuery::new(frontend, match_state, sim, &selected, false);
+    let query = crate::app::input::cursor::action_query(frontend, match_state, sim, &selected, false);
     let armed = match_state
         .input
         .armed_super_weapon_type()

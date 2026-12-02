@@ -1,7 +1,7 @@
 # Machine API protocol
 
 How a program plays VERA20k without the window: the wire, the roles, the match's statuses and
-every request of protocol version 0.8. The design and its later phases are
+every request of protocol version 0.9. The design and its later phases are
 [RFC 0002](../rfcs/0002-machine-api-and-rl-environment.md); the messages are
 [`api/proto/vera20k_api/api.proto`](../../api/proto/vera20k_api/api.proto) and
 [`raw.proto`](../../api/proto/vera20k_api/raw.proto), whose comments describe each field. A
@@ -113,7 +113,7 @@ Every `Response.status` is the server's status after the request.
 | `observation` | seat, observer or administrator | `IN_GAME`, `IN_REPLAY`, `ENDED` | What the seat sees now and its reports since its previous observation; what an observer's perspective sees and the chat it has not read; the seats that detached since it, and once the match has stopped, every playing house's result and why it stopped |
 | `obs_action` | observer; a replay's connection | `IN_GAME` observers; `IN_REPLAY` | The observer's perspective and camera (see [Observers and chat](#observers-and-chat)) |
 | `data` | seat or administrator | a match exists | The rules' static tables: types, weapons, warheads, superweapons, names, abilities |
-| `query` | seat | `IN_GAME`, `IN_REPLAY`, `ENDED` | Pathing, placement, buildable, engage, threat and superweapon-target answers |
+| `query` | seat | `IN_GAME`, `IN_REPLAY`, `ENDED` | Pathing, placement, buildable, engage, threat, superweapon-target and cursor-action answers |
 | `debug` | administrator | matches created with `allow_debug` | `state_hash` (the hash of the whole match state, and of each part of it on request) and the [debug commands](#debug-commands) |
 | `quick_save` | administrator | `IN_GAME`, `ENDED`, stepped matches, no action staged | Keeps the match as it stands in the server's memory, replacing an earlier quick save; returns its frame and state hash |
 | `quick_load` | administrator | a quick save exists | Returns to the quick save, which stays for another load |
@@ -321,6 +321,17 @@ receiver checks it again as it checks a player's click. The house actions are `c
 `diplomacy`, which is admitted only where the seat's Diplomacy dialog offers an enabled Allies box
 (a human-controlled house still playing) and the match allows changing alliances. A batch that
 would not fit the frame's command list answers `ACTION_RESULT_RATE_LIMITED` whole.
+
+`smart` is a context click for an explicit list of seat-owned unit tags. Its target is exactly
+one cell or unit tag, and `modifiers` carries the Ctrl, Shift and Alt key states. The same inputs
+to `cursor_action` ask what the click would do without issuing it; its result is a `CursorAction`
+value (including `DEFAULT` and `INVALID` as distinct answers), with `ares_action` present for an
+Ares-specific action. A unit target that the seat cannot read is never resolved using its hidden
+position: with `fallback_cell` the click is evaluated at that caller-supplied cell instead;
+without it the query returns `unknown` and the action is refused as an invalid target. Supply
+`fallback_cell` only with a unit target. The Python SDK builds these inputs with
+`remote_controller.cursor_query` and `remote_controller.smart_action`; send them with `query`
+and `smart`, respectively.
 
 A seat plays with a sidebar strip that lists every factory it runs (`StripClass::AI
 @ 0x006A8DC6`), so production behaves as for a player: completion is announced, a finished

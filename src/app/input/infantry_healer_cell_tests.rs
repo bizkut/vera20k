@@ -2,7 +2,8 @@
 //! weapon damage. The map override activates it with an existing retail weapon.
 
 use super::*;
-use crate::app::input::cursor::{ActionQuery, cursor_id_for_feedback};
+use crate::app::input::cursor::cursor_id_for_feedback;
+use crate::sim::seat_cursor::ActionQuery;
 use crate::app::types::{CursorFeedbackKind, CursorId};
 use crate::rules::ini_parser::IniFile;
 use crate::rules::overlay_types::OverlayTypeRegistry;
@@ -34,6 +35,7 @@ fn retail_healing_infantry_ctrl_cell_guards_the_clicked_post() {
     let selected = [actor];
     let query = ActionQuery {
         sim: &sim,
+        control: sim.control_projection(),
         rules: Some(&rules),
         overlays: Some(&overlays),
         viewer: sim.session().current_house(),
@@ -47,16 +49,11 @@ fn retail_healing_infantry_ctrl_cell_guards_the_clicked_post() {
         full_visibility: true,
     };
     let before = sim.state_hash();
-    let feedback = query.selection_action((5, 6), None).0;
-    let click = attack_branch_orders(
-        &sim,
-        &rules,
-        &selected,
-        TargetKind::Cell(5, 6),
-        true,
-        OrderMode::AttackMove,
-        &overlays,
-    );
+    let feedback = query.selection_action((5, 6), None).0.map(CursorFeedbackKind::from);
+    let click = attack_branch_orders(&sim, &(&sim).control_projection(), &rules, &selected, &selected, TargetKind::Cell(5, 6),
+    true,
+    OrderMode::AttackMove,
+    &overlays,);
     let expected = Command::Guard {
         entity_id: actor,
         target: Some(TargetKind::Cell(5, 6)),
@@ -102,7 +99,9 @@ fn retail_damaging_infantry_ctrl_cell_still_attacks() {
     assert_eq!(
         attack_branch_orders(
             &sim,
+            &sim.control_projection(),
             &rules,
+            &[actor],
             &[actor],
             TargetKind::Cell(5, 6),
             true,

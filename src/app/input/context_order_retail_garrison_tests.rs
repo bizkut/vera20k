@@ -6,9 +6,7 @@
 //! Capture GIs in. Mouse picking and physical audio output are outside this test.
 
 use super::*;
-use crate::app::input::cursor::{
-    ActionDistanceTarget, capability_cursor_for_hover, select_best_for_action,
-};
+use crate::sim::seat_cursor::{ActionDistanceTarget, select_best_for_action};
 use crate::app::types::CursorFeedbackKind;
 use crate::map::entities::EntityCategory;
 use crate::sim::world::TickLane;
@@ -112,18 +110,18 @@ fn retail_gi_group_boards_a_4x4_garrison_from_its_far_side() {
         Some(rules),
     );
     assert_eq!(
-        capability_cursor_for_hover(
-            &runtime.simulation,
+        crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::capability_cursor_for_hover(
+            &runtime.simulation, &(&runtime.simulation).control_projection(),
             &gis,
             best,
             &hover,
             Some(rules),
             None,
-            crate::app::input::context_order::OrderModifier::Normal,
+            crate::sim::seat_interface::OrderModifier::Normal,
             false,
             false,
             &mut Default::default(),
-        ),
+        )),
         CursorFeedbackKind::Enter
     );
     let orders = garrison_entry_orders(
@@ -387,8 +385,8 @@ fn retail_alt_garrisons_as_its_cursor_shows() {
         (OrderModifier::ForceFire, false, false),
         (OrderModifier::GuardArea, true, false),
     ] {
-        let cursor = capability_cursor_for_hover(
-            sim,
+        let cursor = crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::capability_cursor_for_hover(
+            sim, &(sim).control_projection(),
             &[gi],
             Some(gi),
             &hover,
@@ -398,7 +396,7 @@ fn retail_alt_garrisons_as_its_cursor_shows() {
             alt,
             false,
             &mut Default::default(),
-        );
+        ));
         assert_eq!(
             cursor == CursorFeedbackKind::Enter,
             garrisons,

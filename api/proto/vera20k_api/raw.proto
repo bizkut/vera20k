@@ -561,6 +561,7 @@ message Action {
     ActionResign resign = 4;
     ActionDiplomacy diplomacy = 5;
     ActionChat chat = 6;
+    ActionSmart smart = 10;
   }
   // beacon 7, camera_move 8, plan 9.
   reserved 7, 8, 9;
@@ -592,6 +593,25 @@ message ActionRawOrder {
   }
   // The seat's objects, where the row takes a unit list.
   repeated uint64 unit_tags = 6;
+}
+
+// A context click by the supplied seat-owned selection. Exactly one target is
+// required. Modifiers are keyboard state at the click, not queued commands.
+message ActionSmart {
+  repeated uint64 unit_tags = 1;
+  oneof target {
+    CellPoint cell = 2;
+    uint64 unit_tag = 3;
+  }
+  CursorModifiers modifiers = 4;
+  // Used instead of an unreadable unit tag, without revealing its location.
+  optional CellPoint fallback_cell = 5;
+}
+
+message CursorModifiers {
+  bool ctrl = 1;
+  bool shift = 2;
+  bool alt = 3;
 }
 
 // The game's cheer (`Command::Cheer`).
@@ -909,10 +929,24 @@ message Query {
     QueryBuildable buildable = 3;
     QueryEngage engage = 4;
     QuerySuperWeaponTarget superweapon_target = 5;
+    QueryCursorAction cursor_action = 7;
     QueryThreat threat = 8;
   }
-  // abilities 6, cursor_action 7 (the seat interface, RFC 0002 phase 5).
-  reserved 6, 7;
+  // abilities 6 (the seat interface, RFC 0002 phase 5).
+  reserved 6;
+}
+
+
+// Ask what the same context click as ActionSmart would do, without issuing it.
+message QueryCursorAction {
+  repeated uint64 unit_tags = 1;
+  oneof target {
+    CellPoint cell = 2;
+    uint64 unit_tag = 3;
+  }
+  CursorModifiers modifiers = 4;
+  // Used instead of an unreadable unit tag, without revealing its location.
+  optional CellPoint fallback_cell = 5;
 }
 
 // Whether a unit (or a movement zone from a cell) can reach a cell, by the
@@ -979,10 +1013,53 @@ message QueryResult {
     EngageResult engage = 4;
     SuperWeaponTargetResult superweapon_target = 5;
     ThreatResult threat = 7;
+    CursorActionResult cursor_action = 8;
     // The query names an object or cell contents the seat cannot read, or
     // something unknown: nothing more is said.
     string unknown = 6;
   }
+}
+
+message CursorActionResult {
+  CursorAction action = 1;
+  // Present only for CURSOR_ACTION_ARES_ACTION.
+  optional uint32 ares_action = 2;
+}
+
+// The context action, not the cursor artwork or camera controls.
+enum CursorAction {
+  CURSOR_ACTION_UNSPECIFIED = 0;
+  CURSOR_ACTION_DEFAULT = 1;
+  CURSOR_ACTION_SELECT = 2;
+  CURSOR_ACTION_MOVE = 3;
+  CURSOR_ACTION_ATTACK_MOVE = 4;
+  CURSOR_ACTION_GUARD_AREA = 5;
+  CURSOR_ACTION_FRIENDLY_UNIT = 6;
+  CURSOR_ACTION_FRIENDLY_STRUCTURE = 7;
+  CURSOR_ACTION_ENEMY_UNIT = 8;
+  CURSOR_ACTION_ENEMY_STRUCTURE = 9;
+  CURSOR_ACTION_ENEMY_OUT_OF_RANGE = 10;
+  CURSOR_ACTION_HARVEST = 11;
+  CURSOR_ACTION_INVALID = 12;
+  CURSOR_ACTION_DEPLOY = 13;
+  CURSOR_ACTION_NO_DEPLOY = 14;
+  CURSOR_ACTION_ENTER = 15;
+  CURSOR_ACTION_ENTER_TUNNEL = 16;
+  CURSOR_ACTION_GRIND = 17;
+  CURSOR_ACTION_NO_ENTER = 18;
+  CURSOR_ACTION_TOTE = 19;
+  CURSOR_ACTION_HEAL = 20;
+  CURSOR_ACTION_ENGINEER_DAMAGE = 21;
+  CURSOR_ACTION_REPAIR = 22;
+  CURSOR_ACTION_NO_REPAIR = 23;
+  CURSOR_ACTION_DEMOLISH = 24;
+  CURSOR_ACTION_WEAPON_DEMOLISH = 25;
+  CURSOR_ACTION_AIR_STRIKE = 26;
+  CURSOR_ACTION_IVAN_BOMB = 27;
+  CURSOR_ACTION_NO_IVAN_BOMB = 28;
+  CURSOR_ACTION_DISARM_BOMB = 29;
+  CURSOR_ACTION_DETONATE = 30;
+  CURSOR_ACTION_ARES_ACTION = 31;
 }
 
 message PathingResult {

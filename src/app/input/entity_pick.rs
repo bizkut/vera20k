@@ -12,7 +12,7 @@ use crate::app::PlatformState;
 use crate::app::frontend::state::FrontendState;
 use crate::app::match_runtime::state::MatchState;
 use crate::app::presentation::unit_motion::UnitMotion;
-use crate::app::types::HoverTargetKind;
+use crate::sim::seat_cursor::{HoverObject, HoverTargetKindWithId};
 use crate::map::entities::EntityCategory;
 use crate::rules::ruleset::RuleSet;
 use crate::sim::entity_store::EntityStore;
@@ -344,7 +344,7 @@ fn hover_object_in_frame(
         CellObjectMember::Entity(id) => id,
         CellObjectMember::Terrain(id) => return Some(HoverObject::Terrain(id)),
     };
-    hover_object_by_id(sim, stable_id, local_owner)
+    crate::sim::seat_cursor::hover_object_by_id(sim, stable_id, sim.interner().get(local_owner)?)
 }
 
 /// Whether an object whose span is `span` can win the pick at `x`, `y`: its
@@ -412,33 +412,6 @@ fn tactical_hover_object_at_point(
     )
 }
 
-/// Classify an identity already picked by a retained input source (radar or
-/// tactical). Do not perform another geometric pick at its coordinates.
-pub(crate) fn hover_object_by_id(
-    sim: &crate::sim::world::Simulation,
-    stable_id: u64,
-    local_owner: &str,
-) -> Option<HoverObject> {
-    let entity = sim.entities().get(stable_id)?;
-    let is_structure = entity.category() == EntityCategory::Structure;
-    // What_Action asks the actor's house, here the local player's
-    // (HouseClass::Is_Ally_ByObject4F9A90 at 7003C4).
-    let is_friendly = crate::map::houses::is_allied_with(
-        sim.house_alliances().as_map(),
-        local_owner,
-        sim.interner().resolve(entity.owner()),
-    );
-    let kind = match (is_friendly, is_structure) {
-        (true, true) => HoverTargetKind::FriendlyStructure,
-        (true, false) => HoverTargetKind::FriendlyUnit,
-        (false, true) => HoverTargetKind::EnemyStructure,
-        (false, false) => HoverTargetKind::EnemyUnit,
-    };
-    Some(HoverObject::Techno(HoverTargetKindWithId {
-        kind,
-        stable_id,
-    }))
-}
 
 /// The Techno [`hover_object_at_point`] finds, for consumers that answer a
 /// Terrain object under the cursor as its cell.
@@ -452,36 +425,6 @@ pub(crate) fn hover_target_at_point(
     hover_object_at_point(source, world_x, world_y, local_owner, ignore_visibility)?.techno()
 }
 
-/// What [`hover_object_at_point`] found under the cursor.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum HoverObject {
-    Techno(HoverTargetKindWithId),
-    /// A Terrain object, reached only through the clicked cell's list.
-    Terrain(u64),
-}
-
-impl HoverObject {
-    pub(crate) fn techno(self) -> Option<HoverTargetKindWithId> {
-        match self {
-            Self::Techno(target) => Some(target),
-            Self::Terrain(_) => None,
-        }
-    }
-
-    /// The object's id in the shared runtime-object namespace.
-    pub(crate) fn id(self) -> u64 {
-        match self {
-            Self::Techno(target) => target.stable_id,
-            Self::Terrain(id) => id,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct HoverTargetKindWithId {
-    pub(crate) kind: HoverTargetKind,
-    pub(crate) stable_id: u64,
-}
 
 #[cfg(test)]
 pub(crate) fn compute_click_selection_snapshot(
@@ -1681,23 +1624,7 @@ fn faded_out_unsensed(
             .is_some_and(|(fog, player)| !fog.senses_object_for_house(player, entity))
 }
 
-/// With nothing selected, DetermineAction (`0x00692610`, its no-selection arm
-/// from `0x00692673`) refuses ACTION_SELECT for a picked Building frozen in
-/// FogOfWar (`+0x6E7`, `0x0069274C..0x00692760`) and for a Techno that
-/// retains `+0x3D4` (`0x00692762..0x00692778`). The click and the cursor
-/// share this leaf. A fogged building's own cell already picks nothing; this
-/// reaches the one picked through its anchor from a neighbouring cell.
-pub(crate) fn no_selection_refuses_select(
-    entity: &crate::sim::game_entity::GameEntity,
-    fog: Option<&FogState>,
-    player: Option<InternedId>,
-) -> bool {
-    (entity.category() == EntityCategory::Structure
-        && fog
-            .zip(player)
-            .is_some_and(|(fog, player)| fog.is_object_fogged(player, entity.stable_id())))
-        || entity.is_mission_only()
-}
+use crate::sim::seat_cursor::no_selection_refuses_select;
 
 /// Final object admission shared by selection callers. Ownership and the
 /// band/TypeSelect dynamic virtual are caller gates: an ordinary discovered

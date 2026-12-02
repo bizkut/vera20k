@@ -11,7 +11,7 @@
 
 use super::retail_entry_tests::{arena, retail};
 use super::*;
-use crate::app::input::entity_pick::HoverObject;
+use crate::sim::seat_cursor::HoverObject;
 use crate::app::types::CursorFeedbackKind;
 use crate::map::overlay::TerrainObject;
 use crate::rules::ruleset::RuleSet;
@@ -63,15 +63,16 @@ fn cursor(
     terrain: u64,
     ctrl: bool,
 ) -> Option<CursorFeedbackKind> {
-    crate::app::input::cursor::terrain_object_feedback(
-        sim,
+    crate::sim::seat_cursor::terrain_object_feedback(
+        sim, &(sim).control_projection(),
+        &[actor],
         actor,
         terrain,
         ctrl,
         1,
         Some(rules),
         Some(registry),
-    )
+    ) .map(crate::app::types::CursorFeedbackKind::from)
 }
 
 /// Each of `movers` is sent a move near the object, nothing else.
@@ -109,15 +110,10 @@ fn a_tree_under_ctrl_is_attacked() {
             Some(CursorFeedbackKind::EnemyUnit)
         );
     }
-    let dispatch = attack_branch_orders(
-        &sim,
-        rules,
-        &[tank, gi],
-        TargetKind::Entity(tree),
-        true,
-        OrderMode::Move,
-        &registry,
-    );
+    let dispatch = attack_branch_orders(&sim, &(&sim).control_projection(), rules, &[tank, gi], &[tank, gi], TargetKind::Entity(tree),
+    true,
+    OrderMode::Move,
+    &registry,);
     assert_eq!(
         dispatch.commands,
         [tank, gi].map(|attacker_id| Command::Attack {
@@ -152,15 +148,10 @@ fn an_immune_terrain_object_under_ctrl_is_no_move() {
             Some(CursorFeedbackKind::Invalid)
         );
     }
-    let dispatch = attack_branch_orders(
-        &sim,
-        rules,
-        &[tank, gi],
-        TargetKind::Entity(tree),
-        true,
-        OrderMode::Move,
-        &registry,
-    );
+    let dispatch = attack_branch_orders(&sim, &(&sim).control_projection(), rules, &[tank, gi], &[tank, gi], TargetKind::Entity(tree),
+    true,
+    OrderMode::Move,
+    &registry,);
     assert!(dispatch.consumed);
     assert_moves_near(&dispatch.commands, &[tank, gi]);
 }
@@ -185,15 +176,10 @@ fn a_plain_click_over_a_tree_moves_near_it_and_sets_no_rally() {
         cursor(&sim, rules, &registry, factory, tree, false),
         Some(CursorFeedbackKind::Default)
     );
-    let dispatch = attack_branch_orders(
-        &sim,
-        rules,
-        &[tank, gi, factory],
-        TargetKind::Entity(tree),
-        false,
-        OrderMode::Move,
-        &registry,
-    );
+    let dispatch = attack_branch_orders(&sim, &(&sim).control_projection(), rules, &[tank, gi, factory], &[tank, gi, factory], TargetKind::Entity(tree),
+    false,
+    OrderMode::Move,
+    &registry,);
     assert!(dispatch.consumed);
     assert!(dispatch.receivers.contains(&factory));
     assert_moves_near(&dispatch.commands, &[tank, gi]);
@@ -213,15 +199,10 @@ fn an_unarmed_engineer_under_ctrl_moves_near_a_tree() {
         cursor(&sim, rules, &registry, engineer, tree, true),
         Some(CursorFeedbackKind::Invalid)
     );
-    let dispatch = attack_branch_orders(
-        &sim,
-        rules,
-        &[engineer],
-        TargetKind::Entity(tree),
-        true,
-        OrderMode::Move,
-        &registry,
-    );
+    let dispatch = attack_branch_orders(&sim, &(&sim).control_projection(), rules, &[engineer], &[engineer], TargetKind::Entity(tree),
+    true,
+    OrderMode::Move,
+    &registry,);
     assert_moves_near(&dispatch.commands, &[engineer]);
 }
 
@@ -261,7 +242,7 @@ fn shift_alt_and_ctrl_alt_over_a_tree_take_the_key_rungs() {
         }
         let owner = sim.entities().get(actor).unwrap().owner();
         assert!(
-            crate::app::input::commands::object_move_destination(
+            crate::sim::seat_interface::object_move_destination(
                 &sim,
                 rules,
                 owner,
@@ -333,25 +314,15 @@ fn a_crazy_ivan_under_ctrl_bombs_a_tree_without_planting_a_bomb() {
     );
     // Unforced the answer is NoMove, so the Ivan arm is skipped
     // (`0x0051EA6F`) and he moves near the tree like any infantryman.
-    let plain = attack_branch_orders(
-        &sim,
-        rules,
-        &[ivan],
-        TargetKind::Entity(tree),
-        false,
-        OrderMode::Move,
-        &registry,
-    );
+    let plain = attack_branch_orders(&sim, &(&sim).control_projection(), rules, &[ivan], &[ivan], TargetKind::Entity(tree),
+    false,
+    OrderMode::Move,
+    &registry,);
     assert_moves_near(&plain.commands, &[ivan]);
-    let dispatch = attack_branch_orders(
-        &sim,
-        rules,
-        &[ivan],
-        TargetKind::Entity(tree),
-        true,
-        OrderMode::Move,
-        &registry,
-    );
+    let dispatch = attack_branch_orders(&sim, &(&sim).control_projection(), rules, &[ivan], &[ivan], TargetKind::Entity(tree),
+    true,
+    OrderMode::Move,
+    &registry,);
     assert_eq!(
         dispatch.commands,
         [Command::Attack {
@@ -406,20 +377,15 @@ fn ctrl_shift_over_a_tree_attack_moves_near_it() {
             Some(CursorFeedbackKind::Invalid)
         );
     }
-    let dispatch = attack_branch_orders(
-        &sim,
-        rules,
-        &[tank, gi],
-        TargetKind::Entity(tree),
-        false,
-        OrderMode::AttackMove,
-        &registry,
-    );
+    let dispatch = attack_branch_orders(&sim, &(&sim).control_projection(), rules, &[tank, gi], &[tank, gi], TargetKind::Entity(tree),
+    false,
+    OrderMode::AttackMove,
+    &registry,);
     assert!(dispatch.consumed);
     assert_eq!(dispatch.commands.len(), 2, "{:?}", dispatch.commands);
     for (command, actor) in dispatch.commands.iter().zip([tank, gi]) {
         let owner = sim.entities().get(actor).unwrap().owner();
-        let near = crate::app::input::commands::object_move_destination(
+        let near = crate::sim::seat_interface::object_move_destination(
             &sim,
             rules,
             owner,
@@ -514,15 +480,10 @@ fn ctrl_over_a_tree_in_the_attack_move_mode_attack_moves_onto_it() {
     };
     let rules = &retail.rules;
     let (mut sim, tank, gi, tree) = scene(rules, "TREE01");
-    let dispatch = attack_branch_orders(
-        &sim,
-        rules,
-        &[tank, gi],
-        TargetKind::Entity(tree),
-        true,
-        OrderMode::AttackMove,
-        &registry,
-    );
+    let dispatch = attack_branch_orders(&sim, &(&sim).control_projection(), rules, &[tank, gi], &[tank, gi], TargetKind::Entity(tree),
+    true,
+    OrderMode::AttackMove,
+    &registry,);
     assert_eq!(
         dispatch.commands,
         [tank, gi].map(|entity_id| Command::AttackMove {
@@ -551,7 +512,7 @@ fn ctrl_on_the_ground_in_the_attack_move_mode_attack_moves_onto_the_cell() {
     let (mut sim, tank, _, _) = scene(rules, "TREE01");
     let ground = TargetKind::Cell(16, 13);
     let dispatch = |sim: &Simulation, mode| {
-        attack_branch_orders(sim, rules, &[tank], ground, true, mode, &registry).commands
+        attack_branch_orders(sim, &(sim).control_projection(), rules, &[tank], &[tank], ground, true, mode, &registry).commands
     };
     assert_eq!(
         dispatch(&sim, OrderMode::Move),

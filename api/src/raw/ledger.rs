@@ -12,7 +12,7 @@ use vera20k_core::sim::command::{CommandEnvelope, CommandRefusal};
 use vera20k_core::sim::intern::InternedId;
 use vera20k_core::sim::replay::ReplayInterfaceEntry;
 
-use super::act::{CheckedAction, command_unit, refusal_code};
+use super::act::{CheckedAction, command_unit, native_command_count, refusal_code};
 use crate::proto;
 
 /// One sealed action whose commands are not all executed yet.
@@ -41,6 +41,7 @@ pub(crate) struct ActionLedger {
     staged: Vec<(CheckedAction, Option<usize>)>,
     in_flight: Vec<Option<InFlight>>,
     sent: Vec<SentCommand>,
+    pending_clicks: Vec<(u64, proto::Action, Option<usize>)>,
     executed: Vec<proto::ExecutedAction>,
     errors: Vec<proto::ActionError>,
     track: Vec<ReplayInterfaceEntry>,
@@ -51,6 +52,14 @@ impl ActionLedger {
     pub(crate) fn has_staged(&self) -> bool {
         !self.staged.is_empty()
     }
+    /// Native records already reserved by batches staged for the next step.
+    pub(crate) fn staged_command_count(&self) -> usize {
+        self.staged
+            .iter()
+            .map(|(action, _)| native_command_count(&action.commands))
+            .sum()
+    }
+
 
     /// Keep a batch checked at issue until the seat's next step.
     pub(crate) fn stage(&mut self, actions: Vec<CheckedAction>, frame: u64, record: bool) {
@@ -90,10 +99,14 @@ impl ActionLedger {
                 entry.sealed_step_count = Some(step_count);
                 entry.sealed_game_loop = Some(frame);
             }
-            // Every admitted action is at least one command (`check_actions`
-            // refuses the rest); one that is not would never resolve, so it is
-            // reported now rather than kept in flight for ever.
+            // A context click can be consumed without producing an order.
+            // Other commandless actions are refused rather than kept in flight.
             if checked.commands.is_empty() {
+                if matches!(checked.action.action, Some(proto::action::Action::Smart(_))) {
+                    self.pending_clicks
+                        .push((execute_tick, checked.action, track_index));
+                    continue;
+                }
                 let error = proto::ActionError {
                     action_id: checked.action.action_id,
                     game_loop: execute_tick,
@@ -157,6 +170,26 @@ impl ActionLedger {
     /// reached (the frame's admission dropped it) is reported refused, so no
     /// action stays in flight for ever.
     pub(crate) fn after_frame(&mut self, game_loop: u64) {
+        let mut index = 0;
+        while index < self.pending_clicks.len() {
+            if self.pending_clicks[index].0 > game_loop {
+                index += 1;
+                continue;
+            }
+            let (_, action, track_index) = self.pending_clicks.remove(index);
+            let executed = proto::ExecutedAction {
+                action_id: action.action_id,
+                game_loop,
+                action: Some(action),
+                unit_tags: Vec::new(),
+                sequence: 0,
+                ..Default::default()
+            };
+            if let Some(entry) = track_index.and_then(|index| self.track.get_mut(index)) {
+                entry.executed.push(executed.encode_to_vec());
+            }
+            self.executed.push(executed);
+        }
         let mut index = 0;
         while index < self.sent.len() {
             if self.sent[index].envelope.execute_tick <= game_loop {
@@ -317,5 +350,29 @@ mod tests {
         assert!(errors.is_empty(), "{errors:?}");
         assert_eq!(executed.len(), 1);
         assert_eq!(executed[0].unit_tags, vec![11, 12]);
+    }
+
+    #[test]
+    fn smart_click_without_commands_is_reported_once_without_an_error() {
+        let house = InternedId::from_index(3);
+        let mut ledger = ActionLedger::default();
+        ledger.stage(vec![CheckedAction {
+            action: proto::Action {
+                action_id: 7,
+                action: Some(proto::action::Action::Smart(proto::ActionSmart::default())),
+            },
+            units: vec![11],
+            commands: Vec::new(),
+        }], 0, true);
+        assert!(ledger.seal(house, 9, 0, 1).is_empty());
+        ledger.after_frame(8);
+        assert!(ledger.take_report().0.is_empty());
+        ledger.after_frame(9);
+        let (executed, errors) = ledger.take_report();
+        assert!(errors.is_empty());
+        assert_eq!(executed.len(), 1);
+        assert_eq!(executed[0].action_id, 7);
+        assert_eq!(executed[0].game_loop, 9);
+        assert!(executed[0].unit_tags.is_empty());
     }
 }

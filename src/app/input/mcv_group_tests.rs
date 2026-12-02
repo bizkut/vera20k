@@ -302,8 +302,9 @@ fn mcv_deploy_preserves_group_and_refused_deploy_keeps_original_member() {
 
 fn repack(runtime: &mut SimRuntime, input: &mut MatchInputState, original: u64) -> u64 {
     let owner = runtime.simulation.session().current_house().unwrap();
-    let (commands, _) = crate::app::input::context_order::building_cell_orders(
+    let (commands, _) = crate::sim::seat_building::building_cell_orders_with(
         &runtime.simulation,
+        &runtime.simulation.control_projection(),
         &runtime.resources.rules,
         &input.selection_order,
         owner,

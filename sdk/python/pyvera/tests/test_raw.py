@@ -14,6 +14,46 @@ from vera20k_api import raw_pb2
 MAP = 'XMP29U2.MAP'  # "The Alamo", two players
 
 
+def test_cursor_and_smart_helpers_preserve_target_and_modifiers():
+    query = remote_controller.cursor_query(
+        iter([3, 4]), unit_tag=8, fallback_cell=(12, 13), ctrl=True, alt=True)
+    click = remote_controller.smart_action(
+        [3, 4], unit_tag=8, fallback_cell=raw_pb2.CellPoint(x=12, y=13),
+        ctrl=True, alt=True)
+    assert query.WhichOneof('query') == 'cursor_action'
+    assert query.cursor_action.SerializeToString() == click.SerializeToString()
+    assert click.WhichOneof('target') == 'unit_tag'
+    assert click.unit_tags == [3, 4]
+    assert click.fallback_cell == raw_pb2.CellPoint(x=12, y=13)
+    assert click.modifiers.ctrl and click.modifiers.alt and not click.modifiers.shift
+    point = remote_controller.cursor_query([3], cell=(0, 0))
+    assert point.cursor_action.WhichOneof('target') == 'cell'
+    assert not point.cursor_action.HasField('fallback_cell')
+
+
+def test_click_helpers_reject_ambiguous_targets():
+    for build in (remote_controller.cursor_query, remote_controller.smart_action):
+        with pytest.raises(ValueError):
+            build([1])
+        with pytest.raises(ValueError):
+            build([1], cell=(1, 2), unit_tag=3)
+        with pytest.raises(ValueError):
+            build([1], cell=(1, 2), fallback_cell=(3, 4))
+
+
+def test_smart_sends_the_original_click_and_action_id():
+    click = remote_controller.smart_action([5], cell=(7, 9), shift=True)
+    class Sink:
+        def actions(self, actions):
+            return actions
+
+    actions = remote_controller.RemoteController.smart(Sink(), click, action_id=42)
+    assert len(actions) == 1
+    assert actions[0].action_id == 42
+    assert actions[0].WhichOneof('action') == 'smart'
+    assert actions[0].smart == click
+
+
 def _request(*, allow_whole_map_view: bool = False,
              action_delay_frames: int = 0,
              max_game_loops: int = 0) -> pb.RequestCreateGame:

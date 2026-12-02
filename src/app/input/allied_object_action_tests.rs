@@ -6,11 +6,12 @@
 //! The supplied flat arena is not a native destination or movement golden.
 
 use super::*;
-use crate::app::input::entity_pick::HoverTargetKindWithId;
+use crate::sim::seat_cursor::HoverTargetKindWithId;
 use crate::app::types::CursorId;
 use crate::rules::ruleset::RuleSet;
 use crate::sim::house_state::HouseState;
 use crate::sim::world::Simulation;
+use crate::sim::seat_building::{BuildingClick, building_selection_click_with};
 
 fn object_pair(rules: &RuleSet, actor_kind: &str, relation: &str) -> (Simulation, u64, u64) {
     let mut sim = Simulation::with_seed(0xC9_0001);
@@ -182,15 +183,10 @@ fn no_manual_fire_object_click(ares_way: bool) {
                     && row["no_manual_fire_native_reader_value"] == u64::from(effective)
             })
             .unwrap();
-        let dispatch = attack_branch_orders(
-            &sim,
-            &battle.rules,
-            &[actor],
-            TargetKind::Cell(12, 10),
-            true,
-            OrderMode::Move,
-            &overlays,
-        );
+        let dispatch = attack_branch_orders(&sim, &(&sim).control_projection(), &battle.rules, &[actor], &[actor], TargetKind::Cell(12, 10),
+        true,
+        OrderMode::Move,
+        &overlays,);
         if native_cell["action"] == 5 {
             assert!(
                 matches!(dispatch.commands.as_slice(), [Command::ForceAttackCell { attacker_id, .. }] if *attacker_id == actor)
@@ -203,7 +199,7 @@ fn no_manual_fire_object_click(ares_way: bool) {
             );
             let owner = sim.entities().get(actor).unwrap().owner();
             assert_eq!(
-                crate::app::input::commands::ordinary_cell_move_goal(
+                crate::sim::seat_interface::ordinary_cell_move_goal(
                     &sim,
                     &battle.rules,
                     owner,
@@ -283,18 +279,18 @@ fn allied_object_ivan_cursor_consumes_the_canonical_grant() {
     let hover = picked_target(&sim, target);
     assert_eq!(hover.kind, HoverTargetKind::FriendlyUnit);
     assert_eq!(
-        crate::app::input::cursor::capability_cursor_for_hover(
-            &sim,
+        crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::capability_cursor_for_hover(
+            &sim, &(&sim).control_projection(),
             &[actor],
             Some(actor),
             &hover,
             Some(&battle.rules),
             None,
-            crate::app::input::context_order::OrderModifier::Normal,
+            crate::sim::seat_interface::OrderModifier::Normal,
             false,
             false,
             &mut Default::default(),
-        ),
+        )),
         native_ivan_bomb_feedback("attack_friendlies_only_ivan"),
     );
 }
@@ -493,18 +489,18 @@ fn allied_object_cursor_does_not_offer_selection_for_another_allied_house() {
     let (sim, actor, target) = object_pair(&battle.rules, "MTNK", "ally");
     let hover = picked_target(&sim, target);
     assert_eq!(hover.kind, HoverTargetKind::FriendlyUnit);
-    let feedback = crate::app::input::cursor::capability_cursor_for_hover(
-        &sim,
+    let feedback = crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::capability_cursor_for_hover(
+        &sim, &(&sim).control_projection(),
         &[actor],
         Some(actor),
         &hover,
         Some(&battle.rules),
         Some(&overlays),
-        crate::app::input::context_order::OrderModifier::Normal,
+        crate::sim::seat_interface::OrderModifier::Normal,
         false,
         false,
         &mut Default::default(),
-    );
+    ));
     let corpus = crate::test_fixture::json("tools/spatial_oracle/allied_object_action.json");
     let native = corpus["action_controls"]
         .as_array()
@@ -601,8 +597,8 @@ fn allied_object_infantry_and_building_owners_answer_their_own_tails() {
             actor,
             target
         ));
-        let feedback = crate::app::input::cursor::capability_cursor_for_hover(
-            &sim,
+        let feedback = crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::capability_cursor_for_hover(
+            &sim, &(&sim).control_projection(),
             &[actor],
             Some(actor),
             &hover,
@@ -612,7 +608,7 @@ fn allied_object_infantry_and_building_owners_answer_their_own_tails() {
             false,
             false,
             &mut Default::default(),
-        );
+        ));
         assert_eq!(
             crate::app::input::cursor::cursor_id_for_feedback(feedback),
             Some(cursor),
@@ -680,8 +676,8 @@ fn a_building_over_another_selected_building_does_nothing() {
     };
     let owner = sim.entities().get(pillbox).unwrap().owner();
     let best = cursor_owner(&sim, &battle.rules, &selected, other).expect("a cursor owner");
-    let feedback = crate::app::input::cursor::capability_cursor_for_hover(
-        &sim,
+    let feedback = crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::capability_cursor_for_hover(
+        &sim, &(&sim).control_projection(),
         &selected,
         Some(best),
         &hover,
@@ -691,14 +687,15 @@ fn a_building_over_another_selected_building_does_nothing() {
         false,
         false,
         &mut Default::default(),
-    );
+    ));
     assert_eq!(
         crate::app::input::cursor::cursor_id_for_feedback(feedback),
         Some(CursorId::Default)
     );
     assert_eq!(
-        building_selection_click(
+        building_selection_click_with(
             &sim,
+            &sim.control_projection(),
             &battle.rules,
             &overlays,
             &selected,
@@ -835,8 +832,8 @@ fn a_ground_owner_moves_onto_an_ally_worn_as_a_tree() {
             AttackAction::Move,
             "{kind}"
         );
-        let feedback = crate::app::input::cursor::capability_cursor_for_hover(
-            &sim,
+        let feedback = crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::capability_cursor_for_hover(
+            &sim, &(&sim).control_projection(),
             &[actor],
             Some(actor),
             &hover,
@@ -846,7 +843,7 @@ fn a_ground_owner_moves_onto_an_ally_worn_as_a_tree() {
             false,
             false,
             &mut Default::default(),
-        );
+        ));
         assert_eq!(
             crate::app::input::cursor::cursor_id_for_feedback(feedback),
             Some(CursorId::Move),
@@ -895,15 +892,10 @@ fn a_pillbox_clicking_an_enemy_out_of_range_selects_it() {
             action
         );
         for selection in [vec![pillbox], vec![pillbox, mcv]] {
-            let dispatch = attack_branch_orders(
-                &sim,
-                &battle.rules,
-                &selection,
-                TargetKind::Entity(target),
-                false,
-                OrderMode::Move,
-                &overlays,
-            );
+            let dispatch = attack_branch_orders(&sim, &(&sim).control_projection(), &battle.rules, &selection, &selection, TargetKind::Entity(target),
+            false,
+            OrderMode::Move,
+            &overlays,);
             let receivers: Vec<u64> = dispatch.receivers.iter().copied().collect();
             assert_eq!(receivers, [pillbox]);
             assert_eq!(
@@ -1026,8 +1018,8 @@ fn a_receiver_the_player_cannot_control_answers_its_attack_rung_under_alt() {
         })
     );
     let cursor = |modifier| {
-        crate::app::input::cursor::capability_cursor_for_hover(
-            &sim,
+        crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::capability_cursor_for_hover(
+            &sim, &(&sim).control_projection(),
             &[bunkered],
             Some(bunkered),
             &picked_target(&sim, tank),
@@ -1037,7 +1029,7 @@ fn a_receiver_the_player_cannot_control_answers_its_attack_rung_under_alt() {
             true,
             false,
             &mut Default::default(),
-        )
+        ))
     };
     assert_ne!(
         cursor(OrderModifier::ForceFire),

@@ -91,7 +91,8 @@ fn lock_input(
 mod tests {
     use crate::app::input::cursor::CursorVisibility;
     use crate::app::input::state::MatchInputState;
-    use crate::app::types::{OrderMode, TargetingMode};
+    use crate::app::types::TargetingMode;
+    use crate::sim::seat_cursor::OrderMode;
     use winit::keyboard::KeyCode;
 
     #[test]

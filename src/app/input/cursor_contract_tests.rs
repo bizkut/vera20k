@@ -1,8 +1,9 @@
 //! Native tactical action/display regressions, using stock rules and real weapon selection.
 use super::*;
-use crate::app::input::context_order::OrderModifier;
-use crate::app::input::entity_pick::HoverTargetKindWithId;
+use crate::sim::seat_interface::OrderModifier;
+use crate::sim::seat_cursor::{ActionQuery, HoverTargetKind, HoverTargetKindWithId};
 use crate::rules::ruleset::RuleSet;
+use crate::sim::combat;
 use crate::sim::house_state::HouseState;
 use crate::sim::world::Simulation;
 
@@ -55,6 +56,7 @@ fn retail_berserk_infantry_ctrl_ground_shows_no_move() {
     let selected = [gi];
     let query = ActionQuery {
         sim: &sim,
+        control: sim.control_projection(),
         rules: Some(rules),
         overlays: None,
         viewer: sim.session().current_house(),
@@ -62,13 +64,13 @@ fn retail_berserk_infantry_ctrl_ground_shows_no_move() {
         modifier: OrderModifier::ForceFire,
         force_move_key: false,
         force_fire_key: true,
-        order_mode: crate::app::types::OrderMode::Move,
+        order_mode: crate::sim::seat_cursor::OrderMode::Move,
         planning: false,
         mouse_over: true,
         full_visibility: true,
     };
     assert_eq!(
-        query.selection_action((12, 12), None).0,
+        query.selection_action((12, 12), None).0.map(CursorFeedbackKind::from),
         Some(CursorFeedbackKind::Invalid)
     );
 }
@@ -96,7 +98,7 @@ fn ares_vehicle_capture_cursor_shares_manual_action_and_preserves_shift_selectio
     };
     let before = sim.state_hash();
     let control = sim.control_projection();
-    assert!(crate::app::input::context_order::vehicle_capture_action(
+    assert!(crate::sim::seat_interface::vehicle_capture_action(
         &sim,
         &control,
         &retail.rules,
@@ -106,8 +108,8 @@ fn ares_vehicle_capture_cursor_shares_manual_action_and_preserves_shift_selectio
         false,
     ));
     assert_eq!(
-        capability_cursor_for_hover(
-            &sim,
+        crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::capability_cursor_for_hover(
+            &sim, &(&sim).control_projection(),
             &[actor],
             Some(actor),
             &hover,
@@ -117,10 +119,10 @@ fn ares_vehicle_capture_cursor_shares_manual_action_and_preserves_shift_selectio
             false,
             false,
             &mut Default::default(),
-        ),
+        )),
         CursorFeedbackKind::Enter
     );
-    assert!(!crate::app::input::context_order::vehicle_capture_action(
+    assert!(!crate::sim::seat_interface::vehicle_capture_action(
         &sim,
         &control,
         &retail.rules,
@@ -185,16 +187,16 @@ fn no_manual_fire_modifier_cursors(ares_way: bool) {
                 .spawn_object("MTNK", "Russians", 17, 16, 64, &retail.rules)
                 .unwrap();
             let alt = case["alt"].as_bool().unwrap();
-            let modifier = crate::app::input::context_order::resolve_order_modifiers(
+            let modifier = crate::sim::seat_interface::resolve_order_modifiers(
                 case["ctrl"].as_bool().unwrap(),
                 case["shift"].as_bool().unwrap(),
                 alt,
             );
             let before = sim.state_hash();
             let feedback = if case["route"] == "object" {
-                promote_attack_move_feedback(
-                    capability_cursor_for_hover(
-                        &sim,
+                crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::promote_attack_move_feedback(
+                    crate::sim::seat_cursor::capability_cursor_for_hover(
+                        &sim, &(&sim).control_projection(),
                         &[actor],
                         Some(actor),
                         &HoverTargetKindWithId {
@@ -209,33 +211,34 @@ fn no_manual_fire_modifier_cursors(ares_way: bool) {
                         &mut Default::default(),
                     ),
                     modifier == OrderModifier::AttackMove,
-                )
+                ))
             } else {
                 let forced = (modifier == OrderModifier::ForceFire)
                     .then(|| {
-                        force_fire_feedback(
-                            &sim,
+                        crate::sim::seat_cursor::force_fire_feedback(
+                            &sim, &(&sim).control_projection(),
+                            &[actor],
                             actor,
                             &combat::TargetKind::Cell(17, 16),
                             1,
                             Some(&retail.rules),
                             None,
-                        )
+                        ).map(|kind| kind.map(crate::app::types::CursorFeedbackKind::from))
                     })
                     .flatten();
                 forced
                     .map(|kind| kind.unwrap_or(CursorFeedbackKind::Default))
                     .unwrap_or_else(|| {
-                        empty_cell_cursor(
-                            &sim,
+                        crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::empty_cell_cursor(
+                            &sim, &(&sim).control_projection(),
                             Some(&retail.rules),
                             sim.session().current_house(),
                             Some(actor),
                             (17, 16),
                             modifier,
-                            crate::app::types::OrderMode::Move,
+                            crate::sim::seat_cursor::OrderMode::Move,
                             true,
-                        )
+                        ))
                     })
             };
             let native_cursor = match expected["cursor_row"].as_u64().unwrap() {
@@ -297,8 +300,8 @@ fn retail_weapon_cursor_overrides_survive_distance() {
                 .spawn_object(target_type, "Russians", x, 16, 64, &retail.rules)
                 .unwrap();
             let before = sim.state_hash();
-            let feedback = capability_cursor_for_hover(
-                &sim,
+            let feedback = crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::capability_cursor_for_hover(
+                &sim, &(&sim).control_projection(),
                 &[actor],
                 Some(actor),
                 &HoverTargetKindWithId {
@@ -307,11 +310,11 @@ fn retail_weapon_cursor_overrides_survive_distance() {
                 },
                 Some(&retail.rules),
                 None,
-                crate::app::input::context_order::OrderModifier::Normal,
+                crate::sim::seat_interface::OrderModifier::Normal,
                 false,
                 false,
                 &mut Default::default(),
-            );
+            ));
             assert_eq!(
                 cursor_id_for_feedback(feedback),
                 Some(expected),
@@ -346,16 +349,16 @@ fn retail_cell_chords_have_their_native_cursors() {
         (OrderModifier::AttackMove, CursorId::AttackMove),
         (OrderModifier::GuardArea, CursorId::GuardArea),
     ] {
-        let feedback = empty_cell_cursor(
-            &sim,
+        let feedback = crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::empty_cell_cursor(
+            &sim, &(&sim).control_projection(),
             Some(&retail.rules),
             sim.session().current_house(),
             Some(actor),
             (30, 30),
             modifier,
-            crate::app::types::OrderMode::Move,
+            crate::sim::seat_cursor::OrderMode::Move,
             true,
-        );
+        ));
         assert_eq!(
             cursor_id_for_feedback(feedback),
             Some(expected),
@@ -381,19 +384,19 @@ fn retail_ctrl_alt_over_shroud_is_a_move_for_a_foot() {
     let owner = sim.interner().get("Americans").unwrap();
     reveal_rows(&mut sim, owner, 20);
     let cursor = |sim: &Simulation, cell| {
-        cursor_id_for_feedback(empty_cell_cursor(
-            sim,
+        cursor_id_for_feedback(crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::empty_cell_cursor(
+            sim, &(sim).control_projection(),
             Some(rules),
             sim.session().current_house(),
             Some(tank),
             cell,
             OrderModifier::GuardArea,
-            crate::app::types::OrderMode::Move,
+            crate::sim::seat_cursor::OrderMode::Move,
             true,
-        ))
+        )))
     };
     let guards = |sim: &Simulation, cell| {
-        crate::app::input::context_order::cell_guard_area_action(
+        crate::sim::seat_interface::cell_guard_area_action(
             sim,
             rules,
             tank,
@@ -448,13 +451,13 @@ fn native_modifier_controls_match_production_cursor_queries() {
             );
         }
         let alt = case["alt"].as_bool().unwrap();
-        let mut modifier = super::super::context_order::resolve_order_modifiers(
+        let mut modifier = crate::sim::seat_interface::resolve_order_modifiers(
             case["ctrl"].as_bool().unwrap(),
             case["shift"].as_bool().unwrap(),
             alt,
         );
         if modifier == OrderModifier::AttackMove
-            && !super::super::context_order::selection_can_attack_move(
+            && !crate::sim::seat_interface::selection_can_attack_move(
                 &sim,
                 Some(&retail.rules),
                 &selected,
@@ -481,8 +484,8 @@ fn native_modifier_controls_match_production_cursor_queries() {
                 )
                 .unwrap()
             };
-            let feedback = capability_cursor_for_hover(
-                &sim,
+            let feedback = crate::sim::seat_cursor::capability_cursor_for_hover(
+                &sim, &(&sim).control_projection(),
                 &selected,
                 Some(actor),
                 &HoverTargetKindWithId {
@@ -500,33 +503,34 @@ fn native_modifier_controls_match_production_cursor_queries() {
                 false,
                 &mut Default::default(),
             );
-            promote_attack_move_feedback(feedback, modifier == OrderModifier::AttackMove)
+            crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::promote_attack_move_feedback(feedback, modifier == OrderModifier::AttackMove))
         } else {
             let forced = (modifier == OrderModifier::ForceFire)
                 .then(|| {
-                    force_fire_feedback(
-                        &sim,
+                    crate::sim::seat_cursor::force_fire_feedback(
+                        &sim, &(&sim).control_projection(),
+                        &selected,
                         actor,
                         &combat::TargetKind::Cell(17, 16),
                         selected.len(),
                         Some(&retail.rules),
                         None,
-                    )
+                    ).map(|kind| kind.map(crate::app::types::CursorFeedbackKind::from))
                 })
                 .flatten();
             forced
                 .map(|kind| kind.unwrap_or(CursorFeedbackKind::Default))
                 .unwrap_or_else(|| {
-                    empty_cell_cursor(
-                        &sim,
+                    crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::empty_cell_cursor(
+                        &sim, &(&sim).control_projection(),
                         Some(&retail.rules),
                         sim.session().current_house(),
                         Some(actor),
                         (17, 16),
                         modifier,
-                        crate::app::types::OrderMode::Move,
+                        crate::sim::seat_cursor::OrderMode::Move,
                         true,
-                    )
+                    ))
                 })
         };
         let expected = match row["cursor_row"].as_u64().unwrap() {
@@ -578,8 +582,8 @@ fn infantry_deploy_and_loaded_transport_self_cursors_share_click_admission() {
             OrderModifier::GuardArea,
             OrderModifier::AttackMove,
         ] {
-            let feedback = capability_cursor_for_hover(
-                &sim,
+            let feedback = crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::capability_cursor_for_hover(
+                &sim, &(&sim).control_projection(),
                 &[actor],
                 Some(actor),
                 &HoverTargetKindWithId {
@@ -592,7 +596,7 @@ fn infantry_deploy_and_loaded_transport_self_cursors_share_click_admission() {
                 true,
                 false,
                 &mut Default::default(),
-            );
+            ));
             assert_eq!(
                 cursor_id_for_feedback(feedback),
                 Some(expected),
@@ -649,12 +653,13 @@ fn native_infantry_weapon_suffix_controls_match_shared_action_owner() {
                 ));
         }
         let base = if spec["base_action"] == 7 {
-            CursorFeedbackKind::Select
+            crate::sim::seat_cursor::CursorAction::Select
         } else {
-            CursorFeedbackKind::EnemyUnit
+            crate::sim::seat_cursor::CursorAction::EnemyUnit
         };
-        let feedback =
-            infantry_weapon_feedback(&sim, Some(&rules), actor, target, base).unwrap_or(base);
+        let feedback = crate::sim::seat_cursor::infantry_weapon_feedback(
+            &sim, &sim.control_projection(), Some(&rules), actor, target, base,
+        ).unwrap_or(base).into();
         let expected = match row["output"]["cursor_row"].as_u64().unwrap() {
             17 => CursorId::Select,
             20 => CursorId::Attack,
@@ -728,8 +733,8 @@ fn retail_infantry_self_click_admission_uses_undeploy_delay() {
                 OrderModifier::AttackMove,
             ] {
                 assert_eq!(
-                    cursor_id_for_feedback(capability_cursor_for_hover(
-                        &sim,
+                    cursor_id_for_feedback(crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::capability_cursor_for_hover(
+                        &sim, &(&sim).control_projection(),
                         &[actor],
                         Some(actor),
                         &hover,
@@ -739,13 +744,13 @@ fn retail_infantry_self_click_admission_uses_undeploy_delay() {
                         false,
                         false,
                         &mut Default::default(),
-                    )),
+                    ))),
                     Some(expected),
                     "{name} Doing{doing} {modifier:?}"
                 );
             }
             assert_eq!(
-                super::super::context_order::self_click_command(
+                crate::sim::seat_interface::self_click_command(
                     &sim,
                     rules,
                     None,
@@ -802,8 +807,8 @@ fn retail_gi_guardian_and_desolator_self_clicks_complete_both_deployment_directi
         };
         for destination_doing in [28, 0] {
             assert_eq!(
-                cursor_id_for_feedback(capability_cursor_for_hover(
-                    &sim,
+                cursor_id_for_feedback(crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::capability_cursor_for_hover(
+                    &sim, &(&sim).control_projection(),
                     &[actor],
                     Some(actor),
                     &hover,
@@ -813,11 +818,11 @@ fn retail_gi_guardian_and_desolator_self_clicks_complete_both_deployment_directi
                     false,
                     false,
                     &mut Default::default(),
-                )),
+                ))),
                 Some(CursorId::Deploy),
                 "{name}: click toward Doing{destination_doing}"
             );
-            let command = super::super::context_order::self_click_command(
+            let command = crate::sim::seat_interface::self_click_command(
                 &sim,
                 rules,
                 None,

@@ -8,7 +8,6 @@ use super::{
     GROUND_LEASH_RADIUS_CELLS, GUARD_RADIUS_CELLS, GuardKind, OVERKILL_SOFT_CAP_PCT,
     RANGED_STANDOFF_THRESHOLD_CELLS, cell_dist_sq, within,
 };
-use crate::app::input::context_order::{AttackAction, attack_action_with};
 use crate::map::entities::EntityCategory;
 use crate::rules::object_type::ObjectType;
 use crate::rules::ruleset::RuleSet;
@@ -17,6 +16,7 @@ use crate::sim::cloak_disguise::cloak_rejects_candidate;
 use crate::sim::combat::{TargetKind, combat_weapon};
 use crate::sim::game_entity::GameEntity;
 use crate::sim::intern::InternedId;
+use crate::sim::seat_interface::{AttackAction, attack_action_with};
 use crate::sim::world::{ControlProjection, Simulation};
 use crate::util::lepton::LEPTONS_PER_CELL_I32;
 
@@ -427,6 +427,7 @@ pub(super) fn enemy_valid_in_radius(
     attack_action_with(
         ctx.sim,
         ctx.control,
+        &[],
         ctx.rules,
         actor.id,
         &TargetKind::Entity(candidate_id),

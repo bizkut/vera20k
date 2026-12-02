@@ -2,7 +2,7 @@
 //! Supplied flat-map placement and target damage; no mouse picking or window capture.
 
 use super::*;
-use crate::app::input::cursor::{capability_cursor_for_hover, cursor_id_for_feedback};
+use crate::app::input::cursor::{cursor_id_for_feedback};
 use crate::app::types::{CursorFeedbackKind, CursorId};
 use crate::rules::ruleset::RuleSet;
 use crate::sim::house_state::HouseState;
@@ -108,15 +108,10 @@ fn retail_engineer_ifv_ctrl_on_the_ground_orders_nothing() {
         AttackAction::AttackSupport
     );
     let prior = sim.state_hash();
-    let click = attack_branch_orders(
-        &sim,
-        rules,
-        &[ifv],
-        ground,
-        true,
-        OrderMode::Move,
-        &registry,
-    );
+    let click = attack_branch_orders(&sim, &(&sim).control_projection(), rules, &[ifv], &[ifv], ground,
+    true,
+    OrderMode::Move,
+    &registry,);
     assert!(click.consumed && !click.select_fallback);
     assert_eq!(click.receivers, [ifv].into_iter().collect());
     assert!(click.commands.is_empty(), "{:?}", click.commands);
@@ -134,7 +129,9 @@ fn retail_engineer_ifv_ctrl_on_the_ground_orders_nothing() {
     assert_eq!(
         attack_branch_orders(
             &sim,
+            &sim.control_projection(),
             rules,
+            &[ifv],
             &[ifv],
             ground,
             true,
@@ -186,7 +183,7 @@ fn retail_engineer_ifv_ctrl_on_a_tree_moves_near_it() {
         attack_action(&sim, rules, ifv, &tree, true, Some(&registry)),
         AttackAction::NoMove
     );
-    let click = attack_branch_orders(&sim, rules, &[ifv], tree, true, OrderMode::Move, &registry);
+    let click = attack_branch_orders(&sim, &(&sim).control_projection(), rules, &[ifv], &[ifv], tree, true, OrderMode::Move, &registry);
     assert!(click.consumed);
     assert!(
         matches!(
@@ -208,20 +205,17 @@ fn retail_engineer_ifv_ctrl_on_a_tree_moves_near_it() {
 fn repair_click(sim: &Simulation, rules: &RuleSet, ifv: u64, tank: u64) -> Command {
     let owner = sim.entities().get(ifv).unwrap().owner();
     let prior = sim.state_hash();
-    let dispatch = unit_repair_branch_orders(
-        sim,
-        rules,
-        &[ifv],
-        &[ifv],
-        &HoverTargetKindWithId {
-            kind: HoverTargetKind::FriendlyUnit,
-            stable_id: tank,
-        },
-        owner,
-        OrderModifier::Normal,
-        OrderMode::Move,
-        false,
-    );
+    let dispatch = unit_repair_branch_orders(sim, &(sim).control_projection(), rules,
+    &[ifv],
+    &[ifv],
+    &HoverTargetKindWithId {
+        kind: HoverTargetKind::FriendlyUnit,
+        stable_id: tank,
+    },
+    owner,
+    OrderModifier::Normal,
+    OrderMode::Move,
+    false,);
     assert!(dispatch.consumed && !dispatch.select_fallback);
     assert_eq!(dispatch.receivers, [ifv].into_iter().collect());
     assert_eq!(dispatch.commands.len(), 1);
@@ -248,20 +242,17 @@ fn retail_repair_click_under_the_attack_move_chord_keeps_the_friend_as_target() 
     let rules = &retail.rules;
     let (sim, ifv, tank) = repair_ifv(rules);
     let owner = sim.entities().get(ifv).unwrap().owner();
-    let dispatch = unit_repair_branch_orders(
-        &sim,
-        rules,
-        &[ifv],
-        &[ifv],
-        &HoverTargetKindWithId {
-            kind: HoverTargetKind::FriendlyUnit,
-            stable_id: tank,
-        },
-        owner,
-        OrderModifier::Normal,
-        OrderMode::AttackMove,
-        false,
-    );
+    let dispatch = unit_repair_branch_orders(&sim, &(&sim).control_projection(), rules,
+    &[ifv],
+    &[ifv],
+    &HoverTargetKindWithId {
+        kind: HoverTargetKind::FriendlyUnit,
+        stable_id: tank,
+    },
+    owner,
+    OrderModifier::Normal,
+    OrderMode::AttackMove,
+    false,);
     assert_eq!(
         dispatch.commands,
         [Command::AttackMove {
@@ -283,18 +274,18 @@ fn retail_engineer_ifv_offers_normal_repair_cursor_on_damaged_friend() {
         kind: HoverTargetKind::FriendlyUnit,
         stable_id: tank,
     };
-    let feedback = capability_cursor_for_hover(
-        &sim,
+    let feedback = crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::capability_cursor_for_hover(
+        &sim, &(&sim).control_projection(),
         &[ifv],
         Some(ifv),
         &hover,
         Some(&retail.rules),
         None,
-        crate::app::input::context_order::OrderModifier::Normal,
+        crate::sim::seat_interface::OrderModifier::Normal,
         false,
         false,
         &mut Default::default(),
-    );
+    ));
     assert_eq!(feedback, CursorFeedbackKind::RepairAction(true));
     assert_eq!(cursor_id_for_feedback(feedback), Some(CursorId::Repair));
     assert_eq!(
@@ -336,18 +327,18 @@ fn retail_berserk_engineer_ifv_keeps_cursor_but_refuses_click() {
             stable_id: tank,
         };
         let prior = sim.state_hash();
-        let feedback = capability_cursor_for_hover(
-            &sim,
+        let feedback = crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::capability_cursor_for_hover(
+            &sim, &(&sim).control_projection(),
             &[ifv],
             Some(ifv),
             &hover,
             Some(rules),
             None,
-            crate::app::input::context_order::OrderModifier::Normal,
+            crate::sim::seat_interface::OrderModifier::Normal,
             false,
             false,
             &mut Default::default(),
-        );
+        ));
         assert_eq!(feedback, CursorFeedbackKind::RepairAction(true));
         assert_eq!(cursor_id_for_feedback(feedback), Some(CursorId::Repair));
         // DetermineAction still answers Repair29, which dispatches (the click is
@@ -410,18 +401,18 @@ fn retail_warped_engineer_ifv_repair_click_is_accepted_then_dropped() {
             kind: HoverTargetKind::FriendlyUnit,
             stable_id: tank,
         };
-        let feedback = capability_cursor_for_hover(
-            &sim,
+        let feedback = crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::capability_cursor_for_hover(
+            &sim, &(&sim).control_projection(),
             &[ifv],
             Some(ifv),
             &hover,
             Some(rules),
             None,
-            crate::app::input::context_order::OrderModifier::Normal,
+            crate::sim::seat_interface::OrderModifier::Normal,
             false,
             false,
             &mut Default::default(),
-        );
+        ));
         assert_eq!(feedback, CursorFeedbackKind::RepairAction(true));
         assert_eq!(sim.click_order_receivers(&[ifv], ares_way), [ifv]);
         let command = repair_click(&sim, rules, ifv, tank);
@@ -667,17 +658,14 @@ fn retail_repair_click_preserves_native_modifier_and_target_controls() {
                 .iter()
                 .find(|row| row["input"]["name"] == name)
                 .unwrap();
-            let dispatch = unit_repair_branch_orders(
-                &sim,
-                rules,
-                &[ifv],
-                &[ifv],
-                &hover,
-                owner,
-                modifier,
-                OrderMode::Move,
-                false,
-            );
+            let dispatch = unit_repair_branch_orders(&sim, &(&sim).control_projection(), rules,
+            &[ifv],
+            &[ifv],
+            &hover,
+            owner,
+            modifier,
+            OrderMode::Move,
+            false,);
             let native_orders: Vec<_> = native["trace"]
                 .as_array()
                 .unwrap()
@@ -738,6 +726,7 @@ fn retail_repair_click_preserves_native_modifier_and_target_controls() {
         assert!(
             unit_repair_branch_orders(
                 &sim,
+                &sim.control_projection(),
                 rules,
                 &[ifv],
                 &[ifv],
@@ -775,17 +764,14 @@ fn retail_repair_click_preserves_native_modifier_and_target_controls() {
             kind: HoverTargetKind::EnemyUnit,
             stable_id: enemy,
         };
-        let move_dispatch = unit_repair_branch_orders(
-            &sim,
-            rules,
-            &[ifv],
-            &[ifv],
-            &enemy_hover,
-            owner,
-            OrderModifier::Normal,
-            OrderMode::Move,
-            false,
-        );
+        let move_dispatch = unit_repair_branch_orders(&sim, &(&sim).control_projection(), rules,
+        &[ifv],
+        &[ifv],
+        &enemy_hover,
+        owner,
+        OrderModifier::Normal,
+        OrderMode::Move,
+        false,);
         assert_eq!(move_dispatch.commands.len(), 1);
         assert!(
             matches!(move_dispatch.commands[0], Command::Move { entity_id, .. } if entity_id == ifv)
@@ -1079,18 +1065,18 @@ fn ares_healer_infantry_heal_what_their_warhead_reaches() {
         stable_id: tank,
     };
     assert_eq!(
-        capability_cursor_for_hover(
-            &sim,
+        crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::capability_cursor_for_hover(
+            &sim, &(&sim).control_projection(),
             &[mechanic],
             Some(mechanic),
             &hover,
             Some(rules),
             None,
-            crate::app::input::context_order::OrderModifier::Normal,
+            crate::sim::seat_interface::OrderModifier::Normal,
             false,
             false,
             &mut Default::default(),
-        ),
+        )),
         CursorFeedbackKind::AresAction(0x5B)
     );
 }
@@ -1107,7 +1093,7 @@ fn healer_self_click(
     Option<Option<Command>>,
     u64,
 ) {
-    use crate::app::input::cursor::{ActionDistanceTarget, select_best_for_action};
+    use crate::sim::seat_cursor::{ActionDistanceTarget, select_best_for_action};
     let mut sim = crate::sim::arena_fixture::rival_arena(rules, 0x0051_E748);
     let owner = sim.interner().get(OWNER).unwrap();
     sim.session_mut_for_test()
@@ -1130,8 +1116,8 @@ fn healer_self_click(
         kind: HoverTargetKind::FriendlyUnit,
         stable_id: healer,
     };
-    let cursor = capability_cursor_for_hover(
-        &sim,
+    let cursor = crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::capability_cursor_for_hover(
+        &sim, &(&sim).control_projection(),
         &[healer],
         best,
         &hover,
@@ -1141,7 +1127,7 @@ fn healer_self_click(
         false,
         false,
         &mut Default::default(),
-    );
+    ));
     let click = object_attack_click_command(
         &sim,
         rules,
@@ -1253,8 +1239,8 @@ impl HealerArena {
         kind: HoverTargetKind,
         modifier: OrderModifier,
     ) -> CursorFeedbackKind {
-        capability_cursor_for_hover(
-            &self.sim,
+        crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::capability_cursor_for_hover(
+            &self.sim, &(&self.sim).control_projection(),
             selected,
             Some(selected[0]),
             &HoverTargetKindWithId {
@@ -1267,7 +1253,7 @@ impl HealerArena {
             false,
             false,
             &mut Default::default(),
-        )
+        ))
     }
 
     fn click(
@@ -1278,20 +1264,17 @@ impl HealerArena {
         kind: HoverTargetKind,
         modifier: OrderModifier,
     ) -> AttackDispatch {
-        unit_repair_branch_orders(
-            &self.sim,
-            rules,
-            &[healer],
-            &[healer],
-            &HoverTargetKindWithId {
-                kind,
-                stable_id: target,
-            },
-            self.owner,
-            modifier,
-            OrderMode::Move,
-            false,
-        )
+        unit_repair_branch_orders(&self.sim, &(&self.sim).control_projection(), rules,
+        &[healer],
+        &[healer],
+        &HoverTargetKindWithId {
+            kind,
+            stable_id: target,
+        },
+        self.owner,
+        modifier,
+        OrderMode::Move,
+        false,)
     }
 }
 
@@ -1511,15 +1494,10 @@ fn a_healer_infantryman_guards_itself_over_an_enemy_or_a_tree() {
         AttackAction::AttackSupport
     );
     let registry = crate::rules::overlay_types::OverlayTypeRegistry::empty();
-    let click = attack_branch_orders(
-        &arena.sim,
-        rules,
-        &[medic],
-        tree,
-        true,
-        OrderMode::Move,
-        &registry,
-    );
+    let click = attack_branch_orders(&arena.sim, &(&arena.sim).control_projection(), rules, &[medic], &[medic], tree,
+    true,
+    OrderMode::Move,
+    &registry,);
     assert_eq!(click.commands, [guard]);
 }
 
@@ -1586,8 +1564,9 @@ fn a_secondary_healer_guards_itself_and_its_arm_outranks_alt_over_a_tree() {
         (OrderModifier::GuardArea, true, CursorFeedbackKind::Default),
         (OrderModifier::Shift, false, CursorFeedbackKind::Select),
     ] {
-        let query = crate::app::input::cursor::ActionQuery {
+        let query = crate::sim::seat_cursor::ActionQuery {
             sim: &arena.sim,
+            control: arena.sim.control_projection(),
             rules: Some(rules),
             overlays: None,
             viewer: Some(arena.owner),
@@ -1603,7 +1582,7 @@ fn a_secondary_healer_guards_itself_and_its_arm_outranks_alt_over_a_tree() {
         assert_eq!(
             query
                 .selection_action((9, 12), Some(HoverObject::Terrain(tree)))
-                .0,
+                .0.map(CursorFeedbackKind::from),
             Some(cursor),
             "{modifier:?}"
         );

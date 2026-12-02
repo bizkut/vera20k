@@ -51,6 +51,7 @@ pub struct ControlProjection<'a> {
     session: &'a ScenarioSession,
     houses: &'a Houses,
     source: Option<(i8, InternedId)>,
+    seat_house: Option<InternedId>,
 }
 
 impl<'a> ControlProjection<'a> {
@@ -60,7 +61,47 @@ impl<'a> ControlProjection<'a> {
             session,
             houses,
             source: None,
+            seat_house: None,
         }
+    }
+
+    /// Project commands for a named seat without changing the session's viewer.
+    /// With custom grants, `source` identifies the admitted sender and is
+    /// required because shared-house senders can have different grants.
+    /// A supplied source must map to `house` and pass timing admission.
+    pub fn for_seat(
+        session: &'a ScenarioSession,
+        houses: &'a Houses,
+        house: InternedId,
+        source: Option<i8>,
+    ) -> Option<Self> {
+        if !houses.get(&house).is_some_and(|h| h.is_human())
+            || session.is_observer_house(house)
+        {
+            return None;
+        }
+        if let Some(source) = source {
+            if session.network_source_house(source).and_then(|index| houses.order().get(index))
+                != Some(&house)
+                || session.network_command_timing().is_some_and(|timing| !timing.admits_source(source))
+            {
+                return None;
+            }
+        }
+        if session.has_custom_control_grants() {
+            let source = source?;
+            if !session.execution_topology().is_lockstep()
+                || session.control_scope_for_source(houses, source, house) != ControlScope::OwnFull
+            {
+                return None;
+            }
+        }
+        Some(Self {
+            session,
+            houses,
+            source: source.map(|source| (source, house)),
+            seat_house: Some(house),
+        })
     }
 
     pub fn native_player_on(&self, owner: InternedId, viewer: Option<InternedId>) -> bool {
@@ -76,8 +117,15 @@ impl<'a> ControlProjection<'a> {
     pub(super) fn uses_player_pointer(&self) -> bool {
         self.session.native_player_identity() == NativePlayerIdentity::PlayerPointer
     }
+    /// Whether this projection represents a specific seat rather than the native viewer.
+    pub fn is_named_seat(&self) -> bool {
+        self.seat_house.is_some()
+    }
 
     pub fn local_command_house(&self) -> Option<InternedId> {
+        if let Some(house) = self.seat_house {
+            return Some(house);
+        }
         if self.session.has_custom_control_grants() {
             self.source.map(|(_, house)| house)
         } else {
@@ -99,6 +147,17 @@ impl<'a> ControlProjection<'a> {
     }
 
     fn granted_scope(&self, owner: InternedId) -> Option<ControlScope> {
+        if let Some(primary) = self.seat_house {
+            return Some(if primary == owner {
+                ControlScope::OwnFull
+            } else if self.session.has_custom_control_grants() {
+                self.source.map_or(ControlScope::None, |(source, _)| {
+                    self.session.delegated_control_scope(self.houses, source, owner)
+                })
+            } else {
+                ControlScope::None
+            });
+        }
         self.session
             .has_custom_control_grants()
             .then(|| match self.source {
@@ -1940,6 +1999,7 @@ pub fn control_projection<'w>(
         session,
         houses,
         source,
+        seat_house: None,
     }
 }
 
@@ -2164,7 +2224,7 @@ pub fn local_techno_controllable_with(
     id: u64,
     rules: &RuleSet,
 ) -> bool {
-    if !session.has_custom_control_grants() {
+    if !control.is_named_seat() && !session.has_custom_control_grants() {
         return techno_player_controllable(entities, interner, session, houses, id, rules);
     }
     entities

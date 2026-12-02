@@ -119,8 +119,6 @@
 //! ## Dependency rules
 //! - App-side; may read `sim` state and `rules`, never mutate the sim.
 
-use crate::rules::object_type::ObjectType;
-
 /// `EVA_NewRallyPointEstablished` (string `0x00818E58`), spoken at
 /// `0x00443A69` by the click handler.
 pub(crate) const EVA_NEW_RALLY_POINT_ESTABLISHED: &str = "EVA_NewRallyPointEstablished";
@@ -130,9 +128,8 @@ pub(crate) const EVA_NEW_RALLY_POINT_ESTABLISHED: &str = "EVA_NewRallyPointEstab
 /// a `ResourceDestination=` (`Type+0x5ED`, stored by
 /// `TechnoTypeClass::ReadINI 0x007143FE`; stock refineries). The owner gate
 /// (`0x00443A3C CALL 0x0050B6F0`) is the caller's — the click is local.
-pub(crate) fn rally_point_announces(obj: &ObjectType) -> bool {
-    !obj.construction_yard && !obj.resource_destination
-}
+#[cfg(all(test, tests_app_match))]
+pub(crate) use crate::sim::seat_building::rally_point_announces;
 
 #[cfg(all(test, tests_app_match))]
 mod tests {

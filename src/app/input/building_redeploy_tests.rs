@@ -3,6 +3,7 @@ use super::*;
 use crate::rules::ruleset::RuleSet;
 use crate::sim::mission::MissionType;
 use crate::sim::world::Simulation;
+use crate::sim::seat_building::{BuildingClick, building_cell_orders_with, building_selection_click_with};
 
 fn step(sim: &mut Simulation, rules: &RuleSet) {
     let commands = sim.take_due_commands();
@@ -89,7 +90,7 @@ fn retail_mcvs_repack_and_follow_the_ground_click_after_deployment() {
                 .unwrap();
         }
         let (orders, announce) =
-            building_cell_orders(&sim, &rules, &[yard], owner, (23, 20), false, false);
+            building_cell_orders_with(&sim, &sim.control_projection(), &rules, &[yard], owner, (23, 20), false, false);
         assert!(!announce);
         assert!(
             matches!(orders.as_slice(), [Command::SetRally { .. }, Command::SellBuilding { entity_id }]
@@ -217,7 +218,7 @@ fn construction_yard_ground_orders_match_native_redeploy_admission() {
             "{name}"
         );
         let (orders, _) =
-            building_cell_orders(&sim, &rules, &[yard], owner, (23, 20), false, false);
+            building_cell_orders_with(&sim, &sim.control_projection(), &rules, &[yard], owner, (23, 20), false, false);
         assert_eq!(!orders.is_empty(), admitted, "{name}");
     }
 }
@@ -334,7 +335,7 @@ fn delegated_ai_yard_uses_the_redeploy_cursor_fallback_and_native_sale_queue() {
             .unwrap(),
         Some(origin)
     );
-    let (orders, _) = building_cell_orders(&sim, &rules, &[yard], player, (10, 10), false, false);
+    let (orders, _) = building_cell_orders_with(&sim, &sim.control_projection(), &rules, &[yard], player, (10, 10), false, false);
     assert!(
         matches!(orders.as_slice(), [Command::SetRally { .. }, Command::SellBuilding { entity_id }] if *entity_id == yard)
     );
@@ -429,8 +430,9 @@ fn click_over(
         modifier,
         OrderModifier::ForceMove | OrderModifier::GuardArea
     );
-    building_selection_click(
+    building_selection_click_with(
         sim,
+        &sim.control_projection(),
         rules,
         &registry,
         selection,
@@ -848,8 +850,8 @@ fn an_alt_click_rallies_a_war_factory_only_onto_an_object_it_can_reach() {
         .unwrap();
     assert!(sim.rebuild_dynamic_navigation(&rules));
     let cursor = |building, target| {
-        super::super::cursor::capability_cursor_for_hover(
-            &sim,
+        crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::capability_cursor_for_hover(
+            &sim, &(&sim).control_projection(),
             &[building],
             Some(building),
             &HoverTargetKindWithId {
@@ -862,7 +864,7 @@ fn an_alt_click_rallies_a_war_factory_only_onto_an_object_it_can_reach() {
             true,
             false,
             &mut Default::default(),
-        )
+        ))
     };
     let alt = |building, target| {
         let entity = sim.entities().get(target).unwrap();
@@ -1169,7 +1171,7 @@ fn a_ground_click_during_build_up_repacks_and_a_second_redirects_the_mcv() {
     let yard = yard.expect("the MCV deploys");
     assert!(sim.entities().get(yard).unwrap().building_up());
     let click = |sim: &mut Simulation, cell| {
-        let (orders, _) = building_cell_orders(sim, &rules, &[yard], owner, cell, false, false);
+        let (orders, _) = building_cell_orders_with(sim, &sim.control_projection(), &rules, &[yard], owner, cell, false, false);
         assert!(
             matches!(
                 orders.as_slice(),

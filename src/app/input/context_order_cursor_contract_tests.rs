@@ -1,6 +1,6 @@
 //! Paired hover/command checks for the tactical cursor repair.
 use super::*;
-use crate::app::input::cursor::{capability_cursor_for_hover, cursor_id_for_feedback};
+use crate::app::input::cursor::{cursor_id_for_feedback};
 use crate::app::types::CursorId;
 use crate::rules::ruleset::RuleSet;
 use crate::sim::world::Simulation;
@@ -61,8 +61,8 @@ fn retail_guard_cursor_and_click_share_alliance_admission() {
             },
         };
         let before = sim.state_hash();
-        let feedback = capability_cursor_for_hover(
-            &sim,
+        let feedback = crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::capability_cursor_for_hover(
+            &sim, &(&sim).control_projection(),
             &[actor],
             Some(actor),
             &hover,
@@ -72,7 +72,7 @@ fn retail_guard_cursor_and_click_share_alliance_admission() {
             true,
             false,
             &mut Default::default(),
-        );
+        ));
         let command = object_attack_click_command(
             &sim,
             &retail.rules,
@@ -137,8 +137,8 @@ fn retail_weapon_cursors_keep_native_attack_and_sabotage_commands() {
                 HoverTargetKind::EnemyStructure
             },
         };
-        let feedback = capability_cursor_for_hover(
-            &sim,
+        let feedback = crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::capability_cursor_for_hover(
+            &sim, &(&sim).control_projection(),
             &[actor],
             Some(actor),
             &hover,
@@ -148,17 +148,12 @@ fn retail_weapon_cursors_keep_native_attack_and_sabotage_commands() {
             false,
             false,
             &mut Default::default(),
-        );
+        ));
         assert_eq!(cursor_id_for_feedback(feedback), Some(expected), "{name}");
-        let dispatch = attack_branch_orders(
-            &sim,
-            &retail.rules,
-            &[actor],
-            TargetKind::Entity(target),
-            true,
-            OrderMode::Move,
-            &registry,
-        );
+        let dispatch = attack_branch_orders(&sim, &(&sim).control_projection(), &retail.rules, &[actor], &[actor], TargetKind::Entity(target),
+        true,
+        OrderMode::Move,
+        &registry,);
         let mission = &native["weapons"]
             .as_array()
             .unwrap()
@@ -203,8 +198,8 @@ fn retail_engineer_forced_attack_keeps_native_no_move_override() {
         stable_id: target,
         kind: HoverTargetKind::EnemyUnit,
     };
-    let feedback = capability_cursor_for_hover(
-        &sim,
+    let feedback = crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::capability_cursor_for_hover(
+        &sim, &(&sim).control_projection(),
         &[actor],
         Some(actor),
         &hover,
@@ -214,17 +209,12 @@ fn retail_engineer_forced_attack_keeps_native_no_move_override() {
         false,
         false,
         &mut Default::default(),
-    );
+    ));
     assert_eq!(cursor_id_for_feedback(feedback), Some(CursorId::NoMove));
-    let dispatch = attack_branch_orders(
-        &sim,
-        &retail.rules,
-        &[actor],
-        TargetKind::Entity(target),
-        true,
-        OrderMode::Move,
-        &registry,
-    );
+    let dispatch = attack_branch_orders(&sim, &(&sim).control_projection(), &retail.rules, &[actor], &[actor], TargetKind::Entity(target),
+    true,
+    OrderMode::Move,
+    &registry,);
     assert_eq!(dispatch.commands.len(), 1);
     assert!(matches!(
         dispatch.commands[0],
@@ -315,8 +305,8 @@ fn a_deployed_gi_answers_nomove_beyond_his_deployed_range() {
     );
 
     let cursor = |target| {
-        cursor_id_for_feedback(capability_cursor_for_hover(
-            &sim,
+        cursor_id_for_feedback(crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::capability_cursor_for_hover(
+            &sim, &(&sim).control_projection(),
             &[deployed],
             Some(deployed),
             &HoverTargetKindWithId {
@@ -329,21 +319,16 @@ fn a_deployed_gi_answers_nomove_beyond_his_deployed_range() {
             false,
             false,
             &mut Default::default(),
-        ))
+        )))
     };
     assert_eq!(cursor(near), Some(CursorId::Attack));
     assert_eq!(cursor(far), Some(CursorId::NoMove));
 
     let ctrl = |target| {
-        attack_branch_orders(
-            &sim,
-            rules,
-            &[deployed],
-            target,
-            true,
-            OrderMode::Move,
-            &registry,
-        )
+        attack_branch_orders(&sim, &(&sim).control_projection(), rules, &[deployed], &[deployed], target,
+        true,
+        OrderMode::Move,
+        &registry,)
     };
     assert_eq!(
         ctrl(TargetKind::Entity(near)).commands,

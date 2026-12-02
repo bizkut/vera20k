@@ -272,7 +272,7 @@ pub fn can_issue_local_command_with(
     command: &Command,
     rules: &RuleSet,
 ) -> bool {
-    if !session.has_custom_control_grants()
+    if (!control.is_named_seat() && !session.has_custom_control_grants())
         || matches!(
             command,
             Command::Select { .. } | Command::MoveFlash { .. } | Command::AssignControlGroup { .. }
@@ -293,14 +293,17 @@ pub fn can_issue_local_command_with(
             None,
         );
     }
-    let Some((source, primary)) = control.source() else {
+    let Some(primary) = control.local_command_house() else {
         return false;
     };
+    let source = control.source();
     let decoded;
     let command = if let Command::SynchronizedRecord { record }
     | Command::PlanningRecord { record } = command
     {
-        if record.house_id() != source || super::super::planning::planning_dispatch_record(record) {
+        if source.is_none_or(|(sender, _)| record.house_id() != sender)
+            || super::super::planning::planning_dispatch_record(record)
+        {
             return false;
         }
         let Some(envelope) =
@@ -323,7 +326,7 @@ pub fn can_issue_local_command_with(
         terrain,
         overlays,
         primary.into(),
-        Some((source, primary)),
+        source,
         command,
         rules,
         Some(control),
@@ -340,7 +343,7 @@ pub fn can_issue_local_command_with(
         overlays,
         command,
         rules,
-        Some(source),
+        source.map(|(sender, _)| sender),
     )
 }
 
@@ -470,7 +473,9 @@ pub(super) fn network_command_actor_foreign(
     control: Option<&super::super::ControlProjection<'_>>,
     house_order: bool,
 ) -> bool {
-    if !session.execution_topology().is_lockstep() {
+    if !session.execution_topology().is_lockstep()
+        && !control.is_some_and(|view| view.is_named_seat())
+    {
         return false;
     }
     let house_refused = |house, capability| {
@@ -506,9 +511,13 @@ pub(super) fn network_command_actor_foreign(
         CommandSubject::Refused => true,
         CommandSubject::Local => false,
         CommandSubject::Primary(capability) => {
-            session.has_custom_control_grants()
+            (session.has_custom_control_grants()
+                || control.is_some_and(|view| view.is_named_seat()))
                 && !house_order
-                && granted_source.is_none_or(|(_, house)| house_refused(house, capability))
+                && granted_source
+                    .map(|(_, house)| house)
+                    .or_else(|| control.and_then(|view| view.local_command_house()))
+                    .is_none_or(|house| house_refused(house, capability))
         }
         CommandSubject::House(house, capability) => house_refused(house, capability),
         CommandSubject::TargetHouse(target) => {
@@ -521,7 +530,7 @@ pub(super) fn network_command_actor_foreign(
         }
         CommandSubject::Bunker(bunker) => {
             actor_refused(bunker, CommandCapability::Tactical)
-                || granted_source.is_some()
+                || (granted_source.is_some() || control.is_some_and(|view| view.is_named_seat()))
                     && entities
                         .get(bunker)
                         .and_then(|building| building.bunker.occupant())

@@ -48,10 +48,21 @@ type Failure = (proto::ActionResultCode, String);
 /// failed action with its own code and the others `BatchRejected`; a batch
 /// whose commands would exceed the frame's command list is refused whole
 /// with `RateLimited` (section 8, "Limits").
+#[cfg(test)]
 pub(crate) fn check_actions(
     scenario: &HeadlessScenario,
     seat: u32,
     actions: &[proto::Action],
+) -> Result<Vec<CheckedAction>, Vec<proto::ActionResult>> {
+    check_actions_with_staged(scenario, seat, actions, 0)
+}
+
+/// Also account for earlier batches staged for this seat's next frame.
+pub(crate) fn check_actions_with_staged(
+    scenario: &HeadlessScenario,
+    seat: u32,
+    actions: &[proto::Action],
+    staged_commands: usize,
 ) -> Result<Vec<CheckedAction>, Vec<proto::ActionResult>> {
     // An empty batch is the no-op (RFC 0002 section 8).
     if actions.is_empty() {
@@ -106,7 +117,7 @@ pub(crate) fn check_actions(
         .filter_map(|outcome| outcome.as_ref().ok())
         .map(|checked| native_command_count(&checked.commands))
         .sum();
-    if native > frame_command_capacity(sim) {
+    if native > frame_command_capacity(sim).saturating_sub(staged_commands) {
         return Err(outcomes
             .into_iter()
             .map(|outcome| match outcome {
@@ -204,6 +215,7 @@ fn check_action(context: &Context<'_>, action: &proto::Action) -> Result<Checked
             commands: vec![Command::Destruct],
         }),
         proto::action::Action::Diplomacy(diplomacy) => check_diplomacy(context, action, diplomacy),
+        proto::action::Action::Smart(smart) => check_smart(context, action, smart),
         proto::action::Action::Order(order) => check_raw_order(context, action, order),
         // The session delivers chat itself, before this check: it is a
         // network message, never a command (RFC 0002 section 19).
@@ -212,6 +224,78 @@ fn check_action(context: &Context<'_>, action: &proto::Action) -> Result<Checked
             "chat is delivered by the session, not checked as a command",
         )),
     }
+}
+
+/// Resolve the same seat-facing click as the client, after enforcing the
+/// API's selection ownership and target visibility boundary.
+fn check_smart(
+    context: &Context<'_>,
+    action: &proto::Action,
+    smart: &proto::ActionSmart,
+) -> Result<CheckedAction, Failure> {
+    use super::click;
+    use vera20k_core::sim::seat_click::{self, ClickMode, ClickModifiers, ClickTarget};
+    use vera20k_core::sim::seat_cursor;
+
+    let selected = click::selection(context.sim, context.house, &smart.unit_tags)
+        .map_err(|reason| failure(proto::ActionResultCode::ActionResultInvalidArgument, reason))?;
+    let (tag, cell) = match smart.target.as_ref() {
+        Some(proto::action_smart::Target::Cell(cell)) => (None, Some(cell)),
+        Some(proto::action_smart::Target::UnitTag(tag)) => {
+            (Some(*tag), smart.fallback_cell.as_ref())
+        }
+        None => {
+            return Err(failure(
+                proto::ActionResultCode::ActionResultInvalidArgument,
+                "the click carries no target",
+            ));
+        }
+    };
+    let target = click::target(context.sim, &context.view, tag, cell)
+        .map_err(|reason| failure(proto::ActionResultCode::ActionResultInvalidTarget, reason))?;
+    let target = match target {
+        click::Target::Cell { cell, in_sight } => ClickTarget {
+            cell,
+            object: None,
+            cell_visible: in_sight,
+        },
+        click::Target::Object(id) => {
+            let cell = context.sim.object_coords_cell(id).ok_or_else(|| {
+                failure(proto::ActionResultCode::ActionResultInvalidTarget, "target is not readable")
+            })?;
+            let cell_visible = client_reads::cell_in_sight(&context.view, cell.0, cell.1);
+            ClickTarget {
+                cell,
+                object: cell_visible
+                    .then(|| seat_cursor::hover_object_by_id(context.sim, id, context.house))
+                    .flatten(),
+                cell_visible,
+            }
+        }
+    };
+    let control = click::control(context.sim, context.seat, context.house).ok_or_else(|| {
+        failure(proto::ActionResultCode::ActionResultNotParticipant, "the seat has no control projection")
+    })?;
+    let keys = smart.modifiers.as_ref();
+    let modifiers = ClickModifiers {
+        ctrl: keys.is_some_and(|keys| keys.ctrl),
+        shift: keys.is_some_and(|keys| keys.shift),
+        alt: keys.is_some_and(|keys| keys.alt),
+    };
+    let resolution = seat_click::resolve_click(
+        context.sim,
+        context.rules,
+        &control,
+        &selected,
+        target,
+        modifiers,
+        ClickMode::Normal,
+    );
+    Ok(CheckedAction {
+        action: action.clone(),
+        units: selected,
+        commands: resolution.commands,
+    })
 }
 
 /// `ActionDiplomacy` (RFC 0002 section 8, "House and session actions"): the
@@ -680,7 +764,7 @@ fn failure(code: proto::ActionResultCode, details: impl Into<String>) -> Failure
 /// The native command records a batch consumes (RFC 0002 section 8,
 /// "Limits"): one per command, and one per producer for a rally order (the
 /// `ARCHIVE` record `prepare_local_command` builds for each producer).
-fn native_command_count(commands: &[Command]) -> usize {
+pub(super) fn native_command_count(commands: &[Command]) -> usize {
     commands
         .iter()
         .map(|command| match command {
@@ -847,6 +931,109 @@ mod tests {
 
     fn codes(results: &[proto::ActionResult]) -> Vec<i32> {
         results.iter().map(|result| result.code).collect()
+    }
+
+    #[test]
+    #[ignore = "requires the retail install: RA2_DIR with XMP29U2.MAP"]
+    fn smart_rejects_another_houses_unit_as_an_actor() {
+        fixture::on_game_stack(|| {
+            let scenario = fixture::alamo();
+            let (house, _, (x, y)) = seat_state(&scenario);
+            let foreign = foreign_tag(&scenario, house);
+            let action = proto::Action {
+                action_id: 1,
+                action: Some(proto::action::Action::Smart(proto::ActionSmart {
+                    unit_tags: vec![foreign],
+                    target: Some(proto::action_smart::Target::Cell(proto::CellPoint {
+                        x: u32::from(x),
+                        y: u32::from(y),
+                    })),
+                    modifiers: None,
+                    fallback_cell: None,
+                })),
+            };
+            let failures = check(&scenario, action).expect_err("foreign actor is refused");
+            assert_eq!(
+                codes(&failures),
+                vec![proto::ActionResultCode::ActionResultInvalidArgument as i32]
+            );
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the retail install: RA2_DIR with XMP29U2.MAP"]
+    fn earlier_staged_commands_reserve_capacity_for_the_whole_batch() {
+        fixture::on_game_stack(|| {
+            let scenario = fixture::alamo();
+            let mut ledger = crate::raw::ledger::ActionLedger::default();
+            ledger.stage(check_actions(&scenario, 0, &[cheer(1)]).unwrap(), 0, false);
+            let capacity = frame_command_capacity(scenario.sim());
+            let actions: Vec<_> = (0..capacity).map(|id| cheer(id as u32 + 2)).collect();
+            let failures = check_actions_with_staged(
+                &scenario, 0, &actions, ledger.staged_command_count(),
+            ).expect_err("the staged command leaves too little room for the batch");
+            assert!(failures.iter().all(|result|
+                result.code == proto::ActionResultCode::ActionResultRateLimited as i32
+            ));
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the retail install: RA2_DIR with XMP29U2.MAP"]
+    fn smart_unreadable_object_uses_only_its_fallback_cell() {
+        fixture::on_game_stack(|| {
+            let scenario = fixture::alamo();
+            let (_, mcv, (x, y)) = seat_state(&scenario);
+            let point = proto::CellPoint { x: u32::from(x), y: u32::from(y) };
+            let make = |target, fallback_cell| proto::Action {
+                action_id: 1,
+                action: Some(proto::action::Action::Smart(proto::ActionSmart {
+                    unit_tags: vec![mcv],
+                    target: Some(target),
+                    modifiers: None,
+                    fallback_cell,
+                })),
+            };
+            let direct = check(&scenario, make(
+                proto::action_smart::Target::Cell(point.clone()), None,
+            )).expect("the cell is valid");
+            let fallback = check(&scenario, make(
+                proto::action_smart::Target::UnitTag(u64::MAX), Some(point),
+            )).expect("the fallback is valid");
+            assert_eq!(direct[0].commands, fallback[0].commands);
+            assert_eq!(direct[0].units, fallback[0].units);
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the retail install: RA2_DIR with XMP29U2.MAP"]
+    fn smart_missing_or_unreadable_target_rejects_the_whole_batch() {
+        fixture::on_game_stack(|| {
+            let scenario = fixture::alamo();
+            let (_, mcv, _) = seat_state(&scenario);
+            for target in [None, Some(proto::action_smart::Target::UnitTag(u64::MAX))] {
+                let expected = if target.is_none() {
+                    proto::ActionResultCode::ActionResultInvalidArgument
+                } else {
+                    proto::ActionResultCode::ActionResultInvalidTarget
+                };
+                let smart = proto::Action {
+                    action_id: 2,
+                    action: Some(proto::action::Action::Smart(proto::ActionSmart {
+                        unit_tags: vec![mcv],
+                        target,
+                        modifiers: None,
+                        fallback_cell: None,
+                    })),
+                };
+                let failures = check_actions(&scenario, 0, &[cheer(1), smart])
+                    .expect_err("the batch is rejected");
+                assert_eq!(codes(&failures), vec![
+                    proto::ActionResultCode::ActionResultBatchRejected as i32,
+                    expected as i32,
+                ]);
+            }
+        });
     }
 
     /// Issue the action, seal it, and run the next frame with the receiver's

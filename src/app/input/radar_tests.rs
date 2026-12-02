@@ -2,9 +2,10 @@
 //! on retail rules.
 
 use super::*;
-use crate::app::input::context_order::OrderModifier;
-use crate::app::types::OrderMode;
+use crate::sim::seat_interface::OrderModifier;
+use crate::sim::seat_cursor::OrderMode;
 use crate::rules::ruleset::RuleSet;
+use crate::sim::seat_cursor::ActionQuery;
 use crate::sim::world::Simulation;
 
 fn scene() -> Option<(Simulation, RuleSet)> {
@@ -25,6 +26,7 @@ fn spawn(sim: &mut Simulation, rules: &RuleSet, type_id: &str, (rx, ry): (u16, u
 fn query<'a>(sim: &'a Simulation, rules: &'a RuleSet, selected: &'a [u64]) -> ActionQuery<'a> {
     ActionQuery {
         sim,
+        control: sim.control_projection(),
         rules: Some(rules),
         overlays: None,
         viewer: sim.interner().get("Local"),
@@ -59,7 +61,7 @@ fn dot(sim: &Simulation, id: u64) -> ((u16, u16), Option<HoverObject>) {
     let entity = sim.entities().get(id).expect("tracked object");
     (
         (entity.position.rx(), entity.position.ry()),
-        crate::app::input::entity_pick::hover_object_by_id(sim, id, "Local"),
+        crate::sim::seat_cursor::hover_object_by_id(sim, id, sim.interner().get("Local").unwrap()),
     )
 }
 
@@ -113,7 +115,7 @@ fn the_radar_asks_can_enter_cell() {
         ..query(&sim, &rules, &selected)
     };
     assert_eq!(
-        tactical.selection_action(RIVER, None).0,
+        tactical.selection_action(RIVER, None).0.map(CursorFeedbackKind::from),
         Some(CursorFeedbackKind::Move)
     );
 }
@@ -213,7 +215,7 @@ fn a_forced_ivan_over_a_bombed_dot_has_no_radar_action() {
     };
     let (cell, object) = dot(&sim, tank);
     assert_eq!(
-        forced.selection_action(cell, object).0,
+        forced.selection_action(cell, object).0.map(CursorFeedbackKind::from),
         Some(CursorFeedbackKind::NoIvanBomb)
     );
     assert_eq!(action(&forced, None, cell, object), None);
@@ -262,7 +264,7 @@ fn ctrl_over_shroud_keeps_a_buildings_attack() {
         mouse_over: true,
         ..ctrl(&sim, &rules, &pillboxes)
     };
-    let kind = tactical.selection_action(GROUND, None).0.unwrap();
+    let kind = CursorFeedbackKind::from(tactical.selection_action(GROUND, None).0.unwrap());
     assert_eq!(
         crate::app::input::cursor::shrouded_cell_feedback(kind, tactical.lead_moves_to_shroud()),
         CursorFeedbackKind::Move

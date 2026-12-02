@@ -3,10 +3,11 @@
 //! cursor keys.
 
 use super::*;
-use crate::app::input::context_order::OrderModifier;
-use crate::app::types::OrderMode;
+use crate::sim::seat_interface::OrderModifier;
+use crate::sim::seat_cursor::OrderMode;
 use crate::rules::ini_parser::IniFile;
 use crate::rules::ruleset::RuleSet;
+use crate::sim::seat_cursor::ActionQuery;
 use crate::sim::world::Simulation;
 
 const PATCH: &str = "[MouseCursors]\n\
@@ -38,6 +39,7 @@ fn tank(sim: &mut Simulation, rules: &RuleSet) -> u64 {
 fn query<'a>(sim: &'a Simulation, rules: &'a RuleSet, selected: &'a [u64]) -> ActionQuery<'a> {
     ActionQuery {
         sim,
+        control: sim.control_projection(),
         rules: Some(rules),
         overlays: None,
         viewer: sim.interner().get("Local"),
@@ -101,6 +103,7 @@ fn cursor_keys_name_the_tactical_cursors() {
     let [spin, still] = ["Spin", "Still"].map(|name| cursors.find(name).unwrap() as u16);
     let selected = [tank];
     let (moving, moving_table) = query(&sim, &rules, &selected).selection_action(GROUND, None);
+    let moving = moving.map(CursorFeedbackKind::from);
     assert_eq!(moving, Some(CursorFeedbackKind::Move));
     let forced = ActionQuery {
         modifier: OrderModifier::ForceFire,
@@ -108,6 +111,7 @@ fn cursor_keys_name_the_tactical_cursors() {
         ..query(&sim, &rules, &selected)
     };
     let (firing, firing_table) = forced.selection_action(FAR, None);
+    let firing = firing.map(CursorFeedbackKind::from);
     assert_eq!(firing, Some(CursorFeedbackKind::EnemyOutOfRange));
     assert_eq!(
         tactical(firing.unwrap(), &firing_table, 1, Some(&rules)),
@@ -139,8 +143,11 @@ fn an_emped_deployer_shows_the_stock_no_deploy() {
         .unwrap()
         .set_emp_remaining_for_test(150);
     let selected = [gi];
-    let hover = crate::app::input::entity_pick::hover_object_by_id(&sim, gi, "Local");
+    let hover = crate::sim::seat_cursor::hover_object_by_id(
+        &sim, gi, sim.interner().get("Local").unwrap(),
+    );
     let (kind, table) = query(&sim, &rules, &selected).selection_action((12, 5), hover);
+    let kind = kind.map(CursorFeedbackKind::from);
     assert_eq!(kind, Some(CursorFeedbackKind::NoDeploy));
     assert_eq!(
         tactical(kind.unwrap(), &table, 1, Some(&rules)),

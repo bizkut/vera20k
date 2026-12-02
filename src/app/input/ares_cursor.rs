@@ -10,7 +10,7 @@
 //! 10057F10` (hook `0x4AB35A`) replaces `SetCursorFromAction`'s switches with
 //! one that reads it before the action's own cursor. VERA asks the What_Action
 //! port once per cursor query, so each query starts from an empty
-//! [`CursorOverrides`] ([`what_action_entry`]) and returns the table it wrote
+//! [`CursorOverrides`] ([`crate::sim::seat_cursor::ares_cursor::what_action_entry`]) and returns the table it wrote
 //! beside its answer, for the cursor readers to take.
 //!
 //! The writers are the hooks that name a cursor:
@@ -48,52 +48,15 @@
 //! The match cursor draws through the list whenever either switch is on
 //! ([`draws_through_list`]).
 //!
-//! Cursor choice is presentation only: the table and its readers stay in the
-//! client, and no simulation state, RNG draw or hash depends on them.
+//! The action query owns the override table in core; cursor art stays in
+//! the client. No simulation state, RNG draw or hash depends on the table.
 
-use crate::app::input::cursor::ActionQuery;
-use crate::app::input::entity_pick::HoverObject;
+use crate::sim::seat_cursor::ActionQuery;
 use crate::app::types::{CursorFeedbackKind, CursorId};
 use crate::rules::ares_mouse_cursor::{MouseCursors, index};
 use crate::rules::ruleset::RuleSet;
-use crate::sim::combat::TargetKind;
 
-/// The native `Action` values the table is keyed by.
-pub(crate) mod action {
-    pub(crate) const NONE: u8 = 0x00;
-    pub(crate) const MOVE: u8 = 0x01;
-    pub(crate) const NO_MOVE: u8 = 0x02;
-    pub(crate) const ENTER: u8 = 0x03;
-    pub(crate) const SELF_DEPLOY: u8 = 0x04;
-    pub(crate) const ATTACK: u8 = 0x05;
-    pub(crate) const HARVEST: u8 = 0x06;
-    pub(crate) const SELECT: u8 = 0x07;
-    pub(crate) const CAPTURE: u8 = 0x09;
-    /// YRpp `Repair`: entering a Grinder or a repair depot.
-    pub(crate) const REPAIR: u8 = 0x0B;
-    pub(crate) const SABOTAGE: u8 = 0x10;
-    pub(crate) const TOTE: u8 = 0x11;
-    pub(crate) const GUARD_AREA: u8 = 0x1A;
-    pub(crate) const HEAL: u8 = 0x1B;
-    pub(crate) const DAMAGE: u8 = 0x1C;
-    pub(crate) const GREPAIR: u8 = 0x1D;
-    pub(crate) const NO_DEPLOY: u8 = 0x1E;
-    pub(crate) const NO_ENTER: u8 = 0x1F;
-    pub(crate) const NO_GREPAIR: u8 = 0x20;
-    pub(crate) const TOGGLE_POWER: u8 = 0x21;
-    pub(crate) const NO_TOGGLE_POWER: u8 = 0x22;
-    pub(crate) const AREA_ATTACK: u8 = 0x34;
-    pub(crate) const IVAN_BOMB: u8 = 0x35;
-    pub(crate) const NO_IVAN_BOMB: u8 = 0x36;
-    pub(crate) const DETONATE: u8 = 0x37;
-    pub(crate) const DISARM_BOMB: u8 = 0x39;
-    pub(crate) const ATTACK_MOVE_NAV: u8 = 0x3E;
-    pub(crate) const DEMOLISH: u8 = 0x40;
-    pub(crate) const AIRSTRIKE: u8 = 0x47;
-}
-
-const TABLE_LEN: usize = 0x4A;
-
+use crate::sim::seat_cursor::ares_cursor::action;
 /// Whether the match cursor draws every cursor through the `[MouseCursors]`
 /// list (`MouseClass_UpdateCursor @ 10007AC0`, hook `0x5BDC8C`;
 /// `render::cursor_atlas::build_ares_software_cursor`): whenever a hook here
@@ -103,59 +66,20 @@ pub(crate) fn draws_through_list(rules: &RuleSet) -> bool {
     rules.ares() || rules.ares_form()
 }
 
-/// The override table one What_Action query wrote
-/// (`Actions::CursorOverrides`), returned beside its answer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct CursorOverrides {
-    /// The cursor of each action's entry, 0 for none. The What_Action hooks
-    /// write shroud mode 0 only; the superweapon's global entry 0 (modes 1
-    /// and 2) is applied by its callers ([`super_weapon_cursor`]).
-    table: [i32; TABLE_LEN],
-    /// VERA's own mark: the What_Action port answered Capture (9) where its
-    /// feedback says Enter ([`CursorFeedbackKind::Enter`] covers both).
-    answered_capture: bool,
+use crate::sim::seat_cursor::ares_cursor::CursorOverrides;
+
+trait CursorPresentation {
+    fn cursor_from_action(&self, action: u8, shrouded: bool, lead_moves_to_shroud: bool) -> i32;
+    fn native_action(&self, kind: CursorFeedbackKind, selected_count: usize) -> Option<u8>;
 }
 
-impl Default for CursorOverrides {
-    /// `MouseClass_Update_Reset @ 100583C0` (hook `0x5BDDC0`): the empty
-    /// table a What_Action query starts from.
-    fn default() -> Self {
-        Self {
-            table: [0; TABLE_LEN],
-            answered_capture: false,
-        }
-    }
-}
-
-impl CursorOverrides {
-    /// `Actions::SetCursor @ 10057E20`: override `action`'s cursor (entry
-    /// `action + 1`), shroud mode 0.
-    pub(crate) fn set_cursor(&mut self, cursor: i32, action: u8) {
-        if let Some(entry) = self.table.get_mut(usize::from(action) + 1) {
-            *entry = cursor;
-        }
-    }
-
-    /// Mark that the answer being built is Capture (9), not Enter (3).
-    pub(crate) fn note_capture(&mut self) {
-        self.answered_capture = true;
-    }
-
-    /// `GetCursorOverride` (inlined twice in 10057F10) without the global
-    /// entry: the action's cursor, unless it holds none.
-    fn override_for(&self, action: u8) -> Option<i32> {
-        self.table
-            .get(usize::from(action) + 1)
-            .copied()
-            .filter(|&cursor| cursor != 0)
-    }
-
+impl CursorPresentation for CursorOverrides {
     /// 10057F10, past its Attack range test (made where the table is
     /// written): the cursor of `action` over a shrouded cell or not. Over
     /// shroud a mode-0 override, like none, lets the shroud switch remap the
     /// action first; the override of the resulting action wins over its table
     /// cursor.
-    pub(crate) fn cursor_from_action(
+    fn cursor_from_action(
         &self,
         action: u8,
         shrouded: bool,
@@ -187,7 +111,7 @@ impl CursorOverrides {
             Kind::EnemyOutOfRange | Kind::Harvest => HARVEST,
             Kind::Invalid => NO_MOVE,
             Kind::NoIvanBomb => NO_IVAN_BOMB,
-            Kind::Enter if self.answered_capture => CAPTURE,
+            Kind::Enter if self.answered_capture() => CAPTURE,
             Kind::Enter => ENTER,
             Kind::EnterTunnel => 0x23,
             Kind::Grind => REPAIR,
@@ -459,175 +383,6 @@ pub(crate) fn radar_super_weapon(
     ))
 }
 
-/// The hooks the best object's What_Action reaches before its own rungs:
-/// the Techno entry's Move/NoMove and Enter/Repair/NoEnter (`0x6FFEC0`,
-/// `0x700600`) and, over itself as the lone selection, the self-deploy
-/// cursors (`0x7000CD`, `0x7400F0`). The query's table starts empty
-/// (`MouseClass_Update_Reset @ 100583C0`, hook `0x5BDDC0`) and holds what
-/// these hooks wrote.
-pub(crate) fn what_action_entry(
-    query: &ActionQuery<'_>,
-    best_id: Option<u64>,
-    hover_object: Option<HoverObject>,
-) -> CursorOverrides {
-    let mut overrides = CursorOverrides::default();
-    let (Some(actor_id), Some(rules)) = (best_id, query.rules) else {
-        return overrides;
-    };
-    let sim = query.sim;
-    let cursors_of = |id: u64| {
-        sim.entities()
-            .get(id)
-            .and_then(|entity| sim.interner().object_type(entity.type_ref(), rules))
-            .map(|object| *object.ares_cursors())
-    };
-    let Some(actor) = cursors_of(actor_id) else {
-        return overrides;
-    };
-    // Ares' EMP deployer hook returns at Infantry What_Action's entry
-    // (`0x0051E3B0`), before the Techno What_Action that holds these hooks.
-    if hover_object
-        .and_then(HoverObject::techno)
-        .is_some_and(|hover| {
-            crate::app::input::context_order::ares_emp_deployer_refuses_itself(
-                sim,
-                rules,
-                actor_id,
-                hover.stable_id,
-            )
-        })
-    {
-        return overrides;
-    }
-    overrides.set_cursor(actor.move_, action::MOVE);
-    overrides.set_cursor(actor.no_move, action::NO_MOVE);
-    let Some(target_id) = hover_object
-        .and_then(HoverObject::techno)
-        .map(|hover| hover.stable_id)
-    else {
-        return overrides;
-    };
-    if let Some(target) = cursors_of(target_id) {
-        overrides.set_cursor(target.enter, action::REPAIR);
-        overrides.set_cursor(target.enter, action::ENTER);
-        overrides.set_cursor(target.no_enter, action::NO_ENTER);
-    }
-    if target_id == actor_id && query.selected.len() == 1 {
-        overrides.set_cursor(actor.deploy, action::AREA_ATTACK);
-        overrides.set_cursor(actor.deploy, action::SELF_DEPLOY);
-        overrides.set_cursor(actor.no_deploy, action::NO_DEPLOY);
-        let bunker = sim
-            .entities()
-            .get(actor_id)
-            .filter(|entity| entity.category() == crate::map::entities::EntityCategory::Unit)
-            .and_then(|entity| entity.bunker.link().installed_in());
-        if let Some(bunker) = bunker.and_then(cursors_of) {
-            overrides.set_cursor(bunker.deploy, action::SELF_DEPLOY);
-        }
-    }
-    overrides
-}
-
-/// The Attack cursors of the best object's answer: its weapon's
-/// `Cursor.Attack` where Techno's What_Action returns Attack (`0x70055D`,
-/// `0x700AA8`), then 10057F10's own test, `Cursor.AttackOutOfRange` for a
-/// lone selection out of range.
-pub(crate) fn what_action_attack(
-    query: &ActionQuery<'_>,
-    best_id: Option<u64>,
-    target: TargetKind,
-    kind: CursorFeedbackKind,
-    overrides: &mut CursorOverrides,
-) {
-    let out_of_range = match kind {
-        CursorFeedbackKind::EnemyUnit | CursorFeedbackKind::EnemyStructure => false,
-        CursorFeedbackKind::EnemyOutOfRange => true,
-        _ => return,
-    };
-    let (Some(actor_id), Some(rules)) = (best_id, query.rules) else {
-        return;
-    };
-    overrides.set_cursor(
-        attack_cursor(query, rules, actor_id, target, false),
-        action::ATTACK,
-    );
-    if out_of_range && query.selected.len() == 1 {
-        overrides.set_cursor(
-            attack_cursor(query, rules, actor_id, target, true),
-            action::ATTACK,
-        );
-    }
-}
-
-/// `TechnoExt::GetAttackCursor @ 10044A80`: the selected weapon's
-/// `Cursor.Attack` or `Cursor.AttackOutOfRange`, or the vanilla Attack and
-/// AttackOutOfRange cursors without a weapon.
-fn attack_cursor(
-    query: &ActionQuery<'_>,
-    rules: &RuleSet,
-    actor_id: u64,
-    target: TargetKind,
-    out_of_range: bool,
-) -> i32 {
-    use crate::sim::combat::combat_weapon::{
-        attacker_facts, get_weapon, select_weapon_against_in_query,
-    };
-    let sim = query.sim;
-    let weapon = sim.entities().get(actor_id).and_then(|actor| {
-        let object = sim.interner().object_type(actor.type_ref(), rules)?;
-        let (weapon, _) = select_weapon_against_in_query(
-            rules,
-            actor,
-            object,
-            &attacker_facts(actor, object),
-            Some(&target),
-            sim.entities(),
-            sim.terrain_objects(),
-            sim.overlay_grid(),
-            sim.session().binary_frame(),
-            sim.interner(),
-            None,
-            Some(sim.house_alliances()),
-        )?;
-        get_weapon(actor, object, weapon, sim.entities(), rules, sim.interner())
-    });
-    match (weapon, out_of_range) {
-        (Some(weapon), false) => weapon.ares_cursors.attack,
-        (Some(weapon), true) => weapon.ares_cursors.attack_out_of_range,
-        (None, false) => index::ATTACK,
-        (None, true) => index::ATTACK_OUT_OF_RANGE,
-    }
-}
-
-/// `InfantryClass_GetActionOnObject_Saboteur @ 10025FC0` (`0x51EE6B`): the
-/// infiltration's Capture with the building's `Cursor.Spy` for a spy and
-/// Sabotage (0x5D) for a saboteur, while Ares plays.
-pub(crate) fn infiltration(
-    sim: &crate::sim::world::Simulation,
-    rules: &RuleSet,
-    infantry_id: u64,
-    building_id: u64,
-    overrides: &mut CursorOverrides,
-) {
-    use crate::sim::world::InfiltrateAction;
-    if !rules.ares() {
-        return;
-    }
-    match sim.infiltrate_action(infantry_id, building_id, rules) {
-        InfiltrateAction::Spy => {
-            if let Some(building) = sim
-                .entities()
-                .get(building_id)
-                .and_then(|entity| sim.interner().object_type(entity.type_ref(), rules))
-            {
-                overrides.set_cursor(building.ares_cursors().spy, action::CAPTURE);
-            }
-        }
-        InfiltrateAction::Sabotage => overrides.set_cursor(index::SABOTAGE, action::CAPTURE),
-        _ => {}
-    }
-    overrides.note_capture();
-}
 
 /// The cursor a [`CursorFeedbackKind::AresAction`] or superweapon override
 /// draws: its list entry's main set. A negative or out-of-list cursor draws

@@ -266,7 +266,7 @@ pub(crate) struct MatchInputState {
     /// VERA formation line: its held key and the line being drawn.
     pub(crate) formation_line: super::formation_line::FormationLineState,
     /// VERA formation lock: which units keep their places in a move.
-    pub(crate) formation_locks: super::formation_lock::FormationLocks,
+    pub(crate) formation_locks: crate::sim::seat_formation::FormationLocks,
     pub(crate) planning: crate::app::input::planning_mode::PlanningInputState,
     /// VERA ferry order: the armed drop click and the local routes.
     pub(crate) ferry: super::ferry::FerryState,
@@ -324,7 +324,7 @@ pub(crate) struct MatchInputState {
     /// temporarily suppress and restore this latch.
     pub(crate) selection_voice_enabled: bool,
     /// Pending order mode for the next right-click command.
-    pub(crate) queued_order_mode: crate::app::types::OrderMode,
+    pub(crate) queued_order_mode: crate::sim::seat_cursor::OrderMode,
     /// Slot and wall-clock instant of the last plain control-group recall, for
     /// the 800 ms double-tap that centres the camera. Wall clock, never sim
     /// state: the original stamps `timeGetTime()` here and only a recall writes
@@ -703,7 +703,7 @@ impl MatchInputState {
             selection_order_pending: false,
             selection_committed: None,
             selection_voice_enabled: true,
-            queued_order_mode: crate::app::types::OrderMode::Move,
+            queued_order_mode: crate::sim::seat_cursor::OrderMode::Move,
             last_control_group_press: None,
             last_selection_click: None,
             build_repeat: Default::default(),
@@ -737,7 +737,7 @@ impl MatchInputState {
             last_cheer_frame: -100,
             type_select: crate::app::types::TypeSelectInputState::default(),
             formation_line: super::formation_line::FormationLineState::default(),
-            formation_locks: super::formation_lock::FormationLocks::default(),
+            formation_locks: crate::sim::seat_formation::FormationLocks::default(),
             planning: Default::default(),
             ferry: Default::default(),
             guard_zone: Default::default(),
@@ -1113,7 +1113,7 @@ impl MatchInputState {
         self.guard_zone.disarm();
         // A command-latch clear does not end the local planning mode. Keep
         // its physical release owner so an input lock cannot strand paths.
-        self.queued_order_mode = crate::app::types::OrderMode::Move;
+        self.queued_order_mode = crate::sim::seat_cursor::OrderMode::Move;
         self.touch_force_fire = false;
     }
 

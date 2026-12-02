@@ -1848,7 +1848,13 @@ impl Session {
             .iter()
             .map(|&position| request.actions[position].clone())
             .collect();
-        let checked = raw::act::check_actions(&game.scenario, player_id, &raw_actions);
+        let staged_commands = game.seats[index].book.ledger.staged_command_count();
+        let checked = raw::act::check_actions_with_staged(
+            &game.scenario,
+            player_id,
+            &raw_actions,
+            staged_commands,
+        );
         if refused.is_none()
             && let Err(raw_results) = &checked
         {

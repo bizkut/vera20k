@@ -1,5 +1,6 @@
 //! Selection4AE750's ordered object loop4AE829..4AE85A, independent of capability grouping.
 use super::*;
+use crate::sim::seat_building::building_cell_orders_with;
 
 #[test]
 fn mixed_engineer_c4_batches_restore_original_selection_order() {
@@ -266,7 +267,7 @@ fn shared_seats_project_context_clicks_and_queue_their_own_native_records() {
         let mut orders = [beta_tank, gamma_tank, delta_tank]
             .into_iter()
             .filter_map(|actor| {
-                let goal = crate::app::input::commands::ordinary_cell_move_goal(
+                let goal = crate::sim::seat_interface::ordinary_cell_move_goal(
                     &sim, &rules, primary, actor, clicked, false,
                 )?;
                 Some(CommandEnvelope::new(
@@ -285,7 +286,7 @@ fn shared_seats_project_context_clicks_and_queue_their_own_native_records() {
         // An ordinary refinery repack click requests an archive and SELL.
         // The two orders from the same actor require different capabilities.
         let (building_orders, _) =
-            building_cell_orders(&sim, &rules, &[refinery], primary, clicked, false, false);
+            building_cell_orders_with(&sim, &sim.control_projection(), &rules, &[refinery], primary, clicked, false, false);
         orders.extend(
             building_orders
                 .into_iter()

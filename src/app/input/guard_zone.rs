@@ -56,9 +56,7 @@ use targeting::{
     unit_weapon_profile,
 };
 
-use crate::app::input::commands::{
-    ordinary_cell_move_goal_with, preferred_local_owner_name, try_schedule_command,
-};
+use crate::app::input::commands::{preferred_local_owner_name, try_schedule_command};
 use crate::app::input::dispatch::selected_stable_ids_in_order;
 use crate::app::input::state::MatchInputState;
 use crate::app::match_runtime::state::MatchState;
@@ -69,6 +67,7 @@ use crate::sim::components::DriveCoord;
 use crate::sim::intern::InternedId;
 use crate::sim::mission::MissionType;
 use crate::sim::movement::{air_movement, motion_query};
+use crate::sim::seat_interface::ordinary_cell_move_goal_with;
 use crate::sim::world::{ControlProjection, Simulation};
 use crate::util::lepton::LEPTONS_PER_CELL_I32;
 

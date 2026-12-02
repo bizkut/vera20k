@@ -340,19 +340,19 @@ fn apply(state: &mut AppState, command: Command) {
                 let input = &mut state.match_state.input;
                 let armed = match mode {
                     OrderLock::AttackMove => {
-                        input.queued_order_mode == crate::app::types::OrderMode::AttackMove
+                        input.queued_order_mode == crate::sim::seat_cursor::OrderMode::AttackMove
                     }
                     OrderLock::ForceFire => input.touch_force_fire,
                 };
                 // A press on the armed button disarms it, locked or not.
                 let disarm = !lock && (armed || hud(|hud| hud.lock == Some(mode)));
                 hud(|hud| hud.lock = (lock && !disarm).then_some(mode));
-                input.queued_order_mode = crate::app::types::OrderMode::Move;
+                input.queued_order_mode = crate::sim::seat_cursor::OrderMode::Move;
                 input.touch_force_fire = false;
                 if !disarm {
                     match mode {
                         OrderLock::AttackMove => {
-                            input.queued_order_mode = crate::app::types::OrderMode::AttackMove;
+                            input.queued_order_mode = crate::sim::seat_cursor::OrderMode::AttackMove;
                         }
                         OrderLock::ForceFire => input.touch_force_fire = true,
                     }
@@ -407,7 +407,7 @@ fn apply(state: &mut AppState, command: Command) {
         Command::Deselect => {
             hud(|hud| hud.lock = None);
             let input = &mut state.match_state.input;
-            input.queued_order_mode = crate::app::types::OrderMode::Move;
+            input.queued_order_mode = crate::sim::seat_cursor::OrderMode::Move;
             input.touch_force_fire = false;
             crate::app::input::dispatch::unselect_all(
                 &state.platform,
@@ -659,7 +659,7 @@ fn keep_modes(state: &mut AppState) {
     let input = &mut state.match_state.input;
     match hud(|hud| hud.lock) {
         Some(OrderLock::AttackMove) => {
-            input.queued_order_mode = crate::app::types::OrderMode::AttackMove;
+            input.queued_order_mode = crate::sim::seat_cursor::OrderMode::AttackMove;
         }
         Some(OrderLock::ForceFire) => input.touch_force_fire = true,
         None => {}
@@ -903,7 +903,7 @@ fn snapshot(state: &mut AppState) -> Value {
         "menu": presentation.in_game_menu.is_open(),
         "aim": aim,
         "orderLock": lock,
-        "attackMove": input.queued_order_mode == crate::app::types::OrderMode::AttackMove,
+        "attackMove": input.queued_order_mode == crate::sim::seat_cursor::OrderMode::AttackMove,
         "forceFire": input.touch_force_fire,
         "repair": presentation.sidebar_gadget_state.repair_mode_on,
         "sell": presentation.sidebar_gadget_state.sell_mode_on,
