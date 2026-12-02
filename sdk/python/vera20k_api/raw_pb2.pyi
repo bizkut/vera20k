@@ -885,7 +885,7 @@ class RequestAction(_message.Message):
     def __init__(self, actions: _Optional[_Iterable[_Union[Action, _Mapping]]] = ...) -> None: ...
 
 class Action(_message.Message):
-    __slots__ = ("action_id", "order", "cheer", "resign", "diplomacy", "chat", "smart")
+    __slots__ = ("action_id", "order", "cheer", "resign", "diplomacy", "chat", "smart", "selection")
     ACTION_ID_FIELD_NUMBER: _ClassVar[int]
     ORDER_FIELD_NUMBER: _ClassVar[int]
     CHEER_FIELD_NUMBER: _ClassVar[int]
@@ -893,6 +893,7 @@ class Action(_message.Message):
     DIPLOMACY_FIELD_NUMBER: _ClassVar[int]
     CHAT_FIELD_NUMBER: _ClassVar[int]
     SMART_FIELD_NUMBER: _ClassVar[int]
+    SELECTION_FIELD_NUMBER: _ClassVar[int]
     action_id: int
     order: ActionRawOrder
     cheer: ActionCheer
@@ -900,7 +901,36 @@ class Action(_message.Message):
     diplomacy: ActionDiplomacy
     chat: ActionChat
     smart: ActionSmart
-    def __init__(self, action_id: _Optional[int] = ..., order: _Optional[_Union[ActionRawOrder, _Mapping]] = ..., cheer: _Optional[_Union[ActionCheer, _Mapping]] = ..., resign: _Optional[_Union[ActionResign, _Mapping]] = ..., diplomacy: _Optional[_Union[ActionDiplomacy, _Mapping]] = ..., chat: _Optional[_Union[ActionChat, _Mapping]] = ..., smart: _Optional[_Union[ActionSmart, _Mapping]] = ...) -> None: ...
+    selection: ActionSelection
+    def __init__(self, action_id: _Optional[int] = ..., order: _Optional[_Union[ActionRawOrder, _Mapping]] = ..., cheer: _Optional[_Union[ActionCheer, _Mapping]] = ..., resign: _Optional[_Union[ActionResign, _Mapping]] = ..., diplomacy: _Optional[_Union[ActionDiplomacy, _Mapping]] = ..., chat: _Optional[_Union[ActionChat, _Mapping]] = ..., smart: _Optional[_Union[ActionSmart, _Mapping]] = ..., selection: _Optional[_Union[ActionSelection, _Mapping]] = ...) -> None: ...
+
+class ActionSelection(_message.Message):
+    __slots__ = ("kind", "unit_tags", "additive")
+    class Kind(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+        __slots__ = ()
+        KIND_UNSPECIFIED: _ClassVar[ActionSelection.Kind]
+        KIND_TAGS: _ClassVar[ActionSelection.Kind]
+        KIND_TYPE: _ClassVar[ActionSelection.Kind]
+        KIND_COMBATANTS: _ClassVar[ActionSelection.Kind]
+        KIND_NEXT: _ClassVar[ActionSelection.Kind]
+        KIND_PREVIOUS: _ClassVar[ActionSelection.Kind]
+        KIND_HEALTH: _ClassVar[ActionSelection.Kind]
+        KIND_VETERANCY: _ClassVar[ActionSelection.Kind]
+    KIND_UNSPECIFIED: ActionSelection.Kind
+    KIND_TAGS: ActionSelection.Kind
+    KIND_TYPE: ActionSelection.Kind
+    KIND_COMBATANTS: ActionSelection.Kind
+    KIND_NEXT: ActionSelection.Kind
+    KIND_PREVIOUS: ActionSelection.Kind
+    KIND_HEALTH: ActionSelection.Kind
+    KIND_VETERANCY: ActionSelection.Kind
+    KIND_FIELD_NUMBER: _ClassVar[int]
+    UNIT_TAGS_FIELD_NUMBER: _ClassVar[int]
+    ADDITIVE_FIELD_NUMBER: _ClassVar[int]
+    kind: ActionSelection.Kind
+    unit_tags: _containers.RepeatedScalarFieldContainer[int]
+    additive: bool
+    def __init__(self, kind: _Optional[_Union[ActionSelection.Kind, str]] = ..., unit_tags: _Optional[_Iterable[int]] = ..., additive: _Optional[bool] = ...) -> None: ...
 
 class ActionRawOrder(_message.Message):
     __slots__ = ("command", "cell", "unit_tag", "type", "factory_kind", "unit_tags")

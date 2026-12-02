@@ -11,7 +11,7 @@ use crate::map::entities::EntityCategory;
 use crate::map::houses::HouseColorMap;
 use crate::map::lighting::CellLightGrid;
 use crate::render::batch::{BatchRenderer, DepthAxis, InstanceBufferPool};
-use crate::render::locomotor_visual::screen_position;
+use crate::sim::visual_position::screen_position;
 use crate::render::sprite_atlas::{
     ShpPaletteContext, ShpSpriteKey, anim_remap_color, build_sprite_atlas,
     collect_anim_remap_base_keys,

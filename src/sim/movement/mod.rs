@@ -7,7 +7,7 @@
 //!
 //! ## Coordinate update
 //! Movement advances `rx`/`ry`/`sub_x`/`sub_y` only. Screen position is not
-//! stored and not written here — `render::locomotor_visual::screen_position`
+//! stored and not written here — `sim::visual_position::screen_position`
 //! derives it from these leptons on read, which is what gives smooth sub-cell
 //! movement without render interpolation.
 //!

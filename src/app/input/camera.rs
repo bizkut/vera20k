@@ -3054,7 +3054,7 @@ mod tests {
     }
 
     /// Where the production entity path draws a ground unit standing on a cell.
-    /// `render::locomotor_visual::ground_screen_position` forwards straight to
+    /// `sim::visual_position::ground_screen_position` forwards straight to
     /// this, so it is the same projection a real unit gets.
     fn entity_world_point(rx: u16, ry: u16, z: u8) -> (f32, f32) {
         use crate::util::lepton::{CELL_CENTER_LEPTON, lepton_to_screen};

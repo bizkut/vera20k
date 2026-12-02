@@ -11,49 +11,26 @@
 //! same table. Each effect keeps the point its draw is tested at, so a draw
 //! passes an effect off the view by before asking its store.
 
-use crate::app::presentation::frame::{ObjectRecord, PresentationFrame};
+use crate::app::presentation::frame::PresentationFrame;
 use crate::app::presentation::instances::{AnimDrawPoint, anim_screen_point};
-use crate::map::entities::EntityCategory;
 use crate::sim::particles::DisplayParticlePlace;
 use crate::sim::world::Simulation;
 use crate::sim::world::display_layers::DisplayLayer;
 use crate::util::lookup_hash::LookupMap;
 
-/// Where a record draws and is picked, in world screen pixels: the column
-/// from its body down to anything it draws below it. The object loop's
-/// pass-by (`instances::PassByWindow`) and the cursor pick's pre-filter
-/// (`entity_pick`) read it.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct ScreenSpan {
-    pub x: f32,
-    pub top: f32,
-    pub bottom: f32,
-}
+pub(crate) use crate::sim::seat_pick::ScreenSpan;
 
-impl ScreenSpan {
-    pub(crate) fn of(record: &ObjectRecord) -> Self {
-        // `RenderPose::read` took this point from
-        // `locomotor_visual::screen_position`, where every visitor culls
-        // from. An IonBlast lifts the point infantry are drawn at and every
-        // object is picked at by `visual_lift`, which may be negative.
-        let [x, y] = record.pose.screen;
-        let lifted = y - record.pose.visual_lift;
-        let (top, bottom) = (y.min(lifted), y.max(lifted));
-        if record.category() != EntityCategory::Aircraft {
-            return Self { x, top, bottom };
-        }
-        // An aircraft's shadow lies on the ground straight below it
-        // (`aircraft_shadow::pose`), a rocket's lower again by its height:
-        // never past twice the body's height above its Z = 0 point.
-        let [world_x, world_y] =
-            crate::sim::movement::ground_pose::position_world_xy(&record.position);
-        let (_, ground) = crate::util::lepton::absolute_leptons_to_screen(world_x, world_y, 0);
-        Self {
-            x,
-            top: top.min(ground),
-            bottom: bottom.max(2.0 * ground - y),
-        }
-    }
+pub(crate) fn span_of_record(
+    record: &crate::app::presentation::frame::ObjectRecord,
+) -> ScreenSpan {
+    let [x, y] = record.pose.screen;
+    ScreenSpan::of_record(
+        x,
+        y,
+        record.pose.visual_lift,
+        record.category(),
+        &record.position,
+    )
 }
 
 /// A Display member the object loop draws.

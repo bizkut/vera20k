@@ -281,7 +281,7 @@ pub(crate) struct MatchInputState {
     /// VERA primary rotation: the factory groups that take turns.
     pub(crate) primary_rotation: super::primary_rotation::PrimaryRotationState,
     pub(crate) category_navigation:
-        crate::app::input::dispatch::selection_navigation::CategoryNavigation,
+        crate::sim::seat_selection::CategoryNavigation,
     /// Android: when this match's one-shot touch-chat hint is due; `None`
     /// until the first network frame arms it. Presentation only.
     #[cfg(target_os = "android")]

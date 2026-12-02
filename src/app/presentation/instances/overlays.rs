@@ -305,7 +305,7 @@ pub(crate) fn anim_screen_point(
     let anim_coord = frame.anim_coord(id)?;
     let (center_x, mut center_y, rx, ry, _, mut lift_px) = anim_world_render_coords(anim_coord);
     if let Some(building) = anim.building_slot().and_then(|(id, _)| frame.object(id)) {
-        let correction = crate::render::locomotor_visual::building_terrain_correction(i32::from(
+        let correction = crate::sim::visual_position::building_terrain_correction(i32::from(
             building.position.z() as i8,
         ));
         center_y -= correction as f32;
@@ -1035,7 +1035,7 @@ fn build_cell_overlay_bodies(input: &CellOverlayInputs<'_>, bodies: &mut Vec<sup
         // Walls are owned objects, not scenery: translucent fog keeps terrain,
         // ore and trees visible but must not expose unseen wall lines.
         if overlay_flags.is_some_and(|flags| flags.wall)
-            && super::helpers::translucent_fog_conceals_cell(
+            && crate::sim::seat_pick::translucent_fog_conceals_cell(
                 input.viewer,
                 input.fog,
                 entry.rx,

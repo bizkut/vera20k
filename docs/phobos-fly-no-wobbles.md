@@ -29,7 +29,7 @@ repeated key on a ground type is ignored here too.
 - `rules/phobos_fly_wobble.rs` — the resolution ladder the hook performs.
 - `rules/object_type.rs` — the per-type value, read for `AircraftTypes`.
 - `rules/ruleset.rs` — the `[AudioVisual]` value and `fly_no_wobbles_for`.
-- `render/locomotor_visual.rs` — `fly_draw_point_y`, whose first gate is that
+- `src/sim/visual_position.rs` — `fly_draw_point_y`, whose first gate is that
   branch.
 - `app/presentation/instances/units.rs` — resolves the value where the aircraft
   body point adds the `Draw_Point` delta.

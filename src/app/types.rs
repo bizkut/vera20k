@@ -12,6 +12,7 @@
 use crate::util::time::{Duration, Instant};
 
 use winit::keyboard::KeyCode;
+use crate::sim::seat_selection::{CategoryNavigationKind, TypeSelectOutcome};
 
 /// Background clear color — black, matching the shroud/fog of war in RA2.
 /// Areas outside the isometric terrain diamond are not visible in the original game.
@@ -46,6 +47,13 @@ pub(crate) struct TypeSelectInputState {
     pub(crate) last_outcome: Option<TypeSelectOutcome>,
 }
 
+fn navigation_mode(kind: CategoryNavigationKind) -> SelectionNavigationMode {
+    match kind {
+        CategoryNavigationKind::Health => SelectionNavigationMode::Health,
+        CategoryNavigationKind::Veterancy => SelectionNavigationMode::Veterancy,
+    }
+}
+
 /// Shared native B0FE54 mode; ordinary selection clears it (731D00).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 enum SelectionNavigationMode {
@@ -55,23 +63,6 @@ enum SelectionNavigationMode {
     Type,
     Health,
     Veterancy,
-}
-
-/// Health733380 and Veterancy7336C0 share a retained source vector but keep
-/// independent last categories and restore distinct selection modes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CategoryNavigationKind {
-    Health,
-    Veterancy,
-}
-
-impl CategoryNavigationKind {
-    fn selection_mode(self) -> SelectionNavigationMode {
-        match self {
-            Self::Health => SelectionNavigationMode::Health,
-            Self::Veterancy => SelectionNavigationMode::Veterancy,
-        }
-    }
 }
 
 impl TypeSelectInputState {
@@ -156,7 +147,7 @@ impl TypeSelectInputState {
     }
 
     pub(crate) fn category_navigation_continues(&self, kind: CategoryNavigationKind) -> bool {
-        self.selection_mode == kind.selection_mode()
+        self.selection_mode == navigation_mode(kind)
     }
 
     /// Read-only capture projection of the existing native mode/scope owner.
@@ -186,25 +177,7 @@ impl TypeSelectInputState {
         self.note_successful_selection_mutation(false);
         self.last_outcome = None;
         if has_candidates {
-            self.selection_mode = kind.selection_mode();
-        }
-    }
-}
-
-/// Localized HUD outcomes emitted by the native TypeSelect action.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TypeSelectOutcome {
-    Empty,
-    Map,
-    Screen,
-}
-
-impl TypeSelectOutcome {
-    pub(crate) const fn csf_key(self) -> &'static str {
-        match self {
-            Self::Empty => "MSG:NothingSelected",
-            Self::Map => "MSG:SelAcrossMap",
-            Self::Screen => "MSG:SelAcrossScreen",
+            self.selection_mode = navigation_mode(kind);
         }
     }
 }

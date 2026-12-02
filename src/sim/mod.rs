@@ -69,6 +69,9 @@ pub mod seat_click_mobile;
 pub mod seat_formation;
 pub mod seat_building;
 pub mod seat_interface;
+pub mod seat_pick;
+pub mod seat_selection;
+pub mod visual_position;
 pub mod control_authority;
 pub(crate) mod conversion_health;
 pub mod crates; // scenario-start crate placement (Post_Map_Init step 3)

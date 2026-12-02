@@ -63,7 +63,7 @@ fn fly_bank_direction(
 
 impl RenderPose {
     pub(crate) fn read(entity: &GameEntity, frame: u32) -> Self {
-        let (x, y) = crate::render::locomotor_visual::screen_position(entity);
+        let (x, y) = crate::sim::visual_position::screen_position(entity);
         let body = body_draw_facing(entity, frame);
         Self {
             screen: [x, y],

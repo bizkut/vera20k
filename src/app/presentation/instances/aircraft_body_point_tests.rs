@@ -74,7 +74,7 @@ fn retail_harrier_move_bobs_only_its_body_at_the_committed_draw_frame() {
         } else {
             0
         };
-        let (x, y) = crate::render::locomotor_visual::screen_position(entity);
+        let (x, y) = crate::sim::visual_position::screen_position(entity);
         let anchor = [x + 0.25, y - 0.5];
         let hash = sim.state_hash();
         // Both stable and posed body paths consume this point before bounds
@@ -96,7 +96,7 @@ fn retail_harrier_move_bobs_only_its_body_at_the_committed_draw_frame() {
             "phase{phase}, height{height}"
         );
         assert_eq!(
-            crate::render::locomotor_visual::screen_position(entity),
+            crate::sim::visual_position::screen_position(entity),
             (x, y)
         );
         assert_eq!(

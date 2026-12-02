@@ -1484,7 +1484,7 @@ A LAN match starts from its measured response time instead (`initial_multiplayer
 
 ### Phase 5 as built so far
 
-Protocol 0.9 begins E10 with tactical cursor actions and context clicks. Core's
+Protocol 0.9 began E10 with tactical cursor actions and context clicks. Core's
 seat-facing click and cursor decisions accept a named-house `ControlProjection`
 and explicit selection. The windowed client supplies its picked object, keys
 and order mode, then schedules the resulting commands and plays the existing
@@ -1493,9 +1493,45 @@ the same decisions. The API checks selection ownership and target visibility;
 an unreadable target can be treated as a cell only when the caller supplies
 its last known cell.
 
-Picking, selection policy, control groups, order-mode state, Planning Mode
-builders, sidebar, camera and radar remain later seat-interface chains. The
-client still owns frame and screen picking, scheduling and presentation.
+Protocol 0.10 adds picking and selection policy. `sim::seat_pick` owns the
+point pick (`Tactical::PickObjectAtScreenPoint @ 0x006DA380`,
+`DisplayClass::ProcessClickCoords @ 0x00692300`), the band-box rule
+(`Tactical::Select_These @ 0x006DA5C0`), the visibility and selectability
+gates, and `ScreenSpan`, computed from simulation state for a headless seat or
+taken from the client's presentation frame. The screen projection
+(`visual_position`, formerly `render::locomotor_visual`) moved into core for
+that span. `sim::seat_selection` owns point, band, Shift, type select,
+Next/Previous, combatants, and health and veterancy navigation, plus the
+native Select/Unselect_All insertion order (`ObjectClass::Select @
+0x005F4520`, `0x0048DC90`, `0x00637840`). The windowed client's dispatch
+supplies its encounter order and spans, then keeps scheduling, voices, camera,
+sidebar feedback and redraws. Selection remains the simulation's: every path
+still ends in the same `Command::Select`, so nothing is duplicated.
+
+The API's `selection` action exposes the non-spatial actions: `KIND_TAGS`
+replace/add, `KIND_TYPE`, `KIND_COMBATANTS`, `KIND_NEXT`, `KIND_PREVIOUS`,
+`KIND_HEALTH` and `KIND_VETERANCY`. `RequestJoinGame.interface` carries
+`raw_affects_selection`; with it the admitted units of the last raw order of a
+batch are selected, as if boxed. Each seat owns its selection in the core seat
+interface (`sim::seat_selection::SeatSelection`): membership is validated
+against the seat's control on every read, so a dead, captured or changed-owner
+object drops out. API selection is never a `Command::Select`, never enters the
+frame or replay command lists or the state hash, and never changes the shared
+simulation's local selected byte; the per-seat interface track keeps the
+`ActionSelection` entry. The windowed client keeps its local ledger and
+`Command::Select` adapter unchanged. The seat's visibility and ownership checks
+apply. A headless seat has no camera yet, so the screen stage of type,
+combatant and category selection covers the whole map until the camera chain.
+
+Control groups, order-mode state, Planning Mode builders, sidebar, camera and
+radar remain later seat-interface chains. The client still owns input capture,
+frame and screen projection, scheduling and presentation. Residuals: a
+headless seat orders its selection membership by entity-store order because
+the simulation holds only the selected bit (the windowed client passes its
+native ledger order); result codes for a navigation with no candidate are
+`INVALID_TARGET`, where the windowed game simply does nothing; the pick's
+`IsVeinhole` anchor residual and the 32-pixel building registration margin are
+unchanged from finding 6.
 
 ## Risks
 
@@ -1541,6 +1577,7 @@ client still owns frame and screen picking, scheduling and presentation.
 | Version | Date | Change |
 | --- | --- | --- |
 | 0.13.0 | 2026-12-02 | Phase 5 begins: seat-specific tactical cursor and click decisions, `cursor_action` and `smart`. |
+| 0.14.0 | 2026-12-02 | Phase 5 continues: picking and selection policy in core, the client switched, the non-spatial selection actions and `raw_affects_selection`, and the recorded selection parity. |
 | 0.12.0 | 2026-12-02 | Two-process LAN recordings verified through the per-seat exchange; recorded admission and send-time limits distinguished. |
 | 0.1.0 | 2026-11-30 | First draft |
 | 0.2.0 | 2026-11-30 | After review against the code and the references. Added Findings. Lockstep topology for several seats. The decision barrier and the frame table. Roles and limits on the listener. The `screen` class and side-channel rules. Planning Mode, diplomacy, beacons, chat and resign taken out of the order table. Debug through recorded host actions. Results apart from score rows. Seeded reset apart from checkpoints. Replay labels and the interface track. Spatial conventions and bundles. Profiles enforced by the game. Converter contract. The listener in every desktop build. Corrected paths, visibilities and game-speed rows |

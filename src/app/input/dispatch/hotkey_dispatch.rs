@@ -474,7 +474,7 @@ fn dispatch_retail_hotkey(
             process_assets,
             &mut audio.sfx_player,
             persistence,
-            crate::app::types::CategoryNavigationKind::Health,
+            crate::sim::seat_selection::CategoryNavigationKind::Health,
         ),
         HotkeyCommand::CombatantSelect => selection_navigation::execute_combatant_selection(
             platform,
@@ -804,7 +804,7 @@ fn dispatch_retail_hotkey(
             process_assets,
             &mut audio.sfx_player,
             persistence,
-            crate::app::types::CategoryNavigationKind::Veterancy,
+            crate::sim::seat_selection::CategoryNavigationKind::Veterancy,
         ),
         HotkeyCommand::ToggleAlliance => {
             crate::app::input::diplomacy::toggle_alliance_hotkey(frontend, match_state)

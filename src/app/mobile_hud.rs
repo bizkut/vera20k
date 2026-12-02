@@ -585,12 +585,11 @@ fn select_all_type(state: &mut AppState, type_name: &str) {
                 .resolve(entity.type_ref())
                 .eq_ignore_ascii_case(type_name)
                 && control.can_select(entity.owner())
-                && crate::app::input::entity_pick::is_local_player_selectable_object(
-                    sim.interner(),
-                    &control,
-                    rules,
-                    entity,
-                )
+                && sim.session().current_house().is_some_and(|viewer| {
+                    crate::sim::seat_pick::is_seat_selectable_object(
+                        sim, viewer, &control, rules, entity,
+                    )
+                })
         })
         .map(|entity| entity.stable_id())
         .collect();

@@ -212,7 +212,7 @@ fn frozen_building_pieces(
         location.y.wrapping_sub(128),
         location.z,
     );
-    let correction = crate::render::locomotor_visual::building_terrain_correction(frozen.level);
+    let correction = crate::sim::visual_position::building_terrain_correction(frozen.level);
     let y = y - correction as f32;
     let lift = crate::util::native_x87::adjust_for_z_standard(location.z) + correction;
     let depth = super::compute_sprite_depth_params_lifted(

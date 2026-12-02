@@ -688,13 +688,13 @@ fn building_placement_projection_reads_actual_issuer_and_independent_saved_targe
 fn selection_scope_projection_and_hud_rows_serialize_and_charge_samples() {
     let mut scope = crate::app::types::TypeSelectInputState::default();
     let navigation =
-        crate::app::input::dispatch::selection_navigation::CategoryNavigation::default();
+        crate::sim::seat_selection::CategoryNavigation::default();
     assert_eq!(
         serde_json::to_value(MapSelectionScopeObservation::capture(&scope, &navigation)).unwrap(),
         json!({"mode": "ordinary", "across_map": false, "last_outcome_key": null,
             "retained_navigation": [], "health_category": -1, "veterancy_category": -1})
     );
-    scope.finish_tap(crate::app::types::TypeSelectOutcome::Map, true);
+    scope.finish_tap(crate::sim::seat_selection::TypeSelectOutcome::Map, true);
     let mut observed_scope = MapSelectionScopeObservation::capture(&scope, &navigation);
     // The sample limit counts every retained entry, including duplicates
     // that native733160 erases one at a time.

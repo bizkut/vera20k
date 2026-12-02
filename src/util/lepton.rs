@@ -351,7 +351,7 @@ pub(crate) fn absolute_lepton_axis(cell: u16, sub_cell: SimFixed) -> i32 {
 /// `BuildingClass` its own render-coordinate virtual which takes half a cell off
 /// both axes, moving its anchor back onto the tile row of its north-west
 /// footprint cell. That shift is owned by
-/// `render::locomotor_visual::BUILDING_ART_LIFT_PX`, not by this function —
+/// `sim::visual_position::BUILDING_ART_LIFT_PX`, not by this function —
 /// every other consumer here wants the plain projection.
 pub fn lepton_to_screen_exact_z(
     rx: u16,

@@ -35,7 +35,7 @@ fn spawn_mobile(store: &mut EntityStore, sid: u64, rx: u16, ry: u16, owner: &str
 
 /// Where an entity in `store` is drawn — the same answer the picking code gets.
 fn screen_of(store: &EntityStore, sid: u64) -> (f32, f32) {
-    crate::render::locomotor_visual::screen_position(store.get(sid).expect("entity"))
+    crate::sim::visual_position::screen_position(store.get(sid).expect("entity"))
 }
 
 fn encounter_order(store: &EntityStore) -> Vec<u64> {
@@ -167,7 +167,7 @@ fn box_over_two(
     store: &EntityStore,
     a: u64,
     b: u64,
-) -> Option<crate::app::input::entity_pick::SelectionMutation> {
+) -> Option<crate::sim::seat_selection::SelectionMutation> {
     let (ax, ay) = screen_of(store, a);
     let (bx, by) = screen_of(store, b);
     compute_box_selection_snapshot(
@@ -351,7 +351,7 @@ fn test_hover_target_distinguishes_friendly_and_enemy_categories() {
     sim.entities_mut_for_test().insert(friendly);
     sim.resubmit_entity_display_for_test(10);
     let (friendly_sx, friendly_sy) =
-        crate::render::locomotor_visual::screen_position(sim.entities().get(10).expect("friendly"));
+        crate::sim::visual_position::screen_position(sim.entities().get(10).expect("friendly"));
 
     let mut enemy = GameEntity::new_at_frame_zero_for_test(
         11,
@@ -371,7 +371,7 @@ fn test_hover_target_distinguishes_friendly_and_enemy_categories() {
     sim.entities_mut_for_test().insert(enemy);
     sim.resubmit_entity_display_for_test(11);
     let (enemy_sx, enemy_sy) =
-        crate::render::locomotor_visual::screen_position(sim.entities().get(11).expect("enemy"));
+        crate::sim::visual_position::screen_position(sim.entities().get(11).expect("enemy"));
     // This test classifies the two objects on open terrain. Reveal the actual
     // clicked cells, including the building anchor's projection, before the
     // shared ProcessClickCoords gate. Shroud rejection is tested separately.

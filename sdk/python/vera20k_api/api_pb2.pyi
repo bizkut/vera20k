@@ -360,10 +360,18 @@ class ResponseCreateGame(_message.Message):
     def __init__(self, error: _Optional[_Union[ResponseCreateGame.Error, str]] = ..., error_details: _Optional[str] = ..., seat_tokens: _Optional[_Iterable[str]] = ..., topology: _Optional[_Union[Topology, str]] = ..., random_seed: _Optional[int] = ..., observer_token: _Optional[str] = ...) -> None: ...
 
 class RequestJoinGame(_message.Message):
-    __slots__ = ("seat_token",)
+    __slots__ = ("seat_token", "interface")
     SEAT_TOKEN_FIELD_NUMBER: _ClassVar[int]
+    INTERFACE_FIELD_NUMBER: _ClassVar[int]
     seat_token: str
-    def __init__(self, seat_token: _Optional[str] = ...) -> None: ...
+    interface: InterfaceOptions
+    def __init__(self, seat_token: _Optional[str] = ..., interface: _Optional[_Union[InterfaceOptions, _Mapping]] = ...) -> None: ...
+
+class InterfaceOptions(_message.Message):
+    __slots__ = ("raw_affects_selection",)
+    RAW_AFFECTS_SELECTION_FIELD_NUMBER: _ClassVar[int]
+    raw_affects_selection: bool
+    def __init__(self, raw_affects_selection: _Optional[bool] = ...) -> None: ...
 
 class ResponseJoinGame(_message.Message):
     __slots__ = ("error", "error_details", "player_id", "observer")

@@ -273,7 +273,7 @@ pub(crate) fn preview_screen_point(
     );
     let (sx, sy) = crate::util::lepton::absolute_leptons_to_screen(center.x, center.y, center.z);
     let correction =
-        crate::render::locomotor_visual::building_terrain_correction(i32::from(level as i8));
+        crate::sim::visual_position::building_terrain_correction(i32::from(level as i8));
     Some((
         sx + offset[0] as f32,
         sy + offset[1] as f32 - correction as f32,

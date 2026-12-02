@@ -71,7 +71,7 @@ fn recorded_client_clicks() {
         }
         let sim = &scene.runtime.simulation;
         let control = if named {
-            ControlProjection::for_seat(sim.session(), sim.houses(), owner, Some(0)).unwrap()
+            ControlProjection::for_seat(sim.session(), sim.houses(), owner, None).unwrap()
         } else {
             sim.control_projection()
         };
@@ -152,6 +152,218 @@ fn recorded_client_clicks() {
                     row["name"]
                 );
             }
+        }
+    }
+}
+
+/// Selection policy recorded from the origin/main client over the same LAN
+/// world: point, Shift add/remove, band (including an empty box), type select,
+/// Next/Previous wrap, combatants, health and veterancy. Each case's expected
+/// list is the ordered `Command::Select` the client's ledger would send.
+#[test]
+fn recorded_client_selection_matches_each_named_seat() {
+    crate::test_fixture::on_game_stack(recorded_client_selection);
+}
+
+fn recorded_client_selection() {
+    let Some((retail, _)) = crate::rules::retail_ini_fixture::retail_assets() else {
+        return;
+    };
+    let corpus: serde_json::Value =
+        serde_json::from_str(include_str!("seat_selection_parity_corpus.json")).unwrap();
+    let mut replay: crate::sim::replay::ReplayLog =
+        serde_json::from_value(corpus["replay"].clone()).unwrap();
+    let startup = replay.startup.take().expect("recorded launch");
+    let mut scene =
+        crate::headless_scenario::load_replay_start(&retail, &replay.header.map_name, &startup)
+            .unwrap();
+    scene.runtime.simulation.prepare_for_play();
+    crate::sim::replay::ReplayRunner::run_runtime(
+        &mut scene.runtime,
+        &replay,
+        crate::headless_scenario::SIM_TICK_MS,
+    )
+    .unwrap();
+    let owner = scene.runtime.simulation.session().current_house().unwrap();
+    let other = scene
+        .runtime
+        .simulation
+        .houses()
+        .order()
+        .iter()
+        .copied()
+        .find(|&house| {
+            house != owner
+                && scene
+                    .runtime
+                    .simulation
+                    .houses()
+                    .get(&house)
+                    .is_some_and(|state| state.is_human())
+        })
+        .expect("recorded opponent");
+    let rules = &scene.runtime.resources.rules;
+    for named in [false, true] {
+        if named {
+            scene
+                .runtime
+                .simulation
+                .session_mut_for_test()
+                .set_current_house_for_test(Some(other));
+        }
+        let sim = &scene.runtime.simulation;
+        let control = if named {
+            ControlProjection::for_seat(sim.session(), sim.houses(), owner, None).unwrap()
+        } else {
+            sim.control_projection()
+        };
+        let owner_name = sim.interner().resolve(owner);
+        let seat_world = crate::sim::seat_pick::SeatWorld::new(sim, Some(rules), control.clone());
+        let screen_order: Vec<u64> = sim
+            .display_draw_order(Some(rules))
+            .into_iter()
+            .map(|(_, id)| id)
+            .filter(|id| sim.entities().get(*id).is_some())
+            .collect();
+        let map_order = crate::sim::seat_selection::map_entity_creation_order(sim.entities());
+        let playfield = sim.playfield_bounds().is_some();
+        for row in corpus["cases"].as_array().unwrap() {
+            let input = &row["input"];
+            let selected: Vec<u64> =
+                serde_json::from_value(row["input"]["selected"].clone()).unwrap_or_default();
+            let mutation = match input["kind"].as_str().unwrap() {
+                "point" => {
+                    crate::sim::seat_selection::compute_click_selection_snapshot_with_playfield(
+                        seat_world,
+                        &screen_order,
+                        &selected,
+                        Some(sim.fog()),
+                        Some(owner_name),
+                        input["x"].as_f64().unwrap() as f32,
+                        input["y"].as_f64().unwrap() as f32,
+                        input["shift"].as_bool().unwrap_or(false),
+                        Some(rules),
+                        Some(sim.interner()),
+                        playfield,
+                        sim.resolved_terrain(),
+                    )
+                    .unwrap_or_default()
+                }
+                "band" => {
+                    crate::sim::seat_selection::compute_box_selection_snapshot_with_playfield(
+                        seat_world,
+                        &screen_order,
+                        &screen_order,
+                        &selected,
+                        Some((sim.fog(), sim.house_alliances().as_map())),
+                        Some(owner_name),
+                        input["min_x"].as_f64().unwrap() as f32,
+                        input["min_y"].as_f64().unwrap() as f32,
+                        input["max_x"].as_f64().unwrap() as f32,
+                        input["max_y"].as_f64().unwrap() as f32,
+                        input["shift"].as_bool().unwrap_or(false),
+                        Some(rules),
+                        Some(sim.houses()),
+                        Some(sim.interner()),
+                        playfield,
+                    )
+                    .unwrap_or_default()
+                }
+                "type" => {
+                    crate::sim::seat_selection::compute_type_select_tap_with_playfield(
+                        seat_world,
+                        &screen_order,
+                        &map_order,
+                        &selected,
+                        Some((sim.fog(), sim.house_alliances().as_map())),
+                        Some(owner_name),
+                        Some(rules),
+                        Some(sim.interner()),
+                        input["across_map"].as_bool().unwrap_or(false),
+                        playfield,
+                    )
+                    .mutation
+                }
+                "next" | "previous" => {
+                    let direction = if input["kind"] == "next" {
+                        crate::sim::seat_selection::ObjectDirection::Next
+                    } else {
+                        crate::sim::seat_selection::ObjectDirection::Previous
+                    };
+                    let next = crate::sim::seat_selection::next_object(
+                        sim,
+                        owner,
+                        Some(rules),
+                        &control,
+                        selected.first().copied(),
+                        direction,
+                    );
+                    crate::sim::seat_selection::SelectionMutation {
+                        clear: true,
+                        select: next.into_iter().collect(),
+                        ..Default::default()
+                    }
+                }
+                "combatants" => {
+                    crate::sim::seat_selection::combatant_selection(
+                        sim,
+                        rules,
+                        &control,
+                        &screen_order,
+                        &map_order,
+                        &selected,
+                        true,
+                        false,
+                    )
+                    .mutation
+                }
+                "health" | "veterancy" => {
+                    let kind = if input["kind"] == "health" {
+                        crate::sim::seat_selection::CategoryNavigationKind::Health
+                    } else {
+                        crate::sim::seat_selection::CategoryNavigationKind::Veterancy
+                    };
+                    let mut navigation = crate::sim::seat_selection::CategoryNavigation::default();
+                    crate::sim::seat_selection::category_selection(
+                        sim,
+                        rules,
+                        &control,
+                        &mut navigation,
+                        kind,
+                        false,
+                        &screen_order,
+                        selected.clone(),
+                        true,
+                    )
+                    .expect("navigation admitted")
+                    .mutation
+                }
+                other => panic!("unknown case {other}"),
+            };
+            let effects = crate::sim::seat_selection::resolve_selection_mutation_for(
+                sim,
+                Some(rules),
+                selected,
+                None,
+                false,
+                false,
+                Some(owner),
+                Some(&control),
+                &mutation,
+            );
+            let expected_ids: Vec<u64> =
+                serde_json::from_value(row["expected"]["entity_ids"].clone()).unwrap();
+            assert_eq!(
+                effects.ordered, expected_ids,
+                "{} named={named}",
+                row["name"]
+            );
+            assert_eq!(
+                !mutation.clear,
+                row["expected"]["additive"].as_bool().unwrap(),
+                "{} named={named}",
+                row["name"]
+            );
         }
     }
 }

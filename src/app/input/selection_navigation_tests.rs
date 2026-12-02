@@ -18,8 +18,9 @@ use super::{
     CategoryNavigation, ObjectDirection, category_key, category_selection, combatant_selection,
     entity_navigation_category, navigation_feedback, next_object, selection_navigation_allowed,
 };
-use crate::app::input::{camera, entity_pick};
-use crate::app::types::{CategoryNavigationKind, TypeSelectInputState, TypeSelectOutcome};
+use crate::app::input::camera;
+use crate::app::types::TypeSelectInputState;
+use crate::sim::seat_selection::{CategoryNavigationKind, TypeSelectOutcome};
 use crate::map::entities::EntityCategory;
 use crate::rules::{ini_parser::IniFile, ruleset::RuleSet};
 use crate::sim::combat::Health;
@@ -646,9 +647,10 @@ fn replay_category_history(
                 let result = category_selection(
                     &sim,
                     &rules,
+                    &sim.control_projection(),
                     &mut input.category_navigation,
-                    &input.type_select,
                     kind,
+                    input.type_select.category_navigation_continues(kind),
                     &screen,
                     input.selection_order.clone(),
                     step["key_word"].as_u64().unwrap() & 0x100 == 0,
@@ -750,6 +752,7 @@ fn replay_category_history(
                 let result = combatant_selection(
                     &sim,
                     &rules,
+                    &sim.control_projection(),
                     &screen,
                     &map,
                     &input.selection_order,
@@ -1173,6 +1176,7 @@ fn combatant_native_cleanup_boundaries_reconcile_without_resetting_map_scope() {
             let result = combatant_selection(
                 &sim,
                 &rules,
+                &sim.control_projection(),
                 &screen,
                 &native_map,
                 &input.selection_order,
@@ -1399,6 +1403,7 @@ fn combatant_histories_match_native_membership_scope_follow_and_voice_continuati
             let result = combatant_selection(
                 &sim,
                 &rules,
+                &sim.control_projection(),
                 &screen,
                 &history.map_order,
                 &ordered,
@@ -1947,7 +1952,7 @@ fn next_previous_search_and_candidate_gates_match_original_execution() {
         }
         let (sim, rules) = fixture(&row.inputs, &[]);
         assert_eq!(
-            next_object(&sim, Some(&rules), row.anchor, direction(&row.direction)),
+            next_object(&sim, sim.session().current_house().unwrap(), Some(&rules), &sim.control_projection(), row.anchor, direction(&row.direction)),
             row.candidate,
             "{}: retained display search",
             row.id
@@ -1956,14 +1961,13 @@ fn next_previous_search_and_candidate_gates_match_original_execution() {
         for visit in &row.visits {
             let entity = sim.entities().get(visit.id).unwrap();
             let accepted = match visit.gate.as_str() {
-                "local_gate" => entity_pick::is_local_player_selectable_object(
-                    sim.interner(),
-                    &control,
-                    Some(&rules),
-                    entity,
-                ),
+                "local_gate" => sim.session().current_house().is_some_and(|viewer| {
+                    crate::sim::seat_pick::is_seat_selectable_object(
+                        &sim, viewer, &control, Some(&rules), entity,
+                    )
+                }),
                 "dynamic_gate" => {
-                    entity_pick::selection_dynamic_prefix(
+                    crate::sim::seat_pick::selection_dynamic_prefix(
                         entity,
                         sim.entities(),
                         Some(&rules),
@@ -2032,7 +2036,9 @@ fn execute_histories_match_selection_follow_modes_placement_and_camera() {
             let current = selected_stable_ids_in_order(Some(&sim), Some(&rules), &ordered, pending);
             let candidate = next_object(
                 &sim,
+                sim.session().current_house().unwrap(),
                 Some(&rules),
+                &sim.control_projection(),
                 current.first().copied(),
                 direction(requested),
             );
@@ -2240,7 +2246,9 @@ fn snapshot_restores_singleton_anchor_and_retained_layer_order_for_next_key() {
     let current = selected_stable_ids_in_order(Some(&sim), Some(&rules), &row.selected, false);
     let candidate = next_object(
         &sim,
+        sim.session().current_house().unwrap(),
         Some(&rules),
+        &sim.control_projection(),
         current.first().copied(),
         direction(&row.directions[0]),
     )
@@ -2302,7 +2310,9 @@ fn snapshot_restores_singleton_anchor_and_retained_layer_order_for_next_key() {
     assert_eq!(current, row.steps[0].selected);
     let candidate = next_object(
         &restored,
+        restored.session().current_house().unwrap(),
         Some(&rules),
+        &restored.control_projection(),
         current.first().copied(),
         direction(&row.directions[1]),
     )

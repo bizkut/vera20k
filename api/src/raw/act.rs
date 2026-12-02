@@ -21,10 +21,15 @@ use vera20k_core::sim::ext_modules::client_reads::{self, ClientView};
 use vera20k_core::sim::ext_modules::{check_client_order, client_cell_ref, house_ref, type_ref};
 use vera20k_core::sim::house_diplomacy::{AlliesBoxSwitches, alliance_change_allowed, allies_box};
 use vera20k_core::sim::intern::InternedId;
+use vera20k_core::sim::seat_pick::PickFrame;
+use vera20k_core::sim::seat_selection::{
+    self, CategoryNavigation, CategoryNavigationKind, ObjectDirection, SeatSelection,
+    SelectionMutation,
+};
 use vera20k_core::sim::world::Simulation;
 use vera20k_wasm_ext::{NAME_SUPER_WEAPON, NAME_TECHNO_TYPE, Order, Status};
 
-use super::{Reader, seat_view};
+use super::{Reader, click, seat_view};
 use crate::proto;
 
 /// An action admitted at issue: the commands it becomes for the seat's house.
@@ -37,6 +42,9 @@ pub(crate) struct CheckedAction {
     pub units: Vec<u64>,
     /// The player commands the action becomes, in order.
     pub commands: Vec<Command>,
+    /// An action that is a valid no-op (object navigation with no candidate)
+    /// seals without a command instead of reporting a refusal.
+    pub no_commands_ok: bool,
 }
 
 /// What a failed check answers back, before the action id is attached.
@@ -58,11 +66,34 @@ pub(crate) fn check_actions(
 }
 
 /// Also account for earlier batches staged for this seat's next frame.
+#[cfg(test)]
 pub(crate) fn check_actions_with_staged(
     scenario: &HeadlessScenario,
     seat: u32,
     actions: &[proto::Action],
     staged_commands: usize,
+) -> Result<Vec<CheckedAction>, Vec<proto::ActionResult>> {
+    let mut selection = SeatSelection::default();
+    check_actions_with_options(
+        scenario,
+        seat,
+        actions,
+        staged_commands,
+        false,
+        &mut selection,
+    )
+}
+
+/// [`check_actions_with_staged`] with the seat's `raw_affects_selection`
+/// option: the admitted units of the last raw order become the seat's
+/// selection through `Command::Select`.
+pub(crate) fn check_actions_with_options(
+    scenario: &HeadlessScenario,
+    seat: u32,
+    actions: &[proto::Action],
+    staged_commands: usize,
+    raw_affects_selection: bool,
+    selection: &mut SeatSelection,
 ) -> Result<Vec<CheckedAction>, Vec<proto::ActionResult>> {
     // An empty batch is the no-op (RFC 0002 section 8).
     if actions.is_empty() {
@@ -90,13 +121,18 @@ pub(crate) fn check_actions_with_staged(
         seat,
         house,
     };
-    let mut outcomes: Vec<Result<CheckedAction, proto::ActionResult>> = actions
-        .iter()
-        .map(|action| {
-            check_action(&context, action)
-                .map_err(|(code, details)| result(action.action_id, code, details))
-        })
-        .collect();
+    // Checking never mutates the seat's selection: a refused or rate-limited
+    // batch leaves it exactly as it was. Only a fully admitted batch commits
+    // the draft.
+    let mut draft = selection.clone();
+    let mut outcomes: Vec<Result<CheckedAction, proto::ActionResult>> =
+        Vec::with_capacity(actions.len());
+    for action in actions {
+        outcomes.push(
+            check_action(&context, action, &mut draft)
+                .map_err(|(code, details)| result(action.action_id, code, details)),
+        );
+    }
     if outcomes.iter().any(Result::is_err) {
         return Err(outcomes
             .into_iter()
@@ -109,6 +145,24 @@ pub(crate) fn check_actions_with_staged(
                 Err(failure) => failure,
             })
             .collect());
+    }
+    // RFC 0002 section 8, "Selection": with the option on, the admitted units
+    // of the last raw order become the seat's selection, as if boxed.
+    if raw_affects_selection
+        && let Some(last) = outcomes.iter().rev().find_map(|outcome| {
+            outcome.as_ref().ok().filter(|checked| {
+                !checked.units.is_empty()
+                    && matches!(checked.action.action, Some(proto::action::Action::Order(_)))
+            })
+        })
+    {
+        draft.replace_for(
+            scenario.sim(),
+            house,
+            &click::control(scenario.sim(), seat, house)
+                .expect("the seat has a control projection"),
+            last.units.iter().copied(),
+        );
     }
     // RFC 0002 section 8, "Limits": the batch must fit the frame's command
     // list whole; it is never split.
@@ -130,6 +184,7 @@ pub(crate) fn check_actions_with_staged(
             })
             .collect());
     }
+    *selection = draft;
     Ok(outcomes.drain(..).filter_map(Result::ok).collect())
 }
 
@@ -192,7 +247,11 @@ struct Context<'a> {
     house: InternedId,
 }
 
-fn check_action(context: &Context<'_>, action: &proto::Action) -> Result<CheckedAction, Failure> {
+fn check_action(
+    context: &Context<'_>,
+    action: &proto::Action,
+    selection: &mut SeatSelection,
+) -> Result<CheckedAction, Failure> {
     let Some(kind) = action.action.as_ref() else {
         return Err(failure(
             proto::ActionResultCode::ActionResultInvalidArgument,
@@ -206,6 +265,7 @@ fn check_action(context: &Context<'_>, action: &proto::Action) -> Result<Checked
             action: action.clone(),
             units: Vec::new(),
             commands: vec![Command::Cheer],
+            no_commands_ok: false,
         }),
         // EVENT_DESTRUCT for the command House: the seat's house leaves as
         // a player who aborts (`0x0048CA34`).
@@ -213,10 +273,14 @@ fn check_action(context: &Context<'_>, action: &proto::Action) -> Result<Checked
             action: action.clone(),
             units: Vec::new(),
             commands: vec![Command::Destruct],
+            no_commands_ok: false,
         }),
         proto::action::Action::Diplomacy(diplomacy) => check_diplomacy(context, action, diplomacy),
         proto::action::Action::Smart(smart) => check_smart(context, action, smart),
         proto::action::Action::Order(order) => check_raw_order(context, action, order),
+        proto::action::Action::Selection(choice) => {
+            check_selection(context, action, choice, selection)
+        }
         // The session delivers chat itself, before this check: it is a
         // network message, never a command (RFC 0002 section 19).
         proto::action::Action::Chat(_) => Err(failure(
@@ -261,7 +325,10 @@ fn check_smart(
         },
         click::Target::Object(id) => {
             let cell = context.sim.object_coords_cell(id).ok_or_else(|| {
-                failure(proto::ActionResultCode::ActionResultInvalidTarget, "target is not readable")
+                failure(
+                    proto::ActionResultCode::ActionResultInvalidTarget,
+                    "target is not readable",
+                )
             })?;
             let cell_visible = client_reads::cell_in_sight(&context.view, cell.0, cell.1);
             ClickTarget {
@@ -274,7 +341,10 @@ fn check_smart(
         }
     };
     let control = click::control(context.sim, context.seat, context.house).ok_or_else(|| {
-        failure(proto::ActionResultCode::ActionResultNotParticipant, "the seat has no control projection")
+        failure(
+            proto::ActionResultCode::ActionResultNotParticipant,
+            "the seat has no control projection",
+        )
     })?;
     let keys = smart.modifiers.as_ref();
     let modifiers = ClickModifiers {
@@ -295,6 +365,182 @@ fn check_smart(
         action: action.clone(),
         units: selected,
         commands: resolution.commands,
+        no_commands_ok: false,
+    })
+}
+
+/// `ActionSelection` (RFC 0002 section 12, `ActionUI`): the non-spatial
+/// selection actions. Each is the game's own policy, moved to the core seat
+/// interface, and commits through the one `Command::Select` the windowed game
+/// sends. The spatial `SelectPoint`/`SelectRect` arrive with phase 6.
+fn check_selection(
+    context: &Context<'_>,
+    action: &proto::Action,
+    selection: &proto::ActionSelection,
+    owner: &mut SeatSelection,
+) -> Result<CheckedAction, Failure> {
+    use super::click;
+    use proto::action_selection::Kind;
+
+    let sim = context.sim;
+    let house = context.house;
+    let control = click::control(sim, context.seat, house).ok_or_else(|| {
+        failure(
+            proto::ActionResultCode::ActionResultNotParticipant,
+            "the seat has no control projection",
+        )
+    })?;
+    let current = owner.members(sim, house, &control);
+    let kind = Kind::try_from(selection.kind).map_err(|_| {
+        failure(
+            proto::ActionResultCode::ActionResultInvalidArgument,
+            "the selection action names no kind",
+        )
+    })?;
+    let mutation = match kind {
+        Kind::Unspecified => {
+            return Err(failure(
+                proto::ActionResultCode::ActionResultInvalidArgument,
+                "the selection action names no kind",
+            ));
+        }
+        Kind::Tags => {
+            let units = click::selection(sim, house, &selection.unit_tags).map_err(|reason| {
+                failure(proto::ActionResultCode::ActionResultInvalidArgument, reason)
+            })?;
+            SelectionMutation {
+                clear: !selection.additive,
+                select: units,
+                ..Default::default()
+            }
+        }
+        Kind::Type => {
+            let frame = PickFrame::of_simulation(sim, Some(context.rules));
+            let map_order = seat_selection::map_entity_creation_order(sim.entities());
+            let seat_world = vera20k_core::sim::seat_pick::SeatWorld::new(
+                sim,
+                Some(context.rules),
+                control.clone(),
+            );
+            seat_selection::compute_type_select_tap_with_playfield(
+                seat_world,
+                &frame.order,
+                &map_order,
+                &current,
+                Some((sim.fog(), sim.house_alliances().as_map())),
+                Some(sim.interner().resolve(house)),
+                Some(context.rules),
+                Some(sim.interner()),
+                false,
+                sim.playfield_bounds().is_some(),
+            )
+            .mutation
+        }
+        Kind::Combatants => {
+            if !seat_selection::selection_navigation_allowed_for(sim, house) {
+                return Err(failure(
+                    proto::ActionResultCode::ActionResultNotPermitted,
+                    "a defeated seat gives no combatant selection",
+                ));
+            }
+            let frame = PickFrame::of_simulation(sim, Some(context.rules));
+            let map_order = seat_selection::map_entity_creation_order(sim.entities());
+            seat_selection::combatant_selection(
+                sim,
+                context.rules,
+                &control,
+                &frame.order,
+                &map_order,
+                &current,
+                !selection.additive,
+                false,
+            )
+            .mutation
+        }
+        Kind::Next | Kind::Previous => {
+            // 0x00536610/0x00536A80 have no A8B538 defeat guard: only P,
+            // health and veterancy share it.
+            let direction = if kind == Kind::Next {
+                ObjectDirection::Next
+            } else {
+                ObjectDirection::Previous
+            };
+            let Some(next) = seat_selection::next_object(
+                sim,
+                house,
+                Some(context.rules),
+                &control,
+                current.first().copied(),
+                direction,
+            ) else {
+                // Native N/M with no candidate does nothing: no command.
+                return Ok(CheckedAction {
+                    action: action.clone(),
+                    units: Vec::new(),
+                    commands: Vec::new(),
+                    no_commands_ok: true,
+                });
+            };
+            SelectionMutation {
+                clear: true,
+                select: vec![next],
+                ..Default::default()
+            }
+        }
+        Kind::Health | Kind::Veterancy => {
+            if !seat_selection::selection_navigation_allowed_for(sim, house) {
+                return Err(failure(
+                    proto::ActionResultCode::ActionResultNotPermitted,
+                    "a defeated seat gives no category navigation",
+                ));
+            }
+            let navigation_kind = if kind == Kind::Health {
+                CategoryNavigationKind::Health
+            } else {
+                CategoryNavigationKind::Veterancy
+            };
+            let frame = PickFrame::of_simulation(sim, Some(context.rules));
+            let mut navigation = CategoryNavigation::default();
+            seat_selection::category_selection(
+                sim,
+                context.rules,
+                &control,
+                &mut navigation,
+                navigation_kind,
+                false,
+                &frame.order,
+                current.clone(),
+                !selection.additive,
+            )
+            .ok_or_else(|| {
+                failure(
+                    proto::ActionResultCode::ActionResultNotPermitted,
+                    "the seat cannot navigate its selection now",
+                )
+            })?
+            .mutation
+        }
+    };
+    // Native Select admission and Unselect_All run in the same core resolver
+    // the windowed client calls; the result is this seat's own selection, not
+    // a command and not the shared simulation's local byte.
+    let effects = seat_selection::resolve_selection_mutation_for(
+        sim,
+        Some(context.rules),
+        current,
+        None,
+        false,
+        false,
+        Some(house),
+        Some(&control),
+        &mutation,
+    );
+    owner.replace_for(sim, house, &control, effects.ordered);
+    Ok(CheckedAction {
+        action: action.clone(),
+        units: mutation.select,
+        commands: Vec::new(),
+        no_commands_ok: true,
     })
 }
 
@@ -360,6 +606,7 @@ fn check_diplomacy(
         action: action.clone(),
         units: Vec::new(),
         commands: vec![Command::Ally { house_index }],
+        no_commands_ok: false,
     })
 }
 
@@ -461,6 +708,7 @@ fn check_raw_order(
         action: action.clone(),
         units: checked.units().to_vec(),
         commands,
+        no_commands_ok: false,
     })
 }
 
@@ -969,11 +1217,11 @@ mod tests {
             ledger.stage(check_actions(&scenario, 0, &[cheer(1)]).unwrap(), 0, false);
             let capacity = frame_command_capacity(scenario.sim());
             let actions: Vec<_> = (0..capacity).map(|id| cheer(id as u32 + 2)).collect();
-            let failures = check_actions_with_staged(
-                &scenario, 0, &actions, ledger.staged_command_count(),
-            ).expect_err("the staged command leaves too little room for the batch");
-            assert!(failures.iter().all(|result|
-                result.code == proto::ActionResultCode::ActionResultRateLimited as i32
+            let failures =
+                check_actions_with_staged(&scenario, 0, &actions, ledger.staged_command_count())
+                    .expect_err("the staged command leaves too little room for the batch");
+            assert!(failures.iter().all(
+                |result| result.code == proto::ActionResultCode::ActionResultRateLimited as i32
             ));
         });
     }
@@ -984,7 +1232,10 @@ mod tests {
         fixture::on_game_stack(|| {
             let scenario = fixture::alamo();
             let (_, mcv, (x, y)) = seat_state(&scenario);
-            let point = proto::CellPoint { x: u32::from(x), y: u32::from(y) };
+            let point = proto::CellPoint {
+                x: u32::from(x),
+                y: u32::from(y),
+            };
             let make = |target, fallback_cell| proto::Action {
                 action_id: 1,
                 action: Some(proto::action::Action::Smart(proto::ActionSmart {
@@ -994,12 +1245,16 @@ mod tests {
                     fallback_cell,
                 })),
             };
-            let direct = check(&scenario, make(
-                proto::action_smart::Target::Cell(point.clone()), None,
-            )).expect("the cell is valid");
-            let fallback = check(&scenario, make(
-                proto::action_smart::Target::UnitTag(u64::MAX), Some(point),
-            )).expect("the fallback is valid");
+            let direct = check(
+                &scenario,
+                make(proto::action_smart::Target::Cell(point.clone()), None),
+            )
+            .expect("the cell is valid");
+            let fallback = check(
+                &scenario,
+                make(proto::action_smart::Target::UnitTag(u64::MAX), Some(point)),
+            )
+            .expect("the fallback is valid");
             assert_eq!(direct[0].commands, fallback[0].commands);
             assert_eq!(direct[0].units, fallback[0].units);
         });
@@ -1028,10 +1283,13 @@ mod tests {
                 };
                 let failures = check_actions(&scenario, 0, &[cheer(1), smart])
                     .expect_err("the batch is rejected");
-                assert_eq!(codes(&failures), vec![
-                    proto::ActionResultCode::ActionResultBatchRejected as i32,
-                    expected as i32,
-                ]);
+                assert_eq!(
+                    codes(&failures),
+                    vec![
+                        proto::ActionResultCode::ActionResultBatchRejected as i32,
+                        expected as i32,
+                    ]
+                );
             }
         });
     }
@@ -1558,6 +1816,224 @@ mod tests {
                 )],
                 "a placement with nothing ready is refused"
             );
+        });
+    }
+    fn selection_action(
+        id: u32,
+        kind: proto::action_selection::Kind,
+        tags: &[u64],
+        additive: bool,
+    ) -> proto::Action {
+        proto::Action {
+            action_id: id,
+            action: Some(proto::action::Action::Selection(proto::ActionSelection {
+                kind: kind as i32,
+                unit_tags: tags.to_vec(),
+                additive,
+            })),
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the retail install: set RA2_DIR to the game folder"]
+    fn a_rejected_batch_leaves_the_seats_selection_unchanged() {
+        fixture::on_game_stack(|| {
+            let scenario = fixture::alamo();
+            let (house, mcv, _) = seat_state(&scenario);
+            let second = scenario
+                .sim()
+                .entities()
+                .values_sorted()
+                .find(|entity| entity.owner() == house && entity.stable_id() != mcv)
+                .map(|entity| entity.stable_id())
+                .expect("the seat starts with another unit");
+            let mut selection = SeatSelection::default();
+            use crate::raw::click;
+            selection.replace_for(
+                scenario.sim(),
+                house,
+                &click::control(scenario.sim(), 0, house).unwrap(),
+                [mcv],
+            );
+            let before = selection.ordered().to_vec();
+            let invalid = OrderAction::new(2, 999).units(&[mcv]).proto();
+            let failures = check_actions_with_options(
+                &scenario,
+                0,
+                &[
+                    selection_action(
+                        1,
+                        proto::action_selection::Kind::Tags,
+                        &[second],
+                        false,
+                    ),
+                    invalid,
+                ],
+                0,
+                false,
+                &mut selection,
+            )
+            .expect_err("the invalid row rejects the batch");
+            assert_eq!(
+                failures[0].code,
+                proto::ActionResultCode::ActionResultBatchRejected as i32
+            );
+            assert_eq!(selection.ordered(), before);
+            // Rate-limited: a selection action plus a command that does not
+            // fit the remaining capacity.
+            let limited = check_actions_with_options(
+                &scenario,
+                0,
+                &[
+                    selection_action(
+                        3,
+                        proto::action_selection::Kind::Tags,
+                        &[second],
+                        false,
+                    ),
+                    cheer(4),
+                ],
+                usize::MAX,
+                false,
+                &mut selection,
+            )
+            .expect_err("the batch exceeds the frame");
+            assert_eq!(
+                limited[0].code,
+                proto::ActionResultCode::ActionResultRateLimited as i32
+            );
+            assert_eq!(selection.ordered(), before);
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the retail install: set RA2_DIR to the game folder"]
+    fn selection_tags_replace_then_add() {
+        fixture::on_game_stack(|| {
+            let scenario = fixture::alamo();
+            let (house, mcv, _) = seat_state(&scenario);
+            let second = scenario
+                .sim()
+                .entities()
+                .values_sorted()
+                .find(|entity| entity.owner() == house && entity.stable_id() != mcv)
+                .map(|entity| entity.stable_id())
+                .expect("the seat starts with another unit");
+            let mut selection = SeatSelection::default();
+            let first = check_actions_with_options(
+                &scenario,
+                0,
+                &[selection_action(
+                    1,
+                    proto::action_selection::Kind::Tags,
+                    &[mcv],
+                    false,
+                )],
+                0,
+                false,
+                &mut selection,
+            )
+            .expect("the tags are the seat's");
+            assert!(first[0].commands.is_empty(), "selection is never a command");
+            assert_eq!(selection.ordered(), &[mcv]);
+            let added = check_actions_with_options(
+                &scenario,
+                0,
+                &[selection_action(
+                    2,
+                    proto::action_selection::Kind::Tags,
+                    &[second],
+                    true,
+                )],
+                0,
+                false,
+                &mut selection,
+            )
+            .expect("the tags are the seat's");
+            assert!(added[0].commands.is_empty());
+            assert!(selection.contains(mcv) && selection.contains(second));
+            assert_eq!(selection.ordered().len(), 2);
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the retail install: set RA2_DIR to the game folder"]
+    fn selection_next_and_type_read_the_seats_objects() {
+        fixture::on_game_stack(|| {
+            let scenario = fixture::alamo();
+            let mut selection = SeatSelection::default();
+            check_actions_with_options(
+                &scenario,
+                0,
+                &[selection_action(
+                    1,
+                    proto::action_selection::Kind::Next,
+                    &[],
+                    false,
+                )],
+                0,
+                false,
+                &mut selection,
+            )
+            .expect("object navigation is admitted");
+            assert_eq!(selection.ordered().len(), 1);
+            check_actions_with_options(
+                &scenario,
+                0,
+                &[selection_action(
+                    2,
+                    proto::action_selection::Kind::Type,
+                    &[],
+                    false,
+                )],
+                0,
+                false,
+                &mut selection,
+            )
+            .expect("type select is admitted");
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the retail install: set RA2_DIR to the game folder"]
+    fn raw_affects_selection_takes_the_last_orders_units() {
+        fixture::on_game_stack(|| {
+            let scenario = fixture::alamo();
+            let (house, mcv, (mx, my)) = seat_state(&scenario);
+            let second = scenario
+                .sim()
+                .entities()
+                .values_sorted()
+                .find(|entity| entity.owner() == house && entity.stable_id() != mcv)
+                .map(|entity| entity.stable_id())
+                .expect("the seat starts with another unit");
+            let first = OrderAction::new(1, 0).cell(mx, my).units(&[mcv]).proto();
+            let last = OrderAction::new(2, 0)
+                .cell(mx.saturating_add(1), my)
+                .units(&[second])
+                .proto();
+            let mut selection = SeatSelection::default();
+            check_actions_with_options(&scenario, 0, &[first, last], 0, true, &mut selection)
+                .expect("both orders are admitted");
+            assert_eq!(selection.ordered(), &[second]);
+            let without = check_actions_with_options(
+                &scenario,
+                0,
+                &[OrderAction::new(3, 0).cell(mx, my).units(&[mcv]).proto()],
+                0,
+                false,
+                &mut selection,
+            )
+            .expect("the order is admitted");
+            assert_eq!(
+                selection.ordered(),
+                &[second],
+                "off, raw orders leave selection alone"
+            );
+            assert!(!matches!(
+                without[0].commands.last(),
+                Some(Command::Select { .. })
+            ));
         });
     }
 }

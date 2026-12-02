@@ -767,7 +767,7 @@ pub(super) fn build_world_instances(
             let rules = &rt.resources.rules;
             let fog_of_war = sim.session().game_options().fog_of_war;
             let concealed = |entity: &crate::app::presentation::frame::ObjectRecord| {
-                instances::translucent_fog_conceals(sim, viewer, &entity.position, entity.owner())
+                crate::sim::seat_pick::translucent_fog_conceals(sim, viewer, &entity.position, entity.owner())
             };
             let members = frame.display_members(sim);
             let trace = match_state
@@ -820,7 +820,7 @@ pub(super) fn build_world_instances(
                     return true;
                 };
                 let cell = instances::lepton_cell(coord.x, coord.y);
-                !instances::translucent_fog_conceals_cell(
+                !crate::sim::seat_pick::translucent_fog_conceals_cell(
                     Some(viewer),
                     Some(sim.fog()),
                     cell.0,

@@ -205,10 +205,10 @@ fn assert_retail_embedded_shadow(expected_type: &str, expected_frame_count: u16)
     .expect("ordinary visible actor DrawDecision");
     assert_eq!(decision.native_visual_state, 0);
 
-    let raw_screen = crate::render::locomotor_visual::screen_position(entity);
+    let raw_screen = crate::sim::visual_position::screen_position(entity);
     let structure = entity.category() == crate::map::entities::EntityCategory::Structure;
     let (screen_x, screen_y) = if structure {
-        crate::render::locomotor_visual::building_art_anchor(raw_screen.0, raw_screen.1)
+        crate::sim::visual_position::building_art_anchor(raw_screen.0, raw_screen.1)
     } else {
         raw_screen
     };
@@ -217,7 +217,7 @@ fn assert_retail_embedded_shadow(expected_type: &str, expected_frame_count: u16)
     } else {
         BlitPolicy::z_read(SpriteEncoding::Plain)
     };
-    let lift_px = crate::render::locomotor_visual::screen_lift_px(entity);
+    let lift_px = crate::sim::visual_position::screen_lift_px(entity);
     let depth = crate::app::presentation::instances::compute_sprite_depth_params_lifted(
         DepthAxis::NONE.origin_y,
         DepthAxis::NONE.world_height,

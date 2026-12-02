@@ -693,7 +693,7 @@ pub struct Action {
     /// Chosen by the client and echoed in every result.
     #[prost(uint32, tag = "1")]
     pub action_id: u32,
-    #[prost(oneof = "action::Action", tags = "2, 3, 4, 5, 6, 10")]
+    #[prost(oneof = "action::Action", tags = "2, 3, 4, 5, 6, 10, 11")]
     pub action: ::core::option::Option<action::Action>,
 }
 /// Nested message and enum types in `Action`.
@@ -712,6 +712,86 @@ pub mod action {
         Chat(super::ActionChat),
         #[prost(message, tag = "10")]
         Smart(super::ActionSmart),
+        #[prost(message, tag = "11")]
+        Selection(super::ActionSelection),
+    }
+}
+/// A seat-interface selection action (RFC 0002 section 12, `ActionUI`). The
+/// spatial `SelectPoint`/`SelectRect` belong to the phase 6 spatial interface.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ActionSelection {
+    #[prost(enumeration = "action_selection::Kind", tag = "1")]
+    pub kind: i32,
+    /// KIND_TAGS only: the seat's objects.
+    #[prost(uint64, repeated, tag = "2")]
+    pub unit_tags: ::prost::alloc::vec::Vec<u64>,
+    /// Shift: add to the selection instead of replacing it, where the native
+    /// command reads the key.
+    #[prost(bool, tag = "3")]
+    pub additive: bool,
+}
+/// Nested message and enum types in `ActionSelection`.
+pub mod action_selection {
+    #[derive(
+        Clone,
+        Copy,
+        Debug,
+        PartialEq,
+        Eq,
+        Hash,
+        PartialOrd,
+        Ord,
+        ::prost::Enumeration
+    )]
+    #[repr(i32)]
+    pub enum Kind {
+        Unspecified = 0,
+        /// Replace (or, with `additive`, add) the selection with `unit_tags`, as a
+        /// box over exactly those seat-owned objects.
+        Tags = 1,
+        /// The T key's type select: every admitted object of the selected types,
+        /// with the map scope when no on-screen member remains.
+        Type = 2,
+        /// P: every combatant, on screen first then across the map.
+        Combatants = 3,
+        /// N / M: the next or previous selectable object in Display order.
+        Next = 4,
+        Previous = 5,
+        /// Health and veterancy navigation, a fresh entry at critical / elite.
+        Health = 6,
+        Veterancy = 7,
+    }
+    impl Kind {
+        /// String value of the enum field names used in the ProtoBuf definition.
+        ///
+        /// The values are not transformed in any way and thus are considered stable
+        /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+        pub fn as_str_name(&self) -> &'static str {
+            match self {
+                Self::Unspecified => "KIND_UNSPECIFIED",
+                Self::Tags => "KIND_TAGS",
+                Self::Type => "KIND_TYPE",
+                Self::Combatants => "KIND_COMBATANTS",
+                Self::Next => "KIND_NEXT",
+                Self::Previous => "KIND_PREVIOUS",
+                Self::Health => "KIND_HEALTH",
+                Self::Veterancy => "KIND_VETERANCY",
+            }
+        }
+        /// Creates an enum from field names used in the ProtoBuf definition.
+        pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+            match value {
+                "KIND_UNSPECIFIED" => Some(Self::Unspecified),
+                "KIND_TAGS" => Some(Self::Tags),
+                "KIND_TYPE" => Some(Self::Type),
+                "KIND_COMBATANTS" => Some(Self::Combatants),
+                "KIND_NEXT" => Some(Self::Next),
+                "KIND_PREVIOUS" => Some(Self::Previous),
+                "KIND_HEALTH" => Some(Self::Health),
+                "KIND_VETERANCY" => Some(Self::Veterancy),
+                _ => None,
+            }
+        }
     }
 }
 /// One row of the game's command table (RFC 0001 appendix 8.3).
@@ -2432,6 +2512,21 @@ pub struct RequestJoinGame {
     /// seat's token from `seat_tokens`.
     #[prost(string, tag = "1")]
     pub seat_token: ::prost::alloc::string::String,
+    /// The seat interface options this connection joins with (RFC 0002 section
+    /// 10). An observer ignores them.
+    #[prost(message, optional, tag = "2")]
+    pub interface: ::core::option::Option<InterfaceOptions>,
+}
+/// What a joining seat's interface does (RFC 0002 sections 10 and 11). The
+/// spatial, feature-layer and UI interfaces remain later chains; only the
+/// seating option the phase 5 raw interface needs is here.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct InterfaceOptions {
+    /// With this on, the admitted units of a raw order become the seat's
+    /// selection through the game's own `Command::Select`, as if the player had
+    /// boxed them (RFC 0002 section 8, "Selection").
+    #[prost(bool, tag = "1")]
+    pub raw_affects_selection: bool,
 }
 /// A lockstep match starts when every participant has joined. A join before
 /// that is answered once the last one has joined.

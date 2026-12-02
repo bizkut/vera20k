@@ -1,3 +1,5 @@
+use crate::app::presentation::frame::ObjectRecord;
+use crate::map::entities::EntityCategory;
 use super::*;
 use crate::rules::locomotor_type::LocomotorKind;
 use crate::rules::{art_data::ArtRegistry, ini_parser::IniFile, ruleset::RuleSet};
@@ -69,7 +71,7 @@ fn each_display_member_is_filed_under_its_store_and_terrain_is_left_out() {
             id: tank_id,
             kind: ObjectKind::Record {
                 slot: 0,
-                span: ScreenSpan::of(frame.object(tank_id).unwrap()),
+                span: span_of_record(frame.object(tank_id).unwrap()),
             },
         }]
     );
@@ -153,7 +155,7 @@ fn an_aircraft_span_covers_its_shadow_on_the_ground() {
     );
     entity.position.set_exact_z_leptons_for_test(Some(1500));
     let record = ObjectRecord::of_test(&entity);
-    let span = ScreenSpan::of(&record);
+    let span = span_of_record(&record);
     let [x, y] = crate::sim::movement::ground_pose::position_world_xy(&record.position);
     for locomotor in [LocomotorKind::Fly, LocomotorKind::Rocket] {
         let shadow = crate::render::aircraft_shadow::pose(

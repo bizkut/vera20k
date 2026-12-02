@@ -317,6 +317,19 @@ message RequestJoinGame {
   // An observer token from `ResponseCreateGame.observer_token`, or the
   // seat's token from `seat_tokens`.
   string seat_token = 1;
+  // The seat interface options this connection joins with (RFC 0002 section
+  // 10). An observer ignores them.
+  InterfaceOptions interface = 2;
+}
+
+// What a joining seat's interface does (RFC 0002 sections 10 and 11). The
+// spatial, feature-layer and UI interfaces remain later chains; only the
+// seating option the phase 5 raw interface needs is here.
+message InterfaceOptions {
+  // With this on, the admitted units of a raw order become the seat's
+  // selection through the game's own `Command::Select`, as if the player had
+  // boxed them (RFC 0002 section 8, "Selection").
+  bool raw_affects_selection = 1;
 }
 
 // A lockstep match starts when every participant has joined. A join before

@@ -46,7 +46,7 @@ use crate::sim::world::world_spawn::entity_object_type;
 /// The admitted seat authorizes orders. Native represented-viewer queries
 /// continue to use the original House flags and PlayerPtr. The borrowed
 /// world holds its House roster fixed while this projection reads it.
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 pub struct ControlProjection<'a> {
     session: &'a ScenarioSession,
     houses: &'a Houses,

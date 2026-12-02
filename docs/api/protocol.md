@@ -1,7 +1,7 @@
 # Machine API protocol
 
 How a program plays VERA20k without the window: the wire, the roles, the match's statuses and
-every request of protocol version 0.9. The design and its later phases are
+every request of protocol version 0.10. The design and its later phases are
 [RFC 0002](../rfcs/0002-machine-api-and-rl-environment.md); the messages are
 [`api/proto/vera20k_api/api.proto`](../../api/proto/vera20k_api/api.proto) and
 [`raw.proto`](../../api/proto/vera20k_api/raw.proto), whose comments describe each field. A
@@ -104,7 +104,7 @@ Every `Response.status` is the server's status after the request.
 | `available_maps` | anyone | any | The maps the Skirmish screen's Choose Map lists, with their start positions and modes |
 | `save_map` | administrator | any | Keeps a map file in the server's map folder, where `installed_map` and `available_maps` find it, and returns the name to use: `<stem>.map`, or `<stem>-<first 8 hex digits of its SHA-256>.map` when one of the game's maps or another file already holds that name. Nothing is replaced, and the same bytes sent again reuse the kept file |
 | `create_game` | administrator | `LAUNCHED`, `ENDED` | Builds the match at frame 0 and returns one seat token per participant, the observer token, the seed and the topology |
-| `join_game` | holder of a token | `INIT_GAME`, or later when the seat's connection has closed | Gives this connection the seat (or, with the observer token, an observer); a connection holds at most one (`ALREADY_JOINED`). A lockstep match starts when every participant has joined; a join before that is answered then, and is refused if its connection closes first. An observer join never waits and does not start the match |
+| `join_game` | holder of a token | `INIT_GAME`, or later when the seat's connection has closed | Gives this connection the seat (or, with the observer token, an observer); a connection holds at most one (`ALREADY_JOINED`). A lockstep match starts when every participant has joined; a join before that is answered then, and is refused if its connection closes first. An observer join never waits and does not start the match. The seat's `InterfaceOptions` ride on this request |
 | `restart_game` | administrator | `IN_GAME`, `ENDED` | Builds the same setup again at frame 0; the seats stay joined. With no seed it is the same match again. A match still waiting for its seats (`INIT_GAME`) is refused |
 | `leave_game` | a seat or administrator | a match exists | Drops the match |
 | `game_info` | seat or administrator | a match exists | Map, mode, seed, options, houses, rules hash, versions, and the map at frame 0 (`start_raw`) |
@@ -322,6 +322,24 @@ receiver checks it again as it checks a player's click. The house actions are `c
 (a human-controlled house still playing) and the match allows changing alliances. A batch that
 would not fit the frame's command list answers `ACTION_RESULT_RATE_LIMITED` whole.
 
+`selection` is a non-spatial seat-interface action (RFC 0002 section 12). `KIND_TAGS` replaces
+(or, with `additive`, adds) the selection with exactly the named seat-owned objects; the other
+kinds run the game's own keyboard policy, moved to the core seat interface: `KIND_TYPE` is the T
+tap, `KIND_COMBATANTS` P, `KIND_NEXT`/`KIND_PREVIOUS` N/M, and `KIND_HEALTH`/`KIND_VETERANCY`
+the health and veterancy navigation. `additive` is Shift. Each action updates the seat's own
+selection owner; it is not a command, never enters the frame's command list, the replay's command
+list or the state hash, and never changes the shared simulation's local selected byte. The
+per-seat interface track records the `ActionSelection` entry. The windowed client keeps its local
+ledger and its own `Command::Select` adapter, unchanged. The spatial `SelectPoint` and
+`SelectRect` are phase 6, not this action. A headless seat has no camera yet, so its type, combatant, health and
+veterancy screen stage covers the whole map (residual until the camera chain).
+
+A seat that joins with `InterfaceOptions.raw_affects_selection` has the admitted units of its
+last raw order in a batch become its own selection, as if the player had boxed them. Without the
+option raw orders leave selection alone. The option is per seat and is fixed by its join. Like a
+selection action it changes only that seat's selection owner, never the shared local byte or a
+command list.
+
 `smart` is a context click for an explicit list of seat-owned unit tags. Its target is exactly
 one cell or unit tag, and `modifiers` carries the Ctrl, Shift and Alt key states. The same inputs
 to `cursor_action` ask what the click would do without issuing it; its result is a `CursorAction`
@@ -495,14 +513,17 @@ ends. The windowed game writes the same file for a match it plays, and `vera20k
   one (`END_REASON_DIVERGED`: that frame is not the recorded match's, and its reports are not
   delivered).
 
-The raw-seat track does not yet capture selection, modifiers, camera or order mode; spatial and
-interface labels await phases 5 and 6. Windowed-player opt-in recording (E12) is not built.
+The raw-seat track captures the phase 5 selection actions and modifiers as interface entries;
+camera, order mode, the sidebar and spatial labels await later chains. Windowed-player opt-in
+recording (E12) is not built.
 
 ## Changing the protocol
 
 Field numbers and enum values never change meaning. A later version adds fields, enum values and
 request kinds; the numbers of the kinds the RFC plans are reserved in `Request` and `Response`
-now. A server answers a kind it does not know with `Response.error`. Version 0.5 adds the
+now. A server answers a kind it does not know with `Response.error`. Version 0.10 adds
+`RequestJoinGame.interface` (`InterfaceOptions.raw_affects_selection`) and the `selection`
+action with its non-spatial kinds. Version 0.5 adds the
 lockstep topology and its barrier (`topology`, `lockstep_timing`, `seat_timeout_ms`,
 `ResponseObservation.detached`, `PlayerInfo.detached`); an 0.4 client still works, since every
 addition has a default that keeps the Skirmish rules.
