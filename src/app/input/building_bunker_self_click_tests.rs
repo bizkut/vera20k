@@ -5,7 +5,6 @@
 
 use super::*;
 use crate::app::input::commands::schedule_command_in_sim;
-use crate::app::input::cursor::capability_cursor_for_hover;
 use crate::app::input::dispatch::selected_stable_ids_in_order;
 use crate::app::input::entity_pick::{
     compute_click_selection_snapshot_with_playfield, hover_target_at_point,
@@ -16,6 +15,7 @@ use crate::sim::production::{
     placement_preview_for_owner_with_overlays, ready_building_entity_for_owner,
 };
 use crate::sim::world::{FrameEffects, SimFrameOutput, SimSoundEvent, TickLane};
+use crate::sim::seat_building::{BuildingClick, building_selection_click_with};
 use crate::skirmish_launch::{AiDifficulty, LaunchCountry, LaunchStartPosition};
 
 fn insert_records(map: &mut String, section: &str, records: &str) {
@@ -445,8 +445,8 @@ fn stock_installed_tank_bunker_self_click_is_inert_but_its_tank_can_deploy() {
         let sim = scene.sim();
         let rules = &scene.runtime.resources.rules;
         (
-            capability_cursor_for_hover(
-                sim,
+            crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::capability_cursor_for_hover(
+                sim, &(sim).control_projection(),
                 &[bunker],
                 Some(bunker),
                 &hover,
@@ -456,9 +456,10 @@ fn stock_installed_tank_bunker_self_click_is_inert_but_its_tank_can_deploy() {
                 false,
                 false,
                 &mut Default::default(),
-            ),
-            building_selection_click(
+            )),
+            building_selection_click_with(
                 sim,
+                &sim.control_projection(),
                 rules,
                 scene.runtime.resources.rules.overlay_registry(),
                 &[bunker],
@@ -525,8 +526,8 @@ fn stock_installed_tank_bunker_self_click_is_inert_but_its_tank_can_deploy() {
         let sim = scene.sim();
         let rules = &scene.runtime.resources.rules;
         assert_eq!(
-            capability_cursor_for_hover(
-                sim,
+            crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::capability_cursor_for_hover(
+                sim, &(sim).control_projection(),
                 &[tank],
                 Some(tank),
                 &hover,
@@ -536,7 +537,7 @@ fn stock_installed_tank_bunker_self_click_is_inert_but_its_tank_can_deploy() {
                 false,
                 false,
                 &mut Default::default()
-            ),
+            )),
             CursorFeedbackKind::Deploy
         );
         self_click_command(

@@ -6,7 +6,6 @@ use crate::app::match_runtime::sim_host::SimWrite;
 use std::collections::{BTreeMap, HashMap};
 
 use crate::app::loading::init;
-use crate::app::presentation::render;
 use crate::map::basic::BasicSection;
 use crate::map::houses::HouseRoster;
 use crate::render::radar::minimap::MinimapRenderer;
@@ -882,7 +881,7 @@ pub(crate) fn apply_map_load_result(state: &mut AppState, result: init::MapLoadR
         .match_state
         .network_quality
         .reset(state.platform.frame_pacer.total_render_deferrals());
-    state.match_state.input.queued_order_mode = render::OrderMode::Move;
+    state.match_state.input.queued_order_mode = crate::sim::seat_cursor::OrderMode::Move;
     state.match_state.match_audio.reset_for_new_match();
     state.match_state.sandbox_full_visibility = result.scenario.sandbox_full_visibility;
     // The match's client modules, now that the world, its rules modules and

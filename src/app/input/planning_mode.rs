@@ -723,7 +723,7 @@ fn selected_planning_actors(frontend: &FrontendState, match_state: &MatchState) 
     {
         let sim = &rt.simulation;
         let control = sim.control_projection();
-        selected.retain(|&id| super::context_order::projected_actor_can_order(sim, &control, id));
+        selected.retain(|&id| crate::sim::seat_interface::projected_actor_can_order(sim, &control, id));
     }
     selected
 }

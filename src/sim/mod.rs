@@ -62,6 +62,13 @@ pub mod command;
 pub mod command_queue;
 pub mod components;
 pub mod seat_exchange; // E2: per-seat lockstep ingress in one process
+pub mod seat_cursor;
+pub mod seat_click;
+pub mod seat_click_attack;
+pub mod seat_click_mobile;
+pub mod seat_formation;
+pub mod seat_building;
+pub mod seat_interface;
 pub mod control_authority;
 pub(crate) mod conversion_health;
 pub mod crates; // scenario-start crate placement (Post_Map_Init step 3)

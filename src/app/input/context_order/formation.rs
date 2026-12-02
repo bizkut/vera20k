@@ -16,6 +16,7 @@ use crate::map::entities::EntityCategory;
 use crate::sim::combat::TargetKind;
 use crate::sim::command::CommandEnvelope;
 use crate::sim::intern::InternedId;
+use crate::sim::seat_formation::standing_cell;
 
 /// The selection's units that take a place in a VERA formation, in selection
 /// order: the click's receivers but buildings, each with the cell from
@@ -58,13 +59,6 @@ pub(crate) fn formation_unit_count(frontend: &FrontendState, match_state: &Match
     .len()
 }
 
-/// The cell a unit stands on.
-fn standing_cell(entity: &crate::sim::game_entity::GameEntity) -> (i32, i32) {
-    (
-        i32::from(entity.position.rx()),
-        i32::from(entity.position.ry()),
-    )
-}
 
 /// The cell a unit is heading for, its last queued destination first; the
 /// cell it stands on when it has none or is heading for an object.
@@ -89,7 +83,7 @@ fn heading_cell(entity: &crate::sim::game_entity::GameEntity) -> (i32, i32) {
 ///
 /// Every order is the plain Cell click's own, as if that unit had been
 /// clicked there alone: its destination from
-/// [`crate::app::input::commands::ordinary_cell_move_goal`] and its Move, or
+/// [`crate::sim::seat_interface::ordinary_cell_move_goal`] and its Move, or
 /// attack-move in that mode, from [`move_click_command`]. Buildings take no
 /// point. The first selected object flashes and speaks, as for one click.
 ///
@@ -161,7 +155,7 @@ pub(crate) fn queue_formation_line(
             (rx, ry),
             false,
         );
-        let Some(goal) = crate::app::input::commands::ordinary_cell_move_goal_with(
+        let Some(goal) = crate::sim::seat_interface::ordinary_cell_move_goal_with(
             sim,
             &control,
             &resources.rules,
@@ -203,13 +197,6 @@ pub(crate) fn queue_formation_line(
     )
 }
 
-/// A locked unit's place as a map cell: one off the map's low edges becomes the
-/// edge cell, for [`crate::sim::world::Simulation::clamped_click_cell`] to
-/// bring into the playfield.
-fn clamp_to_cell(cell: (i32, i32)) -> (u16, u16) {
-    let edge = |value: i32| value.clamp(0, i32::from(i16::MAX)) as u16;
-    (edge(cell.0), edge(cell.1))
-}
 
 /// VERA formation lock (`input::formation_lock`), not gamemd: lock the
 /// selection's units into one formation, each at the cell it stands on or is
@@ -268,24 +255,3 @@ pub(crate) fn toggle_formation_lock(
     );
 }
 
-/// VERA formation lock: each receiver's own cell for a plain move click on
-/// `click`, or `None` for an ordinary click
-/// ([`crate::app::input::formation_lock::FormationLocks::move_cells`]).
-pub(super) fn locked_move_cells(
-    sim: &crate::sim::world::Simulation,
-    locks: &crate::app::input::formation_lock::FormationLocks,
-    receivers: &[u64],
-    click: (u16, u16),
-) -> Option<std::collections::HashMap<u64, (u16, u16)>> {
-    let units: Vec<(u64, (i32, i32))> = receivers
-        .iter()
-        .map(|&id| Some((id, standing_cell(sim.entities().get(id)?))))
-        .collect::<Option<_>>()?;
-    let cells = locks.move_cells(&units, (i32::from(click.0), i32::from(click.1)))?;
-    Some(
-        cells
-            .into_iter()
-            .map(|(id, cell)| (id, sim.clamped_click_cell(clamp_to_cell(cell))))
-            .collect(),
-    )
-}

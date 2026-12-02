@@ -1,7 +1,8 @@
 use super::*;
-use crate::app::input::cursor::{capability_cursor_for_hover, cursor_id_for_feedback};
+use crate::app::input::cursor::{cursor_id_for_feedback};
 use crate::app::input::entity_pick::{PickSource, PresentedWorld, hover_target_at_point};
-use crate::app::types::{CursorId, HoverTargetKind};
+use crate::app::types::{CursorId};
+use crate::sim::seat_cursor::{HoverTargetKind};
 use crate::rules::ini_parser::IniFile;
 use crate::rules::overlay_types::OverlayTypeRegistry;
 use crate::rules::ruleset::RuleSet;
@@ -93,8 +94,8 @@ fn cursor(
     let hover = hover_target_at_point(source, x, y, "Americans", false).unwrap();
     assert_eq!(hover.stable_id, target);
     assert_eq!(hover.kind, HoverTargetKind::EnemyUnit);
-    cursor_id_for_feedback(capability_cursor_for_hover(
-        sim,
+    cursor_id_for_feedback(crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::capability_cursor_for_hover(
+        sim, &(sim).control_projection(),
         &[actor],
         Some(actor),
         &hover,
@@ -104,7 +105,7 @@ fn cursor(
         false,
         false,
         &mut Default::default(),
-    ))
+    )))
 }
 
 #[test]
@@ -241,24 +242,20 @@ fn attack_cursor_disguise_keeps_permanent_and_terrain_weapon_exceptions() {
         1
     );
     let tree = sim.terrain_objects().id_at((18, 16)).unwrap();
-    let terrain_feedback = crate::app::input::cursor::terrain_object_feedback(
-        &sim,
+    let terrain_feedback = crate::sim::seat_cursor::terrain_object_feedback(
+        &sim, &(&sim).control_projection(),
+        &[actor],
         actor,
         tree,
         false,
         1,
         Some(&rules),
         Some(&overlays),
-    );
-    let terrain_orders = attack_branch_orders(
-        &sim,
-        &rules,
-        &[actor],
-        TargetKind::Entity(tree),
-        false,
-        OrderMode::Move,
-        &overlays,
-    );
+    ) .map(crate::app::types::CursorFeedbackKind::from);
+    let terrain_orders = attack_branch_orders(&sim, &(&sim).control_projection(), &rules, &[actor], &[actor], TargetKind::Entity(tree),
+    false,
+    OrderMode::Move,
+    &overlays,);
     let terrain_admitted = terrain_feedback
         == Some(crate::app::types::CursorFeedbackKind::EnemyUnit)
         && terrain_orders.commands

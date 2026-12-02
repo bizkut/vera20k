@@ -46,7 +46,6 @@ pub(crate) mod taunt;
 pub(crate) mod beacon;
 pub(crate) mod power_mode;
 pub(crate) mod tooltips;
-pub(crate) mod transport_orders;
 
 pub(crate) mod abort;
 pub(crate) mod ares_cursor;

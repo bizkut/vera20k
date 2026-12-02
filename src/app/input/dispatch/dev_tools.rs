@@ -9,7 +9,7 @@ use crate::app::diagnostics::state::DiagnosticsState;
 use crate::app::match_runtime::frame_pacer::LocalFramePacer;
 use crate::app::match_runtime::state::MatchState;
 #[cfg(feature = "dev-overlays")]
-use crate::app::types::OrderMode;
+use crate::sim::seat_cursor::OrderMode;
 // Only the dev chord matches on bare `KeyCode`; the retail path below keeps
 // fully-qualified `winit::keyboard::KeyCode`.
 #[cfg(feature = "dev-overlays")]

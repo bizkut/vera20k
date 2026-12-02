@@ -29,7 +29,7 @@ use crate::app::input::precedence::{ModalPage, modal_page};
 use crate::app::input::state::MatchInputState;
 use crate::app::match_runtime::state::MatchState;
 use crate::app::persistence::options_profile::RetailOptionsProfile;
-use crate::app::types::OrderMode;
+use crate::sim::seat_cursor::OrderMode;
 #[cfg(test)]
 use crate::sim::command::Command;
 use crate::sim::selection::SelectAction;
@@ -54,7 +54,7 @@ mod sidebar;
 mod unit_orders;
 
 // Sibling input modules the parts reach as `super::<module>`.
-use super::{build_repeat, commands, context_order, superweapon_cameo, transport_orders};
+use super::{build_repeat, commands, superweapon_cameo};
 
 use crate::app::PlatformState;
 use crate::app::diagnostics::state::DiagnosticsState;

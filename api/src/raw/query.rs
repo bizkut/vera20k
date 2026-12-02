@@ -45,6 +45,9 @@ pub(crate) fn query(
             };
             let view = seat_view(scenario, Reader::Seat(seat));
             match query.query.as_ref() {
+                Some(proto::query::Query::CursorAction(cursor)) => {
+                    cursor_action_answer(sim, rules, &view, house, seat, cursor)
+                }
                 Some(proto::query::Query::Pathing(pathing)) => {
                     pathing_answer(sim, rules, &view, seat, pathing)
                 }
@@ -86,6 +89,83 @@ const UNKNOWN_ZONES: &str = "no zone data";
 fn unknown(reason: &str) -> proto::QueryResult {
     proto::QueryResult {
         result: Some(proto::query_result::Result::Unknown(reason.to_owned())),
+    }
+}
+
+fn cursor_action_answer(
+    sim: &Simulation,
+    rules: &RuleSet,
+    view: &ClientView<'_>,
+    house: InternedId,
+    seat: u32,
+    query: &proto::QueryCursorAction,
+) -> proto::QueryResult {
+    use super::click;
+    use vera20k_core::sim::seat_cursor::{self, ActionQuery, CursorAction, OrderMode};
+    let selected = match click::selection(sim, house, &query.unit_tags) {
+        Ok(selected) => selected,
+        Err(reason) => return unknown(reason),
+    };
+    let (tag, cell) = match query.target.as_ref() {
+        Some(proto::query_cursor_action::Target::Cell(cell)) => (None, Some(cell)),
+        Some(proto::query_cursor_action::Target::UnitTag(tag)) => {
+            (Some(*tag), query.fallback_cell.as_ref())
+        }
+        None => return unknown(UNKNOWN_QUERY),
+    };
+    let (cell, hover) = match click::target(sim, view, tag, cell) {
+        Ok(click::Target::Cell { cell, .. }) => (cell, None),
+        Ok(click::Target::Object(id)) => {
+            let Some(cell) = sim.object_coords_cell(id) else {
+                return unknown(UNKNOWN_OBJECT);
+            };
+            let hover = client_reads::cell_in_sight(view, cell.0, cell.1)
+                .then(|| seat_cursor::hover_object_by_id(sim, id, house))
+                .flatten();
+            (cell, hover)
+        }
+        Err(reason) => return unknown(reason),
+    };
+    let Some(control) = click::control(sim, seat, house) else {
+        return unknown(UNKNOWN_SEAT);
+    };
+    let keys = query.modifiers.as_ref();
+    let ctrl = keys.is_some_and(|keys| keys.ctrl);
+    let shift = keys.is_some_and(|keys| keys.shift);
+    let alt = keys.is_some_and(|keys| keys.alt);
+    let modifier = vera20k_core::sim::seat_interface::resolve_order_modifiers_for_selection(
+        sim, Some(rules), &selected, ctrl, shift, alt,
+    );
+    let action = if selected.is_empty() {
+        let hover = hover.and_then(|hover| hover.techno()).filter(|hover| {
+            sim.object_is_selectable_for_viewer(hover.stable_id, rules, Some(house))
+                && sim.entities().get(hover.stable_id).is_some_and(|entity| {
+                    !seat_cursor::no_selection_refuses_select(entity, Some(sim.fog()), Some(house))
+                })
+        });
+        seat_cursor::no_selection_cursor(hover.as_ref())
+    } else {
+        let query = ActionQuery {
+            sim,
+            rules: Some(rules),
+            overlays: Some(rules.overlay_registry()),
+            control,
+            viewer: Some(house),
+            selected: &selected,
+            modifier,
+            force_move_key: alt,
+            force_fire_key: ctrl,
+            order_mode: OrderMode::Move,
+            planning: false,
+            mouse_over: true,
+            full_visibility: false,
+        };
+        query.selection_action(cell, hover).0
+    };
+    proto::QueryResult {
+        result: Some(proto::query_result::Result::CursorAction(click::cursor_result(
+            action.unwrap_or(CursorAction::Default),
+        ))),
     }
 }
 
@@ -589,6 +669,57 @@ mod tests {
             .first()
             .and_then(|result| result.result.as_ref())
             .expect("one answer")
+    }
+
+    #[test]
+    #[ignore = "requires the retail install: RA2_DIR with XMP29U2.MAP"]
+    fn cursor_action_on_own_unit_does_not_change_state() {
+        fixture::on_game_stack(|| {
+            let scenario = fixture::alamo();
+            let (unit, _, _) = seat_unit(&scenario);
+            let before = scenario.sim().state_hash();
+            let request = wrapping(vec![proto::Query {
+                query: Some(proto::query::Query::CursorAction(proto::QueryCursorAction {
+                    unit_tags: vec![unit],
+                    target: Some(proto::query_cursor_action::Target::UnitTag(unit)),
+                    modifiers: None,
+                    fallback_cell: None,
+                })),
+            }]);
+            let response = query(&scenario, 0, &request);
+            assert!(
+                matches!(result(&response), proto::query_result::Result::CursorAction(_)),
+                "an own unit gives a cursor action: {response:?}"
+            );
+            assert_eq!(scenario.sim().state_hash(), before);
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the retail install: RA2_DIR with XMP29U2.MAP"]
+    fn unreadable_target_uses_only_the_supplied_fallback_cell() {
+        fixture::on_game_stack(|| {
+            let scenario = fixture::alamo();
+            let (unit, x, y) = seat_unit(&scenario);
+            let cell = proto::CellPoint { x: x.into(), y: y.into() };
+            let build = |target, fallback_cell| proto::Query {
+                query: Some(proto::query::Query::CursorAction(proto::QueryCursorAction {
+                    unit_tags: vec![unit],
+                    target: Some(target),
+                    modifiers: None,
+                    fallback_cell,
+                })),
+            };
+            let response = query(&scenario, 0, &wrapping(vec![
+                build(proto::query_cursor_action::Target::Cell(cell.clone()), None),
+                build(proto::query_cursor_action::Target::UnitTag(u64::MAX), Some(cell)),
+            ]));
+            assert!(matches!(
+                response.results[0].result,
+                Some(proto::query_result::Result::CursorAction(_))
+            ));
+            assert_eq!(response.results[0], response.results[1]);
+        });
     }
 
     /// A ready GAPOWR places beside a deployed construction yard and not on

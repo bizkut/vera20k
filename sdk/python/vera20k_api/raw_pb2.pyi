@@ -112,6 +112,41 @@ class AbilityTarget(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     ABILITY_TARGET_CELL_OR_NONE: _ClassVar[AbilityTarget]
     ABILITY_TARGET_ANY: _ClassVar[AbilityTarget]
 
+class CursorAction(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+    __slots__ = ()
+    CURSOR_ACTION_UNSPECIFIED: _ClassVar[CursorAction]
+    CURSOR_ACTION_DEFAULT: _ClassVar[CursorAction]
+    CURSOR_ACTION_SELECT: _ClassVar[CursorAction]
+    CURSOR_ACTION_MOVE: _ClassVar[CursorAction]
+    CURSOR_ACTION_ATTACK_MOVE: _ClassVar[CursorAction]
+    CURSOR_ACTION_GUARD_AREA: _ClassVar[CursorAction]
+    CURSOR_ACTION_FRIENDLY_UNIT: _ClassVar[CursorAction]
+    CURSOR_ACTION_FRIENDLY_STRUCTURE: _ClassVar[CursorAction]
+    CURSOR_ACTION_ENEMY_UNIT: _ClassVar[CursorAction]
+    CURSOR_ACTION_ENEMY_STRUCTURE: _ClassVar[CursorAction]
+    CURSOR_ACTION_ENEMY_OUT_OF_RANGE: _ClassVar[CursorAction]
+    CURSOR_ACTION_HARVEST: _ClassVar[CursorAction]
+    CURSOR_ACTION_INVALID: _ClassVar[CursorAction]
+    CURSOR_ACTION_DEPLOY: _ClassVar[CursorAction]
+    CURSOR_ACTION_NO_DEPLOY: _ClassVar[CursorAction]
+    CURSOR_ACTION_ENTER: _ClassVar[CursorAction]
+    CURSOR_ACTION_ENTER_TUNNEL: _ClassVar[CursorAction]
+    CURSOR_ACTION_GRIND: _ClassVar[CursorAction]
+    CURSOR_ACTION_NO_ENTER: _ClassVar[CursorAction]
+    CURSOR_ACTION_TOTE: _ClassVar[CursorAction]
+    CURSOR_ACTION_HEAL: _ClassVar[CursorAction]
+    CURSOR_ACTION_ENGINEER_DAMAGE: _ClassVar[CursorAction]
+    CURSOR_ACTION_REPAIR: _ClassVar[CursorAction]
+    CURSOR_ACTION_NO_REPAIR: _ClassVar[CursorAction]
+    CURSOR_ACTION_DEMOLISH: _ClassVar[CursorAction]
+    CURSOR_ACTION_WEAPON_DEMOLISH: _ClassVar[CursorAction]
+    CURSOR_ACTION_AIR_STRIKE: _ClassVar[CursorAction]
+    CURSOR_ACTION_IVAN_BOMB: _ClassVar[CursorAction]
+    CURSOR_ACTION_NO_IVAN_BOMB: _ClassVar[CursorAction]
+    CURSOR_ACTION_DISARM_BOMB: _ClassVar[CursorAction]
+    CURSOR_ACTION_DETONATE: _ClassVar[CursorAction]
+    CURSOR_ACTION_ARES_ACTION: _ClassVar[CursorAction]
+
 class EngageCode(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     __slots__ = ()
     ENGAGE_CODE_UNSPECIFIED: _ClassVar[EngageCode]
@@ -207,6 +242,38 @@ ABILITY_TARGET_UNIT: AbilityTarget
 ABILITY_TARGET_CELL_OR_UNIT: AbilityTarget
 ABILITY_TARGET_CELL_OR_NONE: AbilityTarget
 ABILITY_TARGET_ANY: AbilityTarget
+CURSOR_ACTION_UNSPECIFIED: CursorAction
+CURSOR_ACTION_DEFAULT: CursorAction
+CURSOR_ACTION_SELECT: CursorAction
+CURSOR_ACTION_MOVE: CursorAction
+CURSOR_ACTION_ATTACK_MOVE: CursorAction
+CURSOR_ACTION_GUARD_AREA: CursorAction
+CURSOR_ACTION_FRIENDLY_UNIT: CursorAction
+CURSOR_ACTION_FRIENDLY_STRUCTURE: CursorAction
+CURSOR_ACTION_ENEMY_UNIT: CursorAction
+CURSOR_ACTION_ENEMY_STRUCTURE: CursorAction
+CURSOR_ACTION_ENEMY_OUT_OF_RANGE: CursorAction
+CURSOR_ACTION_HARVEST: CursorAction
+CURSOR_ACTION_INVALID: CursorAction
+CURSOR_ACTION_DEPLOY: CursorAction
+CURSOR_ACTION_NO_DEPLOY: CursorAction
+CURSOR_ACTION_ENTER: CursorAction
+CURSOR_ACTION_ENTER_TUNNEL: CursorAction
+CURSOR_ACTION_GRIND: CursorAction
+CURSOR_ACTION_NO_ENTER: CursorAction
+CURSOR_ACTION_TOTE: CursorAction
+CURSOR_ACTION_HEAL: CursorAction
+CURSOR_ACTION_ENGINEER_DAMAGE: CursorAction
+CURSOR_ACTION_REPAIR: CursorAction
+CURSOR_ACTION_NO_REPAIR: CursorAction
+CURSOR_ACTION_DEMOLISH: CursorAction
+CURSOR_ACTION_WEAPON_DEMOLISH: CursorAction
+CURSOR_ACTION_AIR_STRIKE: CursorAction
+CURSOR_ACTION_IVAN_BOMB: CursorAction
+CURSOR_ACTION_NO_IVAN_BOMB: CursorAction
+CURSOR_ACTION_DISARM_BOMB: CursorAction
+CURSOR_ACTION_DETONATE: CursorAction
+CURSOR_ACTION_ARES_ACTION: CursorAction
 ENGAGE_CODE_UNSPECIFIED: EngageCode
 ENGAGE_CODE_OK: EngageCode
 ENGAGE_CODE_ILLEGAL: EngageCode
@@ -818,20 +885,22 @@ class RequestAction(_message.Message):
     def __init__(self, actions: _Optional[_Iterable[_Union[Action, _Mapping]]] = ...) -> None: ...
 
 class Action(_message.Message):
-    __slots__ = ("action_id", "order", "cheer", "resign", "diplomacy", "chat")
+    __slots__ = ("action_id", "order", "cheer", "resign", "diplomacy", "chat", "smart")
     ACTION_ID_FIELD_NUMBER: _ClassVar[int]
     ORDER_FIELD_NUMBER: _ClassVar[int]
     CHEER_FIELD_NUMBER: _ClassVar[int]
     RESIGN_FIELD_NUMBER: _ClassVar[int]
     DIPLOMACY_FIELD_NUMBER: _ClassVar[int]
     CHAT_FIELD_NUMBER: _ClassVar[int]
+    SMART_FIELD_NUMBER: _ClassVar[int]
     action_id: int
     order: ActionRawOrder
     cheer: ActionCheer
     resign: ActionResign
     diplomacy: ActionDiplomacy
     chat: ActionChat
-    def __init__(self, action_id: _Optional[int] = ..., order: _Optional[_Union[ActionRawOrder, _Mapping]] = ..., cheer: _Optional[_Union[ActionCheer, _Mapping]] = ..., resign: _Optional[_Union[ActionResign, _Mapping]] = ..., diplomacy: _Optional[_Union[ActionDiplomacy, _Mapping]] = ..., chat: _Optional[_Union[ActionChat, _Mapping]] = ...) -> None: ...
+    smart: ActionSmart
+    def __init__(self, action_id: _Optional[int] = ..., order: _Optional[_Union[ActionRawOrder, _Mapping]] = ..., cheer: _Optional[_Union[ActionCheer, _Mapping]] = ..., resign: _Optional[_Union[ActionResign, _Mapping]] = ..., diplomacy: _Optional[_Union[ActionDiplomacy, _Mapping]] = ..., chat: _Optional[_Union[ActionChat, _Mapping]] = ..., smart: _Optional[_Union[ActionSmart, _Mapping]] = ...) -> None: ...
 
 class ActionRawOrder(_message.Message):
     __slots__ = ("command", "cell", "unit_tag", "type", "factory_kind", "unit_tags")
@@ -848,6 +917,30 @@ class ActionRawOrder(_message.Message):
     factory_kind: int
     unit_tags: _containers.RepeatedScalarFieldContainer[int]
     def __init__(self, command: _Optional[int] = ..., cell: _Optional[_Union[CellPoint, _Mapping]] = ..., unit_tag: _Optional[int] = ..., type: _Optional[str] = ..., factory_kind: _Optional[int] = ..., unit_tags: _Optional[_Iterable[int]] = ...) -> None: ...
+
+class ActionSmart(_message.Message):
+    __slots__ = ("unit_tags", "cell", "unit_tag", "modifiers", "fallback_cell")
+    UNIT_TAGS_FIELD_NUMBER: _ClassVar[int]
+    CELL_FIELD_NUMBER: _ClassVar[int]
+    UNIT_TAG_FIELD_NUMBER: _ClassVar[int]
+    MODIFIERS_FIELD_NUMBER: _ClassVar[int]
+    FALLBACK_CELL_FIELD_NUMBER: _ClassVar[int]
+    unit_tags: _containers.RepeatedScalarFieldContainer[int]
+    cell: CellPoint
+    unit_tag: int
+    modifiers: CursorModifiers
+    fallback_cell: CellPoint
+    def __init__(self, unit_tags: _Optional[_Iterable[int]] = ..., cell: _Optional[_Union[CellPoint, _Mapping]] = ..., unit_tag: _Optional[int] = ..., modifiers: _Optional[_Union[CursorModifiers, _Mapping]] = ..., fallback_cell: _Optional[_Union[CellPoint, _Mapping]] = ...) -> None: ...
+
+class CursorModifiers(_message.Message):
+    __slots__ = ("ctrl", "shift", "alt")
+    CTRL_FIELD_NUMBER: _ClassVar[int]
+    SHIFT_FIELD_NUMBER: _ClassVar[int]
+    ALT_FIELD_NUMBER: _ClassVar[int]
+    ctrl: bool
+    shift: bool
+    alt: bool
+    def __init__(self, ctrl: _Optional[bool] = ..., shift: _Optional[bool] = ..., alt: _Optional[bool] = ...) -> None: ...
 
 class ActionCheer(_message.Message):
     __slots__ = ()
@@ -1182,20 +1275,36 @@ class RequestQuery(_message.Message):
     def __init__(self, queries: _Optional[_Iterable[_Union[Query, _Mapping]]] = ...) -> None: ...
 
 class Query(_message.Message):
-    __slots__ = ("pathing", "placement", "buildable", "engage", "superweapon_target", "threat")
+    __slots__ = ("pathing", "placement", "buildable", "engage", "superweapon_target", "cursor_action", "threat")
     PATHING_FIELD_NUMBER: _ClassVar[int]
     PLACEMENT_FIELD_NUMBER: _ClassVar[int]
     BUILDABLE_FIELD_NUMBER: _ClassVar[int]
     ENGAGE_FIELD_NUMBER: _ClassVar[int]
     SUPERWEAPON_TARGET_FIELD_NUMBER: _ClassVar[int]
+    CURSOR_ACTION_FIELD_NUMBER: _ClassVar[int]
     THREAT_FIELD_NUMBER: _ClassVar[int]
     pathing: QueryPathing
     placement: QueryPlacement
     buildable: QueryBuildable
     engage: QueryEngage
     superweapon_target: QuerySuperWeaponTarget
+    cursor_action: QueryCursorAction
     threat: QueryThreat
-    def __init__(self, pathing: _Optional[_Union[QueryPathing, _Mapping]] = ..., placement: _Optional[_Union[QueryPlacement, _Mapping]] = ..., buildable: _Optional[_Union[QueryBuildable, _Mapping]] = ..., engage: _Optional[_Union[QueryEngage, _Mapping]] = ..., superweapon_target: _Optional[_Union[QuerySuperWeaponTarget, _Mapping]] = ..., threat: _Optional[_Union[QueryThreat, _Mapping]] = ...) -> None: ...
+    def __init__(self, pathing: _Optional[_Union[QueryPathing, _Mapping]] = ..., placement: _Optional[_Union[QueryPlacement, _Mapping]] = ..., buildable: _Optional[_Union[QueryBuildable, _Mapping]] = ..., engage: _Optional[_Union[QueryEngage, _Mapping]] = ..., superweapon_target: _Optional[_Union[QuerySuperWeaponTarget, _Mapping]] = ..., cursor_action: _Optional[_Union[QueryCursorAction, _Mapping]] = ..., threat: _Optional[_Union[QueryThreat, _Mapping]] = ...) -> None: ...
+
+class QueryCursorAction(_message.Message):
+    __slots__ = ("unit_tags", "cell", "unit_tag", "modifiers", "fallback_cell")
+    UNIT_TAGS_FIELD_NUMBER: _ClassVar[int]
+    CELL_FIELD_NUMBER: _ClassVar[int]
+    UNIT_TAG_FIELD_NUMBER: _ClassVar[int]
+    MODIFIERS_FIELD_NUMBER: _ClassVar[int]
+    FALLBACK_CELL_FIELD_NUMBER: _ClassVar[int]
+    unit_tags: _containers.RepeatedScalarFieldContainer[int]
+    cell: CellPoint
+    unit_tag: int
+    modifiers: CursorModifiers
+    fallback_cell: CellPoint
+    def __init__(self, unit_tags: _Optional[_Iterable[int]] = ..., cell: _Optional[_Union[CellPoint, _Mapping]] = ..., unit_tag: _Optional[int] = ..., modifiers: _Optional[_Union[CursorModifiers, _Mapping]] = ..., fallback_cell: _Optional[_Union[CellPoint, _Mapping]] = ...) -> None: ...
 
 class QueryPathing(_message.Message):
     __slots__ = ("unit_tag", "cell", "to", "movement_zone", "path_length")
@@ -1254,13 +1363,14 @@ class ResponseQuery(_message.Message):
     def __init__(self, results: _Optional[_Iterable[_Union[QueryResult, _Mapping]]] = ...) -> None: ...
 
 class QueryResult(_message.Message):
-    __slots__ = ("pathing", "placement", "buildable", "engage", "superweapon_target", "threat", "unknown")
+    __slots__ = ("pathing", "placement", "buildable", "engage", "superweapon_target", "threat", "cursor_action", "unknown")
     PATHING_FIELD_NUMBER: _ClassVar[int]
     PLACEMENT_FIELD_NUMBER: _ClassVar[int]
     BUILDABLE_FIELD_NUMBER: _ClassVar[int]
     ENGAGE_FIELD_NUMBER: _ClassVar[int]
     SUPERWEAPON_TARGET_FIELD_NUMBER: _ClassVar[int]
     THREAT_FIELD_NUMBER: _ClassVar[int]
+    CURSOR_ACTION_FIELD_NUMBER: _ClassVar[int]
     UNKNOWN_FIELD_NUMBER: _ClassVar[int]
     pathing: PathingResult
     placement: PlacementResult
@@ -1268,8 +1378,17 @@ class QueryResult(_message.Message):
     engage: EngageResult
     superweapon_target: SuperWeaponTargetResult
     threat: ThreatResult
+    cursor_action: CursorActionResult
     unknown: str
-    def __init__(self, pathing: _Optional[_Union[PathingResult, _Mapping]] = ..., placement: _Optional[_Union[PlacementResult, _Mapping]] = ..., buildable: _Optional[_Union[BuildableResult, _Mapping]] = ..., engage: _Optional[_Union[EngageResult, _Mapping]] = ..., superweapon_target: _Optional[_Union[SuperWeaponTargetResult, _Mapping]] = ..., threat: _Optional[_Union[ThreatResult, _Mapping]] = ..., unknown: _Optional[str] = ...) -> None: ...
+    def __init__(self, pathing: _Optional[_Union[PathingResult, _Mapping]] = ..., placement: _Optional[_Union[PlacementResult, _Mapping]] = ..., buildable: _Optional[_Union[BuildableResult, _Mapping]] = ..., engage: _Optional[_Union[EngageResult, _Mapping]] = ..., superweapon_target: _Optional[_Union[SuperWeaponTargetResult, _Mapping]] = ..., threat: _Optional[_Union[ThreatResult, _Mapping]] = ..., cursor_action: _Optional[_Union[CursorActionResult, _Mapping]] = ..., unknown: _Optional[str] = ...) -> None: ...
+
+class CursorActionResult(_message.Message):
+    __slots__ = ("action", "ares_action")
+    ACTION_FIELD_NUMBER: _ClassVar[int]
+    ARES_ACTION_FIELD_NUMBER: _ClassVar[int]
+    action: CursorAction
+    ares_action: int
+    def __init__(self, action: _Optional[_Union[CursorAction, str]] = ..., ares_action: _Optional[int] = ...) -> None: ...
 
 class PathingResult(_message.Message):
     __slots__ = ("reachable", "path_length_cells")

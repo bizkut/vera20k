@@ -9,10 +9,8 @@
 //! fire before repair; its whole-world timing is a Rust composition check.
 
 use super::*;
-use crate::app::input::cursor::{
-    ActionDistanceTarget, capability_cursor_for_hover, cursor_id_for_feedback,
-    select_best_for_action,
-};
+use crate::app::input::cursor::cursor_id_for_feedback;
+use crate::sim::seat_cursor::{ActionDistanceTarget, select_best_for_action};
 use crate::app::types::{CursorFeedbackKind, CursorId};
 use crate::rules::ruleset::RuleSet;
 use crate::sim::world::{EngineerBuildingAction, SimSoundEvent, Simulation, TickLane};
@@ -60,18 +58,18 @@ fn building_orders_for_hover(
         sim.engineer_building_action(engineer, building, rules),
         Some(EngineerBuildingAction::Repair(repairable))
     );
-    let feedback = capability_cursor_for_hover(
-        sim,
+    let feedback = crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::capability_cursor_for_hover(
+        sim, &(sim).control_projection(),
         &original_selection,
         best,
         &hover,
         Some(rules),
         None,
-        crate::app::input::context_order::OrderModifier::Normal,
+        crate::sim::seat_interface::OrderModifier::Normal,
         false,
         false,
         &mut Default::default(),
-    );
+    ));
     assert_eq!(feedback, CursorFeedbackKind::RepairAction(repairable));
     assert_eq!(
         cursor_id_for_feedback(feedback),

@@ -42,25 +42,15 @@ fn retail_inactive_gi_refuses_object_attack_but_keeps_cell_attack() {
         ),
         None
     );
-    let forced_object = attack_branch_orders(
-        &sim,
-        rules,
-        &[gi],
-        TargetKind::Entity(enemy),
-        true,
-        OrderMode::Move,
-        &registry,
-    );
+    let forced_object = attack_branch_orders(&sim, &(&sim).control_projection(), rules, &[gi], &[gi], TargetKind::Entity(enemy),
+    true,
+    OrderMode::Move,
+    &registry,);
     assert!(forced_object.consumed && forced_object.commands.is_empty());
-    let cell = attack_branch_orders(
-        &sim,
-        rules,
-        &[gi],
-        TargetKind::Cell(17, 16),
-        true,
-        OrderMode::Move,
-        &registry,
-    );
+    let cell = attack_branch_orders(&sim, &(&sim).control_projection(), rules, &[gi], &[gi], TargetKind::Cell(17, 16),
+    true,
+    OrderMode::Move,
+    &registry,);
     assert_eq!(
         cell.commands,
         [Command::ForceAttackCell {
@@ -93,15 +83,15 @@ fn hover_cursor(
     registry: &crate::rules::overlay_types::OverlayTypeRegistry,
     actor: u64,
     target: u64,
-    kind: crate::app::types::HoverTargetKind,
+    kind: crate::sim::seat_cursor::HoverTargetKind,
     modifier: OrderModifier,
 ) -> Option<CursorId> {
     crate::app::input::cursor::cursor_id_for_feedback(
-        crate::app::input::cursor::capability_cursor_for_hover(
-            sim,
+        crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::capability_cursor_for_hover(
+            sim, &(sim).control_projection(),
             &[actor],
             Some(actor),
-            &crate::app::input::entity_pick::HoverTargetKindWithId {
+            &crate::sim::seat_cursor::HoverTargetKindWithId {
                 kind,
                 stable_id: target,
             },
@@ -111,7 +101,7 @@ fn hover_cursor(
             false,
             false,
             &mut Default::default(),
-        ),
+        )),
     )
 }
 
@@ -162,7 +152,7 @@ fn retail_inactive_robot_tank_crushes_or_selects_instead_of_attacking() {
                 &registry,
                 robot,
                 target,
-                crate::app::types::HoverTargetKind::EnemyUnit,
+                crate::sim::seat_cursor::HoverTargetKind::EnemyUnit,
                 modifier,
             )
         };
@@ -171,15 +161,10 @@ fn retail_inactive_robot_tank_crushes_or_selects_instead_of_attacking() {
             assert_eq!(action(&sim, tank, forced), AttackAction::Attack);
         }
         // The active robot's Ctrl click on the GI fires.
-        let fire = attack_branch_orders(
-            &sim,
-            rules,
-            &[robot],
-            TargetKind::Entity(gi),
-            true,
-            OrderMode::Move,
-            &registry,
-        );
+        let fire = attack_branch_orders(&sim, &(&sim).control_projection(), rules, &[robot], &[robot], TargetKind::Entity(gi),
+        true,
+        OrderMode::Move,
+        &registry,);
         assert!(!fire.commands.is_empty());
         sim.entity_mut_for_test(robot)
             .unwrap()
@@ -208,26 +193,16 @@ fn retail_inactive_robot_tank_crushes_or_selects_instead_of_attacking() {
             enemy_cursor(&sim, tank, OrderModifier::ForceFire),
             Some(tank_forced)
         );
-        let crush = attack_branch_orders(
-            &sim,
-            rules,
-            &[robot],
-            TargetKind::Entity(gi),
-            true,
-            OrderMode::Move,
-            &registry,
-        );
+        let crush = attack_branch_orders(&sim, &(&sim).control_projection(), rules, &[robot], &[robot], TargetKind::Entity(gi),
+        true,
+        OrderMode::Move,
+        &registry,);
         assert!(crush.consumed && !crush.select_fallback);
         assert!(crush.commands.is_empty(), "{:?}", crush.commands);
-        let select = attack_branch_orders(
-            &sim,
-            rules,
-            &[robot],
-            TargetKind::Entity(tank),
-            true,
-            OrderMode::Move,
-            &registry,
-        );
+        let select = attack_branch_orders(&sim, &(&sim).control_projection(), rules, &[robot], &[robot], TargetKind::Entity(tank),
+        true,
+        OrderMode::Move,
+        &registry,);
         assert!(select.select_fallback && select.commands.is_empty());
     }
 }
@@ -271,7 +246,7 @@ fn ares_deactivated_robot_tank_only_selects_and_takes_no_click() {
             &registry,
             robot,
             own,
-            crate::app::types::HoverTargetKind::FriendlyUnit,
+            crate::sim::seat_cursor::HoverTargetKind::FriendlyUnit,
             OrderModifier::Normal,
         ),
         Some(CursorId::Select)
@@ -308,7 +283,7 @@ fn ares_deactivated_cursor_owner_decides_the_release_for_the_selection() {
         .expect("own tank");
     let selection = [engineer, robot];
     let over_tank = HoverTargetKindWithId {
-        kind: crate::app::types::HoverTargetKind::FriendlyUnit,
+        kind: crate::sim::seat_cursor::HoverTargetKind::FriendlyUnit,
         stable_id: own,
     };
     let release = |sim: &Simulation, hover: Option<&HoverTargetKindWithId>| {
@@ -352,7 +327,7 @@ fn ares_emped_deployer_answers_no_deploy_over_himself() {
     let other = sim
         .spawn_object("E1", "Americans", 17, 16, 0, rules)
         .expect("second GI");
-    let kind = crate::app::types::HoverTargetKind::FriendlyUnit;
+    let kind = crate::sim::seat_cursor::HoverTargetKind::FriendlyUnit;
     let over_gi = HoverTargetKindWithId {
         kind,
         stable_id: gi,
@@ -412,7 +387,7 @@ fn ares_head_hooks_answer_before_shift_toggle_select() {
             false,
         );
         let hover = HoverTargetKindWithId {
-            kind: crate::app::types::HoverTargetKind::FriendlyUnit,
+            kind: crate::sim::seat_cursor::HoverTargetKind::FriendlyUnit,
             stable_id: object,
         };
         head_release(sim, rules, &[actor], Some(&hover), (16, 16), shift)
@@ -447,7 +422,7 @@ fn ares_head_hooks_answer_before_shift_toggle_select() {
             rules,
             &registry,
             owner,
-            crate::app::types::OrderMode::Move,
+            crate::sim::seat_cursor::OrderMode::Move,
             OrderModifier::Shift,
             false,
             own,
@@ -494,15 +469,10 @@ fn retail_tank_being_warped_out_neither_attacks_nor_fires() {
     assert_eq!(action(&sim, TargetKind::Entity(enemy)), AttackAction::None);
     assert_eq!(action(&sim, TargetKind::Cell(18, 18)), AttackAction::None);
     assert_eq!(action(&sim, TargetKind::Entity(own)), AttackAction::Select);
-    let fire = attack_branch_orders(
-        &sim,
-        rules,
-        &[tank],
-        TargetKind::Cell(18, 18),
-        true,
-        OrderMode::Move,
-        &registry,
-    );
+    let fire = attack_branch_orders(&sim, &(&sim).control_projection(), rules, &[tank], &[tank], TargetKind::Cell(18, 18),
+    true,
+    OrderMode::Move,
+    &registry,);
     assert!(fire.commands.is_empty(), "{:?}", fire.commands);
     // The warp arm precedes Shift's Select and the self rung: Select over
     // the own tank, which is not selected, and the arrow over itself, which
@@ -519,7 +489,7 @@ fn retail_tank_being_warped_out_neither_attacks_nor_fires() {
             &registry,
             tank,
             target,
-            crate::app::types::HoverTargetKind::FriendlyUnit,
+            crate::sim::seat_cursor::HoverTargetKind::FriendlyUnit,
             modifier,
         )
     };

@@ -30,12 +30,6 @@ pub(crate) const SIM_TICK_HZ: u32 = crate::util::fixed_math::SIM_TICK_HZ;
 /// simulation second shorter than one stepped at 66 ms.
 pub(crate) const SIM_TICK_MS: u32 = 1000 / SIM_TICK_HZ;
 
-/// Next right-click order mode selected via hotkey.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum OrderMode {
-    Move,
-    AttackMove,
-}
 
 /// Local edge state for the retail TypeSelect command.
 ///
@@ -386,14 +380,44 @@ pub(crate) enum CursorFeedbackKind {
     AresAction(u16),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum HoverTargetKind {
-    FriendlyUnit,
-    FriendlyStructure,
-    EnemyUnit,
-    EnemyStructure,
-    HiddenEnemy,
+impl From<crate::sim::seat_cursor::CursorAction> for CursorFeedbackKind {
+    fn from(action: crate::sim::seat_cursor::CursorAction) -> Self {
+        use crate::sim::seat_cursor::CursorAction as Action;
+        match action {
+            Action::Default => Self::Default,
+            Action::Select => Self::Select,
+            Action::Move => Self::Move,
+            Action::AttackMove => Self::AttackMove,
+            Action::GuardArea => Self::GuardArea,
+            Action::FriendlyUnit => Self::FriendlyUnit,
+            Action::FriendlyStructure => Self::FriendlyStructure,
+            Action::EnemyUnit => Self::EnemyUnit,
+            Action::EnemyStructure => Self::EnemyStructure,
+            Action::EnemyOutOfRange => Self::EnemyOutOfRange,
+            Action::Harvest => Self::Harvest,
+            Action::Invalid => Self::Invalid,
+            Action::Deploy => Self::Deploy,
+            Action::NoDeploy => Self::NoDeploy,
+            Action::Enter => Self::Enter,
+            Action::EnterTunnel => Self::EnterTunnel,
+            Action::Grind => Self::Grind,
+            Action::NoEnter => Self::NoEnter,
+            Action::Tote => Self::Tote,
+            Action::Heal => Self::Heal,
+            Action::EngineerDamage => Self::EngineerDamage,
+            Action::RepairAction(valid) => Self::RepairAction(valid),
+            Action::Demolish => Self::Demolish,
+            Action::WeaponDemolish => Self::WeaponDemolish,
+            Action::AirStrike => Self::AirStrike,
+            Action::IvanBomb => Self::IvanBomb,
+            Action::NoIvanBomb => Self::NoIvanBomb,
+            Action::DisarmBomb => Self::DisarmBomb,
+            Action::Detonate => Self::Detonate,
+            Action::AresAction(index) => Self::AresAction(index),
+        }
+    }
 }
+
 
 /// Mutually-exclusive cursor-on-tactical-map targeting modes.
 ///

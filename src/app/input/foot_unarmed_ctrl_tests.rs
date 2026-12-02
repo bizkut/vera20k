@@ -4,7 +4,7 @@
 //! allied_object_action.json; the flat Rust arena is not a movement golden.
 
 use super::*;
-use crate::app::input::cursor::{capability_cursor_for_hover, cursor_id_for_feedback};
+use crate::app::input::cursor::{cursor_id_for_feedback};
 use crate::app::types::CursorId;
 use crate::rules::retail_ini_fixture::RetailBattleRules;
 use crate::rules::{overlay_types::OverlayTypeRegistry, ruleset::RuleSet};
@@ -98,8 +98,8 @@ fn retail_unarmed_ctrl_click_matches_original_selection_and_navigation() {
         ));
         let before = sim.state_hash();
         let rng = sim.rng_state();
-        let feedback = capability_cursor_for_hover(
-            &sim,
+        let feedback = crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::capability_cursor_for_hover(
+            &sim, &(&sim).control_projection(),
             &[miner],
             Some(miner),
             &HoverTargetKindWithId {
@@ -112,7 +112,7 @@ fn retail_unarmed_ctrl_click_matches_original_selection_and_navigation() {
             false,
             false,
             &mut Default::default(),
-        );
+        ));
         let expected_cursor = match row["cursor"]["output"]["cursor_row"].as_u64().unwrap() {
             17 => CursorId::Select,
             19 => CursorId::NoMove,
@@ -213,15 +213,10 @@ fn a_mixed_ctrl_click_keeps_the_armed_order_without_an_unarmed_attack() {
         cursor_owner(&sim, &retail.rules, &selected, enemy),
         Some(tank)
     );
-    let armed = attack_branch_orders(
-        &sim,
-        &retail.rules,
-        &selected,
-        TargetKind::Entity(enemy),
-        true,
-        OrderMode::Move,
-        &overlays,
-    );
+    let armed = attack_branch_orders(&sim, &(&sim).control_projection(), &retail.rules, &selected, &selected, TargetKind::Entity(enemy),
+    true,
+    OrderMode::Move,
+    &overlays,);
     assert_eq!(armed.receivers, [tank].into_iter().collect());
     assert_eq!(
         armed.commands,

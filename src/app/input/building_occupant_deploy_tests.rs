@@ -188,11 +188,11 @@ fn deploy_key_on_a_selected_loaded_bio_reactor_does_not_unload_absorber_cargo() 
     );
     // The same physical loaded object still admits its independent self-click
     // Unload through Building447330/44353F and actually releases its Cargo.
-    let hover = crate::app::input::entity_pick::HoverTargetKindWithId {
-        kind: crate::app::types::HoverTargetKind::FriendlyStructure,
+    let hover = crate::sim::seat_cursor::HoverTargetKindWithId {
+        kind: crate::sim::seat_cursor::HoverTargetKind::FriendlyStructure,
         stable_id: reactor,
     };
-    let clicked = crate::app::input::context_order::self_click_command(
+    let clicked = crate::sim::seat_interface::self_click_command(
         &runtime.simulation,
         &runtime.resources.rules,
         Some(runtime.resources.rules.overlay_registry()),

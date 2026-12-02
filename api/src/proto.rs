@@ -693,7 +693,7 @@ pub struct Action {
     /// Chosen by the client and echoed in every result.
     #[prost(uint32, tag = "1")]
     pub action_id: u32,
-    #[prost(oneof = "action::Action", tags = "2, 3, 4, 5, 6")]
+    #[prost(oneof = "action::Action", tags = "2, 3, 4, 5, 6, 10")]
     pub action: ::core::option::Option<action::Action>,
 }
 /// Nested message and enum types in `Action`.
@@ -710,6 +710,8 @@ pub mod action {
         Diplomacy(super::ActionDiplomacy),
         #[prost(message, tag = "6")]
         Chat(super::ActionChat),
+        #[prost(message, tag = "10")]
+        Smart(super::ActionSmart),
     }
 }
 /// One row of the game's command table (RFC 0001 appendix 8.3).
@@ -754,6 +756,39 @@ pub mod action_raw_order {
         #[prost(uint32, tag = "5")]
         FactoryKind(u32),
     }
+}
+/// A context click by the supplied seat-owned selection. Exactly one target is
+/// required. Modifiers are keyboard state at the click, not queued commands.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ActionSmart {
+    #[prost(uint64, repeated, tag = "1")]
+    pub unit_tags: ::prost::alloc::vec::Vec<u64>,
+    #[prost(message, optional, tag = "4")]
+    pub modifiers: ::core::option::Option<CursorModifiers>,
+    /// Used instead of an unreadable unit tag, without revealing its location.
+    #[prost(message, optional, tag = "5")]
+    pub fallback_cell: ::core::option::Option<CellPoint>,
+    #[prost(oneof = "action_smart::Target", tags = "2, 3")]
+    pub target: ::core::option::Option<action_smart::Target>,
+}
+/// Nested message and enum types in `ActionSmart`.
+pub mod action_smart {
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Oneof)]
+    pub enum Target {
+        #[prost(message, tag = "2")]
+        Cell(super::CellPoint),
+        #[prost(uint64, tag = "3")]
+        UnitTag(u64),
+    }
+}
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct CursorModifiers {
+    #[prost(bool, tag = "1")]
+    pub ctrl: bool,
+    #[prost(bool, tag = "2")]
+    pub shift: bool,
+    #[prost(bool, tag = "3")]
+    pub alt: bool,
 }
 /// The game's cheer (`Command::Cheer`).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
@@ -1138,7 +1173,7 @@ pub struct RequestQuery {
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct Query {
-    #[prost(oneof = "query::Query", tags = "1, 2, 3, 4, 5, 8")]
+    #[prost(oneof = "query::Query", tags = "1, 2, 3, 4, 5, 7, 8")]
     pub query: ::core::option::Option<query::Query>,
 }
 /// Nested message and enum types in `Query`.
@@ -1155,8 +1190,33 @@ pub mod query {
         Engage(super::QueryEngage),
         #[prost(message, tag = "5")]
         SuperweaponTarget(super::QuerySuperWeaponTarget),
+        #[prost(message, tag = "7")]
+        CursorAction(super::QueryCursorAction),
         #[prost(message, tag = "8")]
         Threat(super::QueryThreat),
+    }
+}
+/// Ask what the same context click as ActionSmart would do, without issuing it.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct QueryCursorAction {
+    #[prost(uint64, repeated, tag = "1")]
+    pub unit_tags: ::prost::alloc::vec::Vec<u64>,
+    #[prost(message, optional, tag = "4")]
+    pub modifiers: ::core::option::Option<CursorModifiers>,
+    /// Used instead of an unreadable unit tag, without revealing its location.
+    #[prost(message, optional, tag = "5")]
+    pub fallback_cell: ::core::option::Option<CellPoint>,
+    #[prost(oneof = "query_cursor_action::Target", tags = "2, 3")]
+    pub target: ::core::option::Option<query_cursor_action::Target>,
+}
+/// Nested message and enum types in `QueryCursorAction`.
+pub mod query_cursor_action {
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Oneof)]
+    pub enum Target {
+        #[prost(message, tag = "2")]
+        Cell(super::CellPoint),
+        #[prost(uint64, tag = "3")]
+        UnitTag(u64),
     }
 }
 /// Whether a unit (or a movement zone from a cell) can reach a cell, by the
@@ -1237,7 +1297,7 @@ pub struct ResponseQuery {
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct QueryResult {
-    #[prost(oneof = "query_result::Result", tags = "1, 2, 3, 4, 5, 7, 6")]
+    #[prost(oneof = "query_result::Result", tags = "1, 2, 3, 4, 5, 7, 8, 6")]
     pub result: ::core::option::Option<query_result::Result>,
 }
 /// Nested message and enum types in `QueryResult`.
@@ -1256,11 +1316,21 @@ pub mod query_result {
         SuperweaponTarget(super::SuperWeaponTargetResult),
         #[prost(message, tag = "7")]
         Threat(super::ThreatResult),
+        #[prost(message, tag = "8")]
+        CursorAction(super::CursorActionResult),
         /// The query names an object or cell contents the seat cannot read, or
         /// something unknown: nothing more is said.
         #[prost(string, tag = "6")]
         Unknown(::prost::alloc::string::String),
     }
+}
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct CursorActionResult {
+    #[prost(enumeration = "CursorAction", tag = "1")]
+    pub action: i32,
+    /// Present only for CURSOR_ACTION_ARES_ACTION.
+    #[prost(uint32, optional, tag = "2")]
+    pub ares_action: ::core::option::Option<u32>,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct PathingResult {
@@ -1751,6 +1821,123 @@ impl AbilityTarget {
             "ABILITY_TARGET_CELL_OR_UNIT" => Some(Self::CellOrUnit),
             "ABILITY_TARGET_CELL_OR_NONE" => Some(Self::CellOrNone),
             "ABILITY_TARGET_ANY" => Some(Self::Any),
+            _ => None,
+        }
+    }
+}
+/// The context action, not the cursor artwork or camera controls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, ::prost::Enumeration)]
+#[repr(i32)]
+pub enum CursorAction {
+    Unspecified = 0,
+    Default = 1,
+    Select = 2,
+    Move = 3,
+    AttackMove = 4,
+    GuardArea = 5,
+    FriendlyUnit = 6,
+    FriendlyStructure = 7,
+    EnemyUnit = 8,
+    EnemyStructure = 9,
+    EnemyOutOfRange = 10,
+    Harvest = 11,
+    Invalid = 12,
+    Deploy = 13,
+    NoDeploy = 14,
+    Enter = 15,
+    EnterTunnel = 16,
+    Grind = 17,
+    NoEnter = 18,
+    Tote = 19,
+    Heal = 20,
+    EngineerDamage = 21,
+    Repair = 22,
+    NoRepair = 23,
+    Demolish = 24,
+    WeaponDemolish = 25,
+    AirStrike = 26,
+    IvanBomb = 27,
+    NoIvanBomb = 28,
+    DisarmBomb = 29,
+    Detonate = 30,
+    AresAction = 31,
+}
+impl CursorAction {
+    /// String value of the enum field names used in the ProtoBuf definition.
+    ///
+    /// The values are not transformed in any way and thus are considered stable
+    /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+    pub fn as_str_name(&self) -> &'static str {
+        match self {
+            Self::Unspecified => "CURSOR_ACTION_UNSPECIFIED",
+            Self::Default => "CURSOR_ACTION_DEFAULT",
+            Self::Select => "CURSOR_ACTION_SELECT",
+            Self::Move => "CURSOR_ACTION_MOVE",
+            Self::AttackMove => "CURSOR_ACTION_ATTACK_MOVE",
+            Self::GuardArea => "CURSOR_ACTION_GUARD_AREA",
+            Self::FriendlyUnit => "CURSOR_ACTION_FRIENDLY_UNIT",
+            Self::FriendlyStructure => "CURSOR_ACTION_FRIENDLY_STRUCTURE",
+            Self::EnemyUnit => "CURSOR_ACTION_ENEMY_UNIT",
+            Self::EnemyStructure => "CURSOR_ACTION_ENEMY_STRUCTURE",
+            Self::EnemyOutOfRange => "CURSOR_ACTION_ENEMY_OUT_OF_RANGE",
+            Self::Harvest => "CURSOR_ACTION_HARVEST",
+            Self::Invalid => "CURSOR_ACTION_INVALID",
+            Self::Deploy => "CURSOR_ACTION_DEPLOY",
+            Self::NoDeploy => "CURSOR_ACTION_NO_DEPLOY",
+            Self::Enter => "CURSOR_ACTION_ENTER",
+            Self::EnterTunnel => "CURSOR_ACTION_ENTER_TUNNEL",
+            Self::Grind => "CURSOR_ACTION_GRIND",
+            Self::NoEnter => "CURSOR_ACTION_NO_ENTER",
+            Self::Tote => "CURSOR_ACTION_TOTE",
+            Self::Heal => "CURSOR_ACTION_HEAL",
+            Self::EngineerDamage => "CURSOR_ACTION_ENGINEER_DAMAGE",
+            Self::Repair => "CURSOR_ACTION_REPAIR",
+            Self::NoRepair => "CURSOR_ACTION_NO_REPAIR",
+            Self::Demolish => "CURSOR_ACTION_DEMOLISH",
+            Self::WeaponDemolish => "CURSOR_ACTION_WEAPON_DEMOLISH",
+            Self::AirStrike => "CURSOR_ACTION_AIR_STRIKE",
+            Self::IvanBomb => "CURSOR_ACTION_IVAN_BOMB",
+            Self::NoIvanBomb => "CURSOR_ACTION_NO_IVAN_BOMB",
+            Self::DisarmBomb => "CURSOR_ACTION_DISARM_BOMB",
+            Self::Detonate => "CURSOR_ACTION_DETONATE",
+            Self::AresAction => "CURSOR_ACTION_ARES_ACTION",
+        }
+    }
+    /// Creates an enum from field names used in the ProtoBuf definition.
+    pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+        match value {
+            "CURSOR_ACTION_UNSPECIFIED" => Some(Self::Unspecified),
+            "CURSOR_ACTION_DEFAULT" => Some(Self::Default),
+            "CURSOR_ACTION_SELECT" => Some(Self::Select),
+            "CURSOR_ACTION_MOVE" => Some(Self::Move),
+            "CURSOR_ACTION_ATTACK_MOVE" => Some(Self::AttackMove),
+            "CURSOR_ACTION_GUARD_AREA" => Some(Self::GuardArea),
+            "CURSOR_ACTION_FRIENDLY_UNIT" => Some(Self::FriendlyUnit),
+            "CURSOR_ACTION_FRIENDLY_STRUCTURE" => Some(Self::FriendlyStructure),
+            "CURSOR_ACTION_ENEMY_UNIT" => Some(Self::EnemyUnit),
+            "CURSOR_ACTION_ENEMY_STRUCTURE" => Some(Self::EnemyStructure),
+            "CURSOR_ACTION_ENEMY_OUT_OF_RANGE" => Some(Self::EnemyOutOfRange),
+            "CURSOR_ACTION_HARVEST" => Some(Self::Harvest),
+            "CURSOR_ACTION_INVALID" => Some(Self::Invalid),
+            "CURSOR_ACTION_DEPLOY" => Some(Self::Deploy),
+            "CURSOR_ACTION_NO_DEPLOY" => Some(Self::NoDeploy),
+            "CURSOR_ACTION_ENTER" => Some(Self::Enter),
+            "CURSOR_ACTION_ENTER_TUNNEL" => Some(Self::EnterTunnel),
+            "CURSOR_ACTION_GRIND" => Some(Self::Grind),
+            "CURSOR_ACTION_NO_ENTER" => Some(Self::NoEnter),
+            "CURSOR_ACTION_TOTE" => Some(Self::Tote),
+            "CURSOR_ACTION_HEAL" => Some(Self::Heal),
+            "CURSOR_ACTION_ENGINEER_DAMAGE" => Some(Self::EngineerDamage),
+            "CURSOR_ACTION_REPAIR" => Some(Self::Repair),
+            "CURSOR_ACTION_NO_REPAIR" => Some(Self::NoRepair),
+            "CURSOR_ACTION_DEMOLISH" => Some(Self::Demolish),
+            "CURSOR_ACTION_WEAPON_DEMOLISH" => Some(Self::WeaponDemolish),
+            "CURSOR_ACTION_AIR_STRIKE" => Some(Self::AirStrike),
+            "CURSOR_ACTION_IVAN_BOMB" => Some(Self::IvanBomb),
+            "CURSOR_ACTION_NO_IVAN_BOMB" => Some(Self::NoIvanBomb),
+            "CURSOR_ACTION_DISARM_BOMB" => Some(Self::DisarmBomb),
+            "CURSOR_ACTION_DETONATE" => Some(Self::Detonate),
+            "CURSOR_ACTION_ARES_ACTION" => Some(Self::AresAction),
             _ => None,
         }
     }

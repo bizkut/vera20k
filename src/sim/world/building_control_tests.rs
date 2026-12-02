@@ -274,3 +274,85 @@ fn building_mission_only_selection_uses_native_virtual_control_admission() {
     }
     assert_eq!(compared, 58);
 }
+
+#[test]
+fn named_seat_projects_its_house_without_changing_native_view() {
+    let (mut sim, rules) = fixture(&serde_json::json!({
+        "profile": "factory", "session_mode": 1
+    }));
+    let current = sim.session.current_house().unwrap();
+    let seat = sim.intern("Seat");
+    sim.houses.register(HouseState::new(seat, 1, None, true, 0, 1));
+    sim.substrate.entities.get_mut(ACTOR).unwrap().set_owner_for_test(seat);
+    let mut other = GameEntity::test_default_of_category(
+        ACTOR + 1,
+        "BUILDING",
+        "Americans",
+        11,
+        20,
+        EntityCategory::Structure,
+    );
+    other.set_owner_for_test(current);
+    other.set_type_ref_for_test(sim.intern("BUILDING"));
+    sim.substrate.entities.insert(other);
+
+    let native = control_projection(&sim.session, &sim.houses);
+    let view = ControlProjection::for_seat(&sim.session, &sim.houses, seat, None).unwrap();
+    assert_eq!(view.local_command_house(), Some(seat));
+    assert!(native.can_order(current));
+    assert!(!native.can_order(seat));
+    assert!(view.native_current_player(current));
+    assert!(view.can_order(seat));
+    assert!(view.can_select(seat));
+    assert!(view.can_manage(seat));
+    assert!(!view.can_order(current));
+    assert!(!view.can_order_from(current, current));
+    assert!(sim.local_techno_controllable_with(&view, ACTOR, &rules));
+    assert!(!sim.local_techno_controllable_with(&view, ACTOR + 1, &rules));
+    assert!(sim.local_takes_rally_point_with(&view, ACTOR, current, &rules));
+    assert!(!sim.local_takes_rally_point_with(&view, ACTOR + 1, current, &rules));
+    assert!(sim.can_issue_local_command_with(
+        &view,
+        &crate::sim::command::Command::Stop { entity_id: ACTOR },
+        &rules,
+    ));
+    assert!(!sim.can_issue_local_command_with(
+        &view,
+        &crate::sim::command::Command::Stop { entity_id: ACTOR + 1 },
+        &rules,
+    ));
+    assert!(ControlProjection::for_seat(&sim.session, &sim.houses, seat, Some(0)).is_none());
+}
+
+#[test]
+fn named_seat_uses_its_source_specific_delegations() {
+    use crate::sim::control_authority::{ControlGrant, ControlGrantLevel};
+    use crate::sim::scenario_session::ScenarioGameMode;
+    use crate::sim::world::sim_state_access::{install_control_grants, install_session_mode};
+
+    let mut sim = Simulation::with_seed(31);
+    let primary = sim.intern("Primary");
+    let units = sim.intern("Units");
+    let full = sim.intern("Full");
+    for (index, house) in [primary, units, full].into_iter().enumerate() {
+        sim.houses.register(HouseState::new(house, index as u8, None, true, 0, 1));
+    }
+    sim.session.set_current_house_for_test(Some(units));
+    install_session_mode(&mut sim.session, &mut sim.mapgen_rng, ScenarioGameMode::Lan);
+    sim.session.install_shared_house_sources(vec![0, 0, 1, 2], Some(0));
+    install_control_grants(&mut sim.session, &sim.houses, vec![
+        ControlGrant { source: 1, house: 1, level: ControlGrantLevel::UnitsOnly },
+        ControlGrant { source: 1, house: 2, level: ControlGrantLevel::FullControl },
+    ]).unwrap();
+
+    let seat = ControlProjection::for_seat(&sim.session, &sim.houses, primary, Some(1)).unwrap();
+    let other = ControlProjection::for_seat(&sim.session, &sim.houses, primary, Some(0)).unwrap();
+    assert!(seat.can_order(primary));
+    assert!(seat.can_order(units));
+    assert!(!seat.can_manage(units));
+    assert!(seat.can_manage(full));
+    assert!(!seat.can_manage_primary_house(full, primary));
+    assert!(!other.can_order(units));
+    assert!(ControlProjection::for_seat(&sim.session, &sim.houses, primary, None).is_none());
+    assert!(ControlProjection::for_seat(&sim.session, &sim.houses, primary, Some(2)).is_none());
+}

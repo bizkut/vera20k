@@ -92,9 +92,9 @@ fn simple_deployer_key_preserves_infantry_and_transport_routes() {
 
 #[test]
 fn ground_transport_deploy_key_matches_native_producer_and_keeps_self_click_separate() {
-    use crate::app::input::context_order::{self_answers_no_deploy, self_click_command};
-    use crate::app::input::entity_pick::HoverTargetKindWithId;
-    use crate::app::types::HoverTargetKind;
+    use crate::sim::seat_interface::{self_answers_no_deploy, self_click_command};
+    use crate::sim::seat_cursor::HoverTargetKindWithId;
+    use crate::sim::seat_cursor::HoverTargetKind;
 
     let native = crate::test_fixture::json("tools/spatial_oracle/ground_transport_deploy.json");
     let capacity = native["fixture"]["passengers"]

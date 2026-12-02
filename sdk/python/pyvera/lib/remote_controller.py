@@ -98,6 +98,56 @@ def raw_order(command: str | int, *,
     return order
 
 
+def _click(message: Any, unit_tags: Iterable[int], *,
+           cell: tuple[int, int] | raw_pb2.CellPoint | None,
+           unit_tag: int | None,
+           fallback_cell: tuple[int, int] | raw_pb2.CellPoint | None,
+           ctrl: bool, shift: bool, alt: bool) -> Any:
+    if (cell is None) == (unit_tag is None):
+        raise ValueError('a click requires exactly one cell or unit tag')
+    if fallback_cell is not None and unit_tag is None:
+        raise ValueError('a fallback cell requires a unit target')
+    message.unit_tags.extend(unit_tags)
+    if cell is not None:
+        if isinstance(cell, raw_pb2.CellPoint):
+            message.cell.CopyFrom(cell)
+        else:
+            message.cell.x, message.cell.y = cell
+    else:
+        message.unit_tag = unit_tag
+    if fallback_cell is not None:
+        if isinstance(fallback_cell, raw_pb2.CellPoint):
+            message.fallback_cell.CopyFrom(fallback_cell)
+        else:
+            message.fallback_cell.x, message.fallback_cell.y = fallback_cell
+    message.modifiers.CopyFrom(raw_pb2.CursorModifiers(ctrl=ctrl, shift=shift, alt=alt))
+    return message
+
+
+def smart_action(unit_tags: Iterable[int], *,
+                 cell: tuple[int, int] | raw_pb2.CellPoint | None = None,
+                 unit_tag: int | None = None,
+                 fallback_cell: tuple[int, int] | raw_pb2.CellPoint | None = None,
+                 ctrl: bool = False, shift: bool = False,
+                 alt: bool = False) -> raw_pb2.ActionSmart:
+    """Build a context click for `RemoteController.actions`."""
+    return _click(raw_pb2.ActionSmart(), unit_tags, cell=cell, unit_tag=unit_tag,
+                  fallback_cell=fallback_cell, ctrl=ctrl, shift=shift, alt=alt)
+
+
+def cursor_query(unit_tags: Iterable[int], *,
+                 cell: tuple[int, int] | raw_pb2.CellPoint | None = None,
+                 unit_tag: int | None = None,
+                 fallback_cell: tuple[int, int] | raw_pb2.CellPoint | None = None,
+                 ctrl: bool = False, shift: bool = False,
+                 alt: bool = False) -> raw_pb2.Query:
+    """Build the read-only query for the same click as `smart_action`."""
+    click = _click(raw_pb2.QueryCursorAction(), unit_tags, cell=cell,
+                   unit_tag=unit_tag, fallback_cell=fallback_cell,
+                   ctrl=ctrl, shift=shift, alt=alt)
+    return raw_pb2.Query(cursor_action=click)
+
+
 class ConnectError(Exception):
     """No connection to the game could be made."""
 
@@ -302,6 +352,11 @@ class RemoteController:
         actions = [raw_pb2.Action(action_id=first_action_id + index, order=order)
                    for index, order in enumerate(orders)]
         return self.actions(actions)
+
+    def smart(self, click: raw_pb2.ActionSmart, *,
+              action_id: int = 0) -> raw_pb2.ResponseAction:
+        """Stage a context click with its client-chosen action id."""
+        return self.actions([raw_pb2.Action(action_id=action_id, smart=click)])
 
     def chat(self, message: str, *, scope: int = raw_pb2.CHAT_SCOPE_EVERYONE,
              player_id: int | None = None,

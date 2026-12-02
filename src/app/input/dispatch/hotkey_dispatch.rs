@@ -36,7 +36,7 @@ use crate::app::persistence::options_profile::RetailOptionsProfile;
 use crate::app::presentation::state::MatchPresentationState;
 use crate::app::process_assets::ProcessAssets;
 use crate::app::renderer_state::RendererState;
-use crate::app::types::OrderMode;
+use crate::sim::seat_cursor::OrderMode;
 use crate::audio::sfx::SfxPlayer;
 use crate::ui::sidebar::{SidebarAction, SidebarTab};
 use winit::event::ElementState;

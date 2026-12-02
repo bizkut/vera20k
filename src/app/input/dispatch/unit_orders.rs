@@ -626,10 +626,10 @@ fn deploy_key_command_with(
         }
         _ => {
             // Aircraft and other deployers retain their existing routing.
-            super::transport_orders::unload_command_with(sim, control, entity, obj, local_owner)
+            crate::sim::seat_interface::unload_command_with(sim, control, entity, obj, local_owner)
                 .or_else(|| {
                     let object = obj?;
-                    (super::context_order::is_simple_deploy_unit(entity, object)
+                    (crate::sim::seat_interface::is_simple_deploy_unit(entity, object)
                         || object.deploys_into.is_some()
                         || rules.is_some_and(|rules| {
                             crate::sim::deploy::unit_fires_on_deploy(sim.interner(), entity, rules)

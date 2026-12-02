@@ -2,7 +2,7 @@
 
 | | |
 | --- | --- |
-| RFC version | 0.12.0 |
+| RFC version | 0.13.0 |
 | Status | Draft. Phases 1 to 3 are implemented as protocol 0.3 (one seat against computers, raw interface, the `pyvera` environment and the mini-games: [protocol](../api/protocol.md), [environment](../api/environment.md), [mini-games](../api/mini_games.md)); each phase's residuals are listed below its as-built section ([2](#phase-2-as-built), [3](#phase-3-as-built)). Phase 4's replay, exchange, observers, chat, interface track and mod launches are built ([as built so far](#phase-4-as-built-so-far)); the LAN comparison is recorded below. The phase 0 budget targets remain to be measured when asked for. |
 | Created | 2026-11-30 |
 | APIs | `vera:api@0.8` (preview) |
@@ -1482,6 +1482,21 @@ A LAN match starts from its measured response time instead (`initial_multiplayer
 - The verifier stages native records at the transfer frame implied by the recorded stamp and timing. The exchange stamps them again and orders them by house. Recorded packet-admission order can be local-first and differ between clients; `Execute_DoList` (`0x0064C380`) scans sources in order and keeps each source's own order, so execution order is not local-first. The verifier compares against that execution order. Opcode 4 is a MegaMission gameplay command; opcode 28 is FRAMEINFO checksum/timing traffic. Original input times and packet arrivals are not reconstructed.
 - Capture regression: on the #8 build the replay asset selection scanned INIs every frame, and the diagnostic failed to find a local mobile object in 3/3 paired attempts; moving selection into startup capture passed 3/3. The fix is separate (PR #9).
 
+### Phase 5 as built so far
+
+Protocol 0.9 begins E10 with tactical cursor actions and context clicks. Core's
+seat-facing click and cursor decisions accept a named-house `ControlProjection`
+and explicit selection. The windowed client supplies its picked object, keys
+and order mode, then schedules the resulting commands and plays the existing
+cursor art and sounds. The API's `cursor_action` query and `smart` action use
+the same decisions. The API checks selection ownership and target visibility;
+an unreadable target can be treated as a cell only when the caller supplies
+its last known cell.
+
+Picking, selection policy, control groups, order-mode state, Planning Mode
+builders, sidebar, camera and radar remain later seat-interface chains. The
+client still owns frame and screen picking, scheduling and presentation.
+
 ## Risks
 
 | Risk | Effect | Answer |
@@ -1525,6 +1540,7 @@ A LAN match starts from its measured response time instead (`initial_multiplayer
 
 | Version | Date | Change |
 | --- | --- | --- |
+| 0.13.0 | 2026-12-02 | Phase 5 begins: seat-specific tactical cursor and click decisions, `cursor_action` and `smart`. |
 | 0.12.0 | 2026-12-02 | Two-process LAN recordings verified through the per-seat exchange; recorded admission and send-time limits distinguished. |
 | 0.1.0 | 2026-11-30 | First draft |
 | 0.2.0 | 2026-11-30 | After review against the code and the references. Added Findings. Lockstep topology for several seats. The decision barrier and the frame table. Roles and limits on the listener. The `screen` class and side-channel rules. Planning Mode, diplomacy, beacons, chat and resign taken out of the order table. Debug through recorded host actions. Results apart from score rows. Seeded reset apart from checkpoints. Replay labels and the interface track. Spatial conventions and bundles. Profiles enforced by the game. Converter contract. The listener in every desktop build. Corrected paths, visibilities and game-speed rows |

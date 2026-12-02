@@ -8,10 +8,8 @@
 //! duration; neither native whole-world timing nor native pixels are certified.
 
 use super::*;
-use crate::app::input::cursor::{
-    ActionDistanceTarget, capability_cursor_for_hover, cursor_id_for_feedback,
-    select_best_for_action,
-};
+use crate::app::input::cursor::cursor_id_for_feedback;
+use crate::sim::seat_cursor::{ActionDistanceTarget, select_best_for_action};
 use crate::app::types::{CursorFeedbackKind, CursorId};
 use crate::headless_scenario::HeadlessScenario;
 use crate::rules::ruleset::RuleSet;
@@ -75,18 +73,18 @@ fn resolve_hut_orders(
             repairable_span
         ))
     );
-    let feedback = capability_cursor_for_hover(
-        sim,
+    let feedback = crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::capability_cursor_for_hover(
+        sim, &(sim).control_projection(),
         &original_selection,
         best,
         &hover,
         Some(rules),
         None,
-        crate::app::input::context_order::OrderModifier::Normal,
+        crate::sim::seat_interface::OrderModifier::Normal,
         false,
         false,
         &mut Default::default(),
-    );
+    ));
     // The executed caller proves identical action for self/allied/hostile.
     // Check every relation golden, avoiding an invented expected-action formula.
     let mut action = None;

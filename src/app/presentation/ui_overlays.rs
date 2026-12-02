@@ -6,7 +6,7 @@ use crate::app::frontend::state::FrontendState;
 use crate::app::input::cursor::{
     CursorTargets, current_cursor_feedback_kind, cursor_id_for_feedback,
 };
-use crate::app::input::entity_pick::HoverObject;
+use crate::sim::seat_cursor::{HoverObject, HoverTargetKind};
 use crate::app::match_runtime::state::MatchState;
 use crate::app::persistence::PersistenceState;
 use crate::app::presentation::frame::{ObjectRecord, PresentationFrame};
@@ -15,7 +15,7 @@ use crate::app::presentation::state::MatchPresentationState;
 use crate::app::process_assets::ProcessAssets;
 use crate::app::renderer_state::RendererState;
 use crate::app::state::PlatformState;
-use crate::app::types::{CursorId, HoverTargetKind, SoftwareCursorSequence};
+use crate::app::types::{CursorId, SoftwareCursorSequence};
 use crate::assets::csf_file::{CsfArg, format_csf};
 use crate::map::entities::EntityCategory;
 use crate::map::houses::HouseColorMap;

@@ -140,7 +140,7 @@ pub fn local_takes_rally_point_with(
     viewer: InternedId,
     rules: &RuleSet,
 ) -> bool {
-    if !session.has_custom_control_grants() {
+    if !control.is_named_seat() && !session.has_custom_control_grants() {
         return takes_rally_point(
             entities,
             interner,
@@ -228,6 +228,24 @@ impl Simulation {
             rules,
         )
     }
+
+    /// Object selectability as seen by a specific seat, independently of PlayerPtr.
+    pub fn object_is_selectable_for_viewer(
+        &self,
+        stable_id: u64,
+        rules: &RuleSet,
+        viewer: Option<InternedId>,
+    ) -> bool {
+        object_is_selectable_for_viewer(
+            &self.substrate.entities,
+            &self.interner,
+            &self.fog,
+            &self.house_alliances,
+            stable_id,
+            rules,
+            viewer,
+        )
+    }
 }
 
 /// Object5F6C30 (+138), with Foot4DFA50's +6AD guard for mobile objects.
@@ -243,6 +261,20 @@ pub fn object_is_selectable(
     stable_id: u64,
     rules: &RuleSet,
 ) -> bool {
+    object_is_selectable_for_viewer(
+        entities, interner, fog, alliances, stable_id, rules, session.current_house(),
+    )
+}
+
+fn object_is_selectable_for_viewer(
+    entities: &EntityStore,
+    interner: &StringInterner,
+    fog: &FogState,
+    alliances: &HouseAlliances,
+    stable_id: u64,
+    rules: &RuleSet,
+    viewer: Option<InternedId>,
+) -> bool {
     let Some(entity) = entities.get(stable_id) else {
         return false;
     };
@@ -251,7 +283,7 @@ pub fn object_is_selectable(
     {
         return false;
     }
-    if session.current_house().is_some_and(|house| {
+    if viewer.is_some_and(|house| {
         entity.disguise_hides_house_from(house, Some(fog), Some(alliances), interner)
     }) {
         return false;

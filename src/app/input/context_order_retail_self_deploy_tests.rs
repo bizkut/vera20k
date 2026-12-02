@@ -4,7 +4,6 @@
 //! production cursor and click helpers.
 
 use super::*;
-use crate::app::input::cursor::capability_cursor_for_hover;
 use crate::app::types::CursorFeedbackKind;
 use crate::rules::ruleset::RuleSet;
 use crate::sim::world::Simulation;
@@ -36,8 +35,8 @@ fn self_click(
     };
     let owner = sim.interner().get("Americans").unwrap();
     (
-        capability_cursor_for_hover(
-            sim,
+        crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::capability_cursor_for_hover(
+            sim, &(sim).control_projection(),
             &[id],
             Some(id),
             &hover,
@@ -47,7 +46,7 @@ fn self_click(
             false,
             planning,
             &mut Default::default(),
-        ),
+        )),
         self_click_command(sim, rules, None, owner, &[id], Some(&hover), planning),
     )
 }

@@ -7,7 +7,7 @@
 //! (`0x004D774F`), then the production receivers.
 
 use super::*;
-use crate::app::input::cursor::{capability_cursor_for_hover, cursor_id_for_feedback};
+use crate::app::input::cursor::{cursor_id_for_feedback};
 use crate::app::types::{CursorFeedbackKind, CursorId};
 use crate::rules::ruleset::RuleSet;
 use crate::sim::house_state::HouseState;
@@ -89,8 +89,8 @@ fn chord_cursor(
     modifier: OrderModifier,
     force_move_key: bool,
 ) -> Option<CursorId> {
-    cursor_id_for_feedback(capability_cursor_for_hover(
-        sim,
+    cursor_id_for_feedback(crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::capability_cursor_for_hover(
+        sim, &(sim).control_projection(),
         &[actor],
         Some(actor),
         &HoverTargetKindWithId {
@@ -103,7 +103,7 @@ fn chord_cursor(
         force_move_key,
         false,
         &mut Default::default(),
-    ))
+    )))
 }
 
 fn hover(grinder: u64) -> HoverTargetKindWithId {
@@ -188,9 +188,10 @@ fn a_players_vehicle_and_rifleman_grind_at_their_own_grinder() {
     );
 }
 
+
 #[test]
 fn delegated_infantry_grinds_when_its_house_is_hostile_to_the_viewer() {
-    use crate::app::input::entity_pick::hover_object_by_id;
+    use crate::sim::seat_cursor::hover_object_by_id;
     use crate::sim::command::MEGAMISSION_OPCODE;
     use crate::sim::control_authority::{ControlGrant, ControlGrantLevel};
     use crate::sim::scenario_session::ScenarioGameMode;
@@ -224,13 +225,13 @@ fn delegated_infantry_grinds_when_its_house_is_hostile_to_the_viewer() {
         level: ControlGrantLevel::UnitsOnly,
     }])
     .unwrap();
-    let Some(HoverObject::Techno(hover)) = hover_object_by_id(&sim, grinder, "Americans") else {
+    let Some(HoverObject::Techno(hover)) = hover_object_by_id(&sim, grinder, sim.interner().get("Americans").unwrap()) else {
         panic!("expected the grinder's live hover classification");
     };
     assert_eq!(hover.kind, HoverTargetKind::EnemyStructure);
     assert_eq!(
-        cursor_id_for_feedback(capability_cursor_for_hover(
-            &sim,
+        cursor_id_for_feedback(crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::capability_cursor_for_hover(
+            &sim, &(&sim).control_projection(),
             &[infantry],
             Some(infantry),
             &hover,
@@ -240,7 +241,7 @@ fn delegated_infantry_grinds_when_its_house_is_hostile_to_the_viewer() {
             false,
             false,
             &mut Default::default(),
-        )),
+        ))),
         Some(CursorId::Enter)
     );
     let mut selected = vec![infantry];
@@ -302,7 +303,7 @@ fn delegated_infantry_grinds_when_its_house_is_hostile_to_the_viewer() {
 /// authority over that Grinder does not let a different House feed it.
 #[test]
 fn allied_delegated_grinder_refuses_other_house_infantry_on_hover_and_click() {
-    use crate::app::input::entity_pick::hover_object_by_id;
+    use crate::sim::seat_cursor::hover_object_by_id;
     use crate::sim::control_authority::{ControlGrant, ControlGrantLevel};
     use crate::sim::scenario_session::ScenarioGameMode;
 
@@ -326,13 +327,13 @@ fn allied_delegated_grinder_refuses_other_house_infantry_on_hover_and_click() {
     }])
     .unwrap();
 
-    let Some(HoverObject::Techno(hover)) = hover_object_by_id(&sim, grinder, "Americans") else {
+    let Some(HoverObject::Techno(hover)) = hover_object_by_id(&sim, grinder, sim.interner().get("Americans").unwrap()) else {
         panic!("expected the Grinder's live hover classification");
     };
     assert_eq!(hover.kind, HoverTargetKind::FriendlyStructure);
     assert_eq!(
-        cursor_id_for_feedback(capability_cursor_for_hover(
-            &sim,
+        cursor_id_for_feedback(crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::capability_cursor_for_hover(
+            &sim, &(&sim).control_projection(),
             &[infantry],
             Some(infantry),
             &hover,
@@ -342,7 +343,7 @@ fn allied_delegated_grinder_refuses_other_house_infantry_on_hover_and_click() {
             false,
             false,
             &mut Default::default(),
-        )),
+        ))),
         Some(CursorId::NoEnter)
     );
     assert_eq!(
@@ -475,8 +476,9 @@ fn an_ares_crazy_ivan_walks_into_an_allied_grinder_unless_ctrl_is_held() {
         .expect("ivan");
     let selected = [ivan];
     let cursor = |force_fire_key| {
-        crate::app::input::cursor::ActionQuery {
+        crate::sim::seat_cursor::ActionQuery {
             sim: &sim,
+            control: sim.control_projection(),
             rules: Some(rules),
             overlays: Some(&registry),
             viewer: sim.session().current_house(),
@@ -484,13 +486,13 @@ fn an_ares_crazy_ivan_walks_into_an_allied_grinder_unless_ctrl_is_held() {
             modifier: OrderModifier::Normal,
             force_move_key: false,
             force_fire_key,
-            order_mode: crate::app::types::OrderMode::Move,
+            order_mode: crate::sim::seat_cursor::OrderMode::Move,
             planning: false,
             mouse_over: true,
             full_visibility: true,
         }
         .selection_action((20, 16), Some(HoverObject::Techno(hover(grinder))))
-        .0
+        .0.map(CursorFeedbackKind::from)
     };
     assert_eq!(cursor(false), Some(CursorFeedbackKind::Grind));
     assert_eq!(cursor(true), Some(CursorFeedbackKind::IvanBomb));
@@ -808,8 +810,8 @@ fn screen_overlap_with_hovering_rocketeer_keeps_bunker_enter_action() {
         "a genuinely nearer air target remains selectable"
     );
     assert_eq!(
-        cursor_id_for_feedback(capability_cursor_for_hover(
-            &sim,
+        cursor_id_for_feedback(crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::capability_cursor_for_hover(
+            &sim, &(&sim).control_projection(),
             &[tank],
             Some(tank),
             &picked,
@@ -819,7 +821,7 @@ fn screen_overlap_with_hovering_rocketeer_keeps_bunker_enter_action() {
             false,
             false,
             &mut Default::default(),
-        )),
+        ))),
         Some(CursorId::Enter)
     );
     let mut selected = vec![tank];
@@ -934,8 +936,8 @@ fn carrier_cursor(
     carrier: u64,
     modifier: OrderModifier,
 ) -> Option<CursorId> {
-    cursor_id_for_feedback(capability_cursor_for_hover(
-        sim,
+    cursor_id_for_feedback(crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::capability_cursor_for_hover(
+        sim, &(sim).control_projection(),
         &[actor],
         Some(actor),
         &unit_hover(carrier),
@@ -945,7 +947,7 @@ fn carrier_cursor(
         modifier == OrderModifier::ForceMove,
         false,
         &mut Default::default(),
-    ))
+    )))
 }
 
 fn carrier_orders(
@@ -1384,8 +1386,8 @@ fn a_carryall_over_the_players_tank_totes_it() {
         kind: HoverTargetKind::FriendlyUnit,
     };
     assert_eq!(
-        cursor_id_for_feedback(capability_cursor_for_hover(
-            &sim,
+        cursor_id_for_feedback(crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::capability_cursor_for_hover(
+            &sim, &(&sim).control_projection(),
             &[carryall],
             Some(carryall),
             &hover,
@@ -1395,7 +1397,7 @@ fn a_carryall_over_the_players_tank_totes_it() {
             false,
             false,
             &mut Default::default(),
-        )),
+        ))),
         Some(CursorId::Tote)
     );
     let mut selected = vec![carryall];
@@ -1437,7 +1439,7 @@ fn a_loaded_carryall_offers_unload() {
     let unload = |sim: &Simulation| {
         let entity = sim.entities().get(carryall).unwrap();
         let object = sim.interner().object_type(entity.type_ref(), &rules);
-        crate::app::input::transport_orders::unload_command(sim, entity, object, owner)
+        crate::sim::seat_interface::unload_command(sim, entity, object, owner)
     };
     assert_eq!(unload(&sim), None, "empty");
     let mut cargo = crate::sim::passenger::PassengerCargo::new(0, 0.0);

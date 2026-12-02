@@ -5,4 +5,4 @@
 `pyvera.run_configs.get()` finds that server and the game's files.
 """
 
-__version__ = '0.1.0'
+__version__ = '0.2.0'

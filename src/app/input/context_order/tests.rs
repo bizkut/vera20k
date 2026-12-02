@@ -2,6 +2,7 @@ use super::*;
 use crate::sim::combat::Health;
 use crate::sim::game_entity::GameEntity;
 use crate::sim::world::Simulation;
+use crate::sim::seat_building::{building_cell_orders_with, selected_rally_producer_ids};
 
 #[test]
 fn ordinary_attack_click_honors_techno_legal_target_but_ctrl_bypasses_it() {
@@ -174,7 +175,7 @@ fn retail_ore_click_harvests_where_the_receivers_cell_action_does() {
     );
     assert_eq!(harvest(own, taken), None);
     assert!(
-        crate::app::input::commands::ordinary_cell_move_goal(
+        crate::sim::seat_interface::ordinary_cell_move_goal(
             &sim, rules, owner, own, taken, false,
         )
         .is_some()
@@ -422,18 +423,18 @@ fn specialist_infiltration_keeps_c4_click_and_cursor_priority() {
             Some(expected_action)
         );
         assert_eq!(
-            crate::app::input::cursor::capability_cursor_for_hover(
-                &sim,
+            crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::capability_cursor_for_hover(
+                &sim, &(&sim).control_projection(),
                 &[seal],
                 Some(seal),
                 &hover,
                 Some(&rules),
                 None,
-                crate::app::input::context_order::OrderModifier::Normal,
+                crate::sim::seat_interface::OrderModifier::Normal,
                 false,
                 false,
                 &mut Default::default(),
-            ),
+            )),
             expected_cursor
         );
     }
@@ -468,18 +469,18 @@ fn specialist_infiltration_keeps_c4_click_and_cursor_priority() {
         }])
     );
     assert_eq!(
-        crate::app::input::cursor::capability_cursor_for_hover(
-            &sim,
+        crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::capability_cursor_for_hover(
+            &sim, &(&sim).control_projection(),
             &[seal],
             Some(seal),
             &hover,
             Some(&rules),
             None,
-            crate::app::input::context_order::OrderModifier::Normal,
+            crate::sim::seat_interface::OrderModifier::Normal,
             false,
             false,
             &mut Default::default(),
-        ),
+        )),
         crate::app::types::CursorFeedbackKind::Enter
     );
 }
@@ -691,8 +692,8 @@ fn a_refused_shot_moves_the_receiver_near_the_object() {
         );
         // The cursor shows that NoMove too.
         assert_eq!(
-            crate::app::input::cursor::capability_cursor_for_hover(
-                &sim,
+            crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::capability_cursor_for_hover(
+                &sim, &(&sim).control_projection(),
                 &[actor],
                 Some(actor),
                 &HoverTargetKindWithId {
@@ -701,11 +702,11 @@ fn a_refused_shot_moves_the_receiver_near_the_object() {
                 },
                 Some(&rules),
                 None,
-                crate::app::input::context_order::OrderModifier::Normal,
+                crate::sim::seat_interface::OrderModifier::Normal,
                 false,
                 false,
                 &mut Default::default(),
-            ),
+            )),
             crate::app::types::CursorFeedbackKind::Invalid
         );
     }
@@ -722,7 +723,7 @@ fn a_refused_shot_moves_the_receiver_near_the_object() {
             tank,
         )
     };
-    let near = crate::app::input::commands::object_move_destination(
+    let near = crate::sim::seat_interface::object_move_destination(
         &sim,
         &rules,
         owner,
@@ -800,8 +801,8 @@ fn an_unarmed_receiver_selects_another_houses_object() {
         )
     };
     let cursor = |sim: &Simulation, actor| {
-        crate::app::input::cursor::capability_cursor_for_hover(
-            sim,
+        crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::capability_cursor_for_hover(
+            sim, &(sim).control_projection(),
             &[actor],
             Some(actor),
             &HoverTargetKindWithId {
@@ -810,11 +811,11 @@ fn an_unarmed_receiver_selects_another_houses_object() {
             },
             Some(&rules),
             None,
-            crate::app::input::context_order::OrderModifier::Normal,
+            crate::sim::seat_interface::OrderModifier::Normal,
             false,
             false,
             &mut Default::default(),
-        )
+        ))
     };
 
     assert_eq!(action(&sim, miner), AttackAction::Select);
@@ -848,7 +849,7 @@ fn an_unarmed_receiver_selects_another_houses_object() {
         crate::app::types::CursorFeedbackKind::Invalid
     );
     assert_eq!(release(&sim, &[mcv]), LeftRelease::Dispatch);
-    let near = crate::app::input::commands::object_move_destination(
+    let near = crate::sim::seat_interface::object_move_destination(
         &sim,
         &rules,
         owner,
@@ -951,8 +952,8 @@ fn a_harrier_moves_to_an_object_it_may_not_attack() {
         )
     };
     let cursor = |target, kind| {
-        crate::app::input::cursor::capability_cursor_for_hover(
-            &sim,
+        crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::capability_cursor_for_hover(
+            &sim, &(&sim).control_projection(),
             &[harrier],
             Some(harrier),
             &HoverTargetKindWithId {
@@ -965,7 +966,7 @@ fn a_harrier_moves_to_an_object_it_may_not_attack() {
             false,
             false,
             &mut Default::default(),
-        )
+        ))
     };
     let click = |target| {
         object_attack_click_command(
@@ -1025,8 +1026,8 @@ fn a_harrier_moves_to_an_object_it_may_not_attack() {
         CursorFeedbackKind::FriendlyUnit
     );
     assert_eq!(
-        crate::app::input::cursor::capability_cursor_for_hover(
-            &sim,
+        crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::capability_cursor_for_hover(
+            &sim, &(&sim).control_projection(),
             &[harrier, wingman],
             Some(harrier),
             &HoverTargetKindWithId {
@@ -1039,7 +1040,7 @@ fn a_harrier_moves_to_an_object_it_may_not_attack() {
             false,
             false,
             &mut Default::default(),
-        ),
+        )),
         CursorFeedbackKind::Move
     );
     assert_eq!(
@@ -1124,8 +1125,8 @@ fn campaign_shroud_over_an_object_answers_move_or_no_move() {
         (legionnaire, CursorFeedbackKind::Invalid),
     ] {
         assert_eq!(
-            crate::app::input::cursor::capability_cursor_for_hover(
-                &sim,
+            crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::capability_cursor_for_hover(
+                &sim, &(&sim).control_projection(),
                 &[actor],
                 Some(actor),
                 &HoverTargetKindWithId {
@@ -1138,7 +1139,7 @@ fn campaign_shroud_over_an_object_answers_move_or_no_move() {
                 false,
                 false,
                 &mut Default::default(),
-            ),
+            )),
             cursor
         );
     }
@@ -1211,8 +1212,8 @@ fn campaign_shroud_rewrites_the_key_chords_over_an_object() {
         object_key_action(sim, &rules, actor, plant, Some(plant), modifier, false)
     };
     let cursor = |sim: &Simulation, actor, modifier| {
-        crate::app::input::cursor::capability_cursor_for_hover(
-            sim,
+        crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::capability_cursor_for_hover(
+            sim, &(sim).control_projection(),
             &[actor],
             Some(actor),
             &HoverTargetKindWithId {
@@ -1225,7 +1226,7 @@ fn campaign_shroud_rewrites_the_key_chords_over_an_object() {
             false,
             false,
             &mut Default::default(),
-        )
+        ))
     };
     let guard_click = |sim: &Simulation, actor| {
         object_attack_click_command(
@@ -1320,8 +1321,8 @@ fn campaign_shroud_shift_takes_the_passenger_rows() {
         stable_id: ifv,
     };
     let cursor = |sim: &Simulation| {
-        crate::app::input::cursor::capability_cursor_for_hover(
-            sim,
+        crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::capability_cursor_for_hover(
+            sim, &(sim).control_projection(),
             &[gi],
             Some(gi),
             &hover,
@@ -1331,7 +1332,7 @@ fn campaign_shroud_shift_takes_the_passenger_rows() {
             false,
             false,
             &mut Default::default(),
-        )
+        ))
     };
     let click = |sim: &Simulation| {
         entry_orders(
@@ -1391,8 +1392,8 @@ fn c4_and_infiltration_need_the_attack_foot_hands_them() {
     };
     let check = |sim: &Simulation, modifier, alt, takes_arms| {
         let cursor = |actor| {
-            crate::app::input::cursor::capability_cursor_for_hover(
-                sim,
+            crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::capability_cursor_for_hover(
+                sim, &(sim).control_projection(),
                 &[actor],
                 Some(actor),
                 &hover,
@@ -1402,7 +1403,7 @@ fn c4_and_infiltration_need_the_attack_foot_hands_them() {
                 alt,
                 false,
                 &mut Default::default(),
-            )
+            ))
         };
         let attacks = infantry_arm_attacks(sim, &rules, tanya, reactor, modifier, alt, None);
         let c4 = infantry_c4_action(sim, &rules, tanya, &hover, attacks);
@@ -1445,10 +1446,8 @@ fn c4_and_infiltration_need_the_attack_foot_hands_them() {
 /// clicked one, which refuses itself (`0x007388D5..0x007388E8`).
 #[test]
 fn a_self_click_in_a_larger_selection_dispatches_no_move() {
-    use crate::app::input::cursor::{
-        ActionDistanceTarget, capability_cursor_for_hover, cursor_id_for_feedback,
-        select_best_for_action,
-    };
+    use crate::app::input::cursor::cursor_id_for_feedback;
+    use crate::sim::seat_cursor::{ActionDistanceTarget, select_best_for_action};
     use crate::app::types::CursorId;
     let Some(retail) = crate::rules::retail_ini_fixture::retail_battle_rules() else {
         return;
@@ -1482,8 +1481,8 @@ fn a_self_click_in_a_larger_selection_dispatches_no_move() {
         ActionDistanceTarget::Object(clicked),
         Some(&rules),
     );
-    let cursor = capability_cursor_for_hover(
-        &sim,
+    let cursor = crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::capability_cursor_for_hover(
+        &sim, &(&sim).control_projection(),
         &selected,
         best,
         &HoverTargetKindWithId {
@@ -1496,7 +1495,7 @@ fn a_self_click_in_a_larger_selection_dispatches_no_move() {
         false,
         false,
         &mut Default::default(),
-    );
+    ));
     assert_eq!(cursor_id_for_feedback(cursor), Some(CursorId::NoMove));
     assert_eq!(
         object_click_release(
@@ -1603,8 +1602,8 @@ fn a_harrier_over_a_flier_above_an_enemy_wall_answers_attack() {
         )
     };
     let cursor = |target, kind| {
-        crate::app::input::cursor::capability_cursor_for_hover(
-            &sim,
+        crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::capability_cursor_for_hover(
+            &sim, &(&sim).control_projection(),
             &[harrier],
             Some(harrier),
             &HoverTargetKindWithId {
@@ -1617,7 +1616,7 @@ fn a_harrier_over_a_flier_above_an_enemy_wall_answers_attack() {
             false,
             false,
             &mut Default::default(),
-        )
+        ))
     };
     let click = |target| {
         object_attack_click_command(
@@ -1724,8 +1723,8 @@ fn a_tank_and_a_gi_refuse_to_attack_an_immune_object() {
             )
         };
         let cursor = |target, kind| {
-            crate::app::input::cursor::capability_cursor_for_hover(
-                &sim,
+            crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::capability_cursor_for_hover(
+                &sim, &(&sim).control_projection(),
                 &[actor],
                 Some(actor),
                 &HoverTargetKindWithId {
@@ -1738,7 +1737,7 @@ fn a_tank_and_a_gi_refuse_to_attack_an_immune_object() {
                 false,
                 false,
                 &mut Default::default(),
-            )
+            ))
         };
         let click = |target| {
             object_attack_click_command(
@@ -1801,8 +1800,8 @@ fn a_tank_and_a_gi_refuse_to_attack_an_immune_object() {
     );
     assert_eq!(infantry_attack_action(&sim, &rules, ivan, hut), None);
     assert_eq!(
-        crate::app::input::cursor::capability_cursor_for_hover(
-            &sim,
+        crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::capability_cursor_for_hover(
+            &sim, &(&sim).control_projection(),
             &[ivan],
             Some(ivan),
             &HoverTargetKindWithId {
@@ -1815,7 +1814,7 @@ fn a_tank_and_a_gi_refuse_to_attack_an_immune_object() {
             false,
             false,
             &mut Default::default(),
-        ),
+        )),
         CursorFeedbackKind::IvanBomb
     );
     assert_eq!(
@@ -1963,8 +1962,9 @@ fn refinery_cell_click_archives_before_repacking_and_self_click_does_not_repack(
         .spawn_object("REFN", "Russians", 17, 15, 0, &rules)
         .unwrap();
     let owner = sim.interner().get("Americans").unwrap();
-    let (orders, announce) = building_cell_orders(
+    let (orders, announce) = building_cell_orders_with(
         &sim,
+        &sim.control_projection(),
         &rules,
         &[refinery, enemy, refinery],
         owner,
@@ -1991,7 +1991,7 @@ fn refinery_cell_click_archives_before_repacking_and_self_click_does_not_repack(
     // A missing input map cannot produce an archive;4437AD still queues SELL.
     *sim.resolved_terrain_mut_for_test() = None;
     let (orders, _) =
-        building_cell_orders(&sim, &rules, &[refinery], owner, (17, 16), false, false);
+        building_cell_orders_with(&sim, &sim.control_projection(), &rules, &[refinery], owner, (17, 16), false, false);
     assert_eq!(
         orders,
         [Command::SellBuilding {
@@ -2595,22 +2595,22 @@ fn retail_nonprimary_war_factory_self_click_queues_its_primary_selection() {
         "Event17 has no input voice"
     );
 
-    use crate::app::input::cursor::{capability_cursor_for_hover, cursor_id_for_feedback};
+    use crate::app::input::cursor::cursor_id_for_feedback;
     use crate::app::types::{CursorFeedbackKind, CursorId};
 
     let cursor = |selected: &[u64], target| {
-        capability_cursor_for_hover(
-            &sim,
+        crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::capability_cursor_for_hover(
+            &sim, &(&sim).control_projection(),
             selected,
             selected.first().copied(),
             &hover(target),
             Some(rules),
             None,
-            crate::app::input::context_order::OrderModifier::Normal,
+            crate::sim::seat_interface::OrderModifier::Normal,
             false,
             false,
             &mut Default::default(),
-        )
+        ))
     };
     let nonprimary_cursor = cursor(&[second], second);
     assert_eq!(nonprimary_cursor, CursorFeedbackKind::Deploy);
@@ -2647,18 +2647,18 @@ fn retail_nonprimary_war_factory_self_click_queues_its_primary_selection() {
             .selection
             .set_selected_for_test(true);
     }
-    let group = capability_cursor_for_hover(
-        &sim,
+    let group = crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::capability_cursor_for_hover(
+        &sim, &(&sim).control_projection(),
         &[first, second],
         Some(first),
         &hover(second),
         Some(rules),
         None,
-        crate::app::input::context_order::OrderModifier::Normal,
+        crate::sim::seat_interface::OrderModifier::Normal,
         false,
         false,
         &mut Default::default(),
-    );
+    ));
     assert_eq!(
         cursor_id_for_feedback(group),
         Some(CursorId::Default),
@@ -2693,18 +2693,18 @@ fn a_loaded_bio_reactor_self_click_and_hover_cursor_offer_unload() {
     };
 
     let command = self_click_command(&sim, &rules, None, owner, &[reactor], Some(&hover), false);
-    let cursor = crate::app::input::cursor::capability_cursor_for_hover(
-        &sim,
+    let cursor = crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::capability_cursor_for_hover(
+        &sim, &(&sim).control_projection(),
         &[reactor],
         Some(reactor),
         &hover,
         Some(&rules),
         None,
-        crate::app::input::context_order::OrderModifier::Normal,
+        crate::sim::seat_interface::OrderModifier::Normal,
         false,
         false,
         &mut Default::default(),
-    );
+    ));
 
     assert_eq!(
         command,
@@ -2745,18 +2745,18 @@ fn a_loaded_transport_on_a_bridge_offers_no_deploy() {
     let probe = |sim: &Simulation| {
         (
             self_click_command(sim, &rules, None, owner, &[ifv], Some(&hover), false),
-            crate::app::input::cursor::capability_cursor_for_hover(
-                sim,
+            crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::capability_cursor_for_hover(
+                sim, &(sim).control_projection(),
                 &[ifv],
                 Some(ifv),
                 &hover,
                 Some(&rules),
                 None,
-                crate::app::input::context_order::OrderModifier::Normal,
+                crate::sim::seat_interface::OrderModifier::Normal,
                 false,
                 false,
                 &mut Default::default(),
-            ),
+            )),
         )
     };
     assert_eq!(
@@ -2811,18 +2811,18 @@ fn retail_siege_chopper_self_click_and_cursor_offer_the_same_deploy_action() {
             Some(Command::DeployMcv { entity_id: id }),
         );
         assert_eq!(
-            crate::app::input::cursor::capability_cursor_for_hover(
-                &sim,
+            crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::capability_cursor_for_hover(
+                &sim, &(&sim).control_projection(),
                 &[id],
                 Some(id),
                 &hover,
                 Some(rules),
                 None,
-                crate::app::input::context_order::OrderModifier::Normal,
+                crate::sim::seat_interface::OrderModifier::Normal,
                 false,
                 false,
                 &mut Default::default(),
-            ),
+            )),
             crate::app::types::CursorFeedbackKind::Deploy,
         );
     }
@@ -2842,18 +2842,18 @@ fn retail_siege_chopper_self_click_and_cursor_offer_the_same_deploy_action() {
         self_click_command(&sim, rules, None, owner, &[id], Some(&hover), false),
         None
     );
-    let feedback = crate::app::input::cursor::capability_cursor_for_hover(
-        &sim,
+    let feedback = crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::capability_cursor_for_hover(
+        &sim, &(&sim).control_projection(),
         &[id],
         Some(id),
         &hover,
         Some(rules),
         None,
-        crate::app::input::context_order::OrderModifier::Normal,
+        crate::sim::seat_interface::OrderModifier::Normal,
         false,
         false,
         &mut Default::default(),
-    );
+    ));
     assert_eq!(feedback, crate::app::types::CursorFeedbackKind::NoDeploy);
     assert_eq!(
         crate::app::input::cursor::cursor_id_for_feedback(feedback),
@@ -2874,7 +2874,7 @@ fn retail_siege_chopper_self_click_and_cursor_offer_the_same_deploy_action() {
 /// What_Action answers 0, and 4D74E0 asks IsControllable (`0x004D77FF`).
 #[test]
 fn retail_deployment_answers_move_clicks_through_the_class_what_action() {
-    use crate::app::input::commands::{object_move_destination, ordinary_cell_move_goal};
+    use crate::sim::seat_interface::{object_move_destination, ordinary_cell_move_goal};
     use crate::sim::world::MoveAction;
     let Some(battle) = crate::rules::retail_ini_fixture::retail_battle_rules() else {
         return;
@@ -3026,8 +3026,8 @@ fn bomb_click_orders() {
     );
     {
         let cursor = |target| {
-            crate::app::input::cursor::capability_cursor_for_hover(
-                &sim,
+            crate::app::types::CursorFeedbackKind::from(crate::sim::seat_cursor::capability_cursor_for_hover(
+                &sim, &(&sim).control_projection(),
                 &[ivan],
                 Some(ivan),
                 &HoverTargetKindWithId {
@@ -3036,11 +3036,11 @@ fn bomb_click_orders() {
                 },
                 Some(&rules),
                 None,
-                crate::app::input::context_order::OrderModifier::Normal,
+                crate::sim::seat_interface::OrderModifier::Normal,
                 false,
                 false,
                 &mut Default::default(),
-            )
+            ))
         };
         assert_eq!(
             cursor(armoured),

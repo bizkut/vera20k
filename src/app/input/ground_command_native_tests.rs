@@ -1,7 +1,8 @@
 //! Original MTNK input/Event/class comparisons at the app/simulation boundary.
 //! Simulation fixture setup and native comparisons stay with their owners.
 
-use super::{ordinary_cell_move_goal, roundtrip_ordinary_local_megamission};
+use super::roundtrip_ordinary_local_megamission;
+use crate::sim::seat_interface::ordinary_cell_move_goal;
 use crate::rules::ruleset::RuleSet;
 use crate::sim::command::{Command, CommandEnvelope};
 use crate::sim::intern::InternedId;

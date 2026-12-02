@@ -27,12 +27,10 @@
 //! gets a new ferry order, is found away from its route, or another match starts.
 
 use crate::app::frontend::state::FrontendState;
-use crate::app::input::commands::{
-    ordinary_cell_move_goal_with, preferred_local_owner_name, try_schedule_command,
-};
+use crate::app::input::commands::{preferred_local_owner_name, try_schedule_command};
 use crate::app::input::dispatch::selected_stable_ids_in_order;
 use crate::app::input::state::MatchInputState;
-use crate::app::input::transport_orders::unload_command_with;
+use crate::sim::seat_interface::{ordinary_cell_move_goal_with, unload_command_with};
 use crate::app::match_runtime::state::MatchState;
 use crate::map::entities::EntityCategory;
 use crate::rules::object_type::ObjectType;
