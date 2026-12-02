@@ -228,6 +228,22 @@ pub struct ObservationRaw {
     /// Projectiles in sight, with `RequestObservation.projectiles`.
     #[prost(message, repeated, tag = "8")]
     pub projectiles: ::prost::alloc::vec::Vec<Projectile>,
+    /// The seat's own control groups (RFC 0002 section 12): all ten slots, each
+    /// with its live members in the team walk's order. Empty for a whole-map
+    /// reader, an observer and a replay, whose per-seat groups are not recorded.
+    #[prost(message, repeated, tag = "9")]
+    pub control_groups: ::prost::alloc::vec::Vec<ControlGroup>,
+}
+/// One of a seat's control-group slots. The windowed game and an API seat keep
+/// them per player; the simulation's local group slot is not read here.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ControlGroup {
+    /// The digit the group key carries, 0..9.
+    #[prost(uint32, tag = "1")]
+    pub index: u32,
+    /// The slot's live members the seat may still select, in walk order.
+    #[prost(uint64, repeated, tag = "2")]
+    pub unit_tags: ::prost::alloc::vec::Vec<u64>,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct PlayerRaw {
@@ -729,6 +745,10 @@ pub struct ActionSelection {
     /// command reads the key.
     #[prost(bool, tag = "3")]
     pub additive: bool,
+    /// KIND_GROUP_* only: the control-group slot, 0..9. The windowed game's
+    /// keyboard slot is 0-based here, not the native raw group number.
+    #[prost(uint32, tag = "4")]
+    pub group: u32,
 }
 /// Nested message and enum types in `ActionSelection`.
 pub mod action_selection {
@@ -760,6 +780,17 @@ pub mod action_selection {
         /// Health and veterancy navigation, a fresh entry at critical / elite.
         Health = 6,
         Veterancy = 7,
+        /// Ctrl+digit (TeamCreate): replace group `group` with the seat's current
+        /// selection.
+        GroupAssign = 8,
+        /// Append the seat's current selection to group `group`. VERA extension:
+        /// no keyboard binding appends to a team; it is the SC2 `add_to_group`
+        /// counterpart.
+        GroupAdd = 9,
+        /// Bare digit (TeamSelect): clear the selection and select group `group`.
+        GroupRecall = 10,
+        /// Shift+digit (TeamAddSelect): add group `group` to the selection.
+        GroupRecallAdditive = 11,
     }
     impl Kind {
         /// String value of the enum field names used in the ProtoBuf definition.
@@ -776,6 +807,10 @@ pub mod action_selection {
                 Self::Previous => "KIND_PREVIOUS",
                 Self::Health => "KIND_HEALTH",
                 Self::Veterancy => "KIND_VETERANCY",
+                Self::GroupAssign => "KIND_GROUP_ASSIGN",
+                Self::GroupAdd => "KIND_GROUP_ADD",
+                Self::GroupRecall => "KIND_GROUP_RECALL",
+                Self::GroupRecallAdditive => "KIND_GROUP_RECALL_ADDITIVE",
             }
         }
         /// Creates an enum from field names used in the ProtoBuf definition.
@@ -789,6 +824,10 @@ pub mod action_selection {
                 "KIND_PREVIOUS" => Some(Self::Previous),
                 "KIND_HEALTH" => Some(Self::Health),
                 "KIND_VETERANCY" => Some(Self::Veterancy),
+                "KIND_GROUP_ASSIGN" => Some(Self::GroupAssign),
+                "KIND_GROUP_ADD" => Some(Self::GroupAdd),
+                "KIND_GROUP_RECALL" => Some(Self::GroupRecall),
+                "KIND_GROUP_RECALL_ADDITIVE" => Some(Self::GroupRecallAdditive),
                 _ => None,
             }
         }

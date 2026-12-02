@@ -39,7 +39,7 @@ use vera20k_core::map::waypoints::{
     multiplayer_start_waypoints_for_capacity, parse_waypoints, skirmish_player_capacity,
 };
 use vera20k_core::net::lockstep::{NetworkSendPolicy, frame_rate_for_game_speed};
-use vera20k_core::sim::command::{CommandEnvelope, CommandRefusal};
+use vera20k_core::sim::command::{Command, CommandEnvelope, CommandRefusal};
 use vera20k_core::sim::house_state::{HouseDifficulty, HouseState};
 use vera20k_core::sim::intern::InternedId;
 use vera20k_core::sim::replay::OFFLINE_REPLAY_HASH_INTERVAL;
@@ -302,6 +302,14 @@ struct SeatBook {
     /// The seat's own selection. UI/API state, never the shared simulation's
     /// local byte and never a command.
     selection: vera20k_core::sim::seat_selection::SeatSelection,
+    /// The seat's own ten control groups (RFC 0002 section 12). Like the
+    /// selection, they are per player and never the shared local group slot.
+    control_groups: vera20k_core::sim::seat_control_groups::SeatControlGroups,
+    /// Sealed offline commands the frame applies at its ingress, waiting for
+    /// the frame their `execute_tick` names. `advance_offline` passes them on
+    /// that frame only; a step may end before they are due, and a quick save
+    /// carries them with the seat's book.
+    pending_frame_ingress: Vec<CommandEnvelope>,
 }
 
 /// One seat of a match: the house a connection plays and its bookkeeping. A
@@ -1864,14 +1872,27 @@ impl Session {
         // A chat refusal rejects the whole batch before commands are checked;
         // checking would otherwise commit a draft selection the batch never
         // admitted.
+        if refused.is_none()
+            && !game
+                .scenario
+                .sim()
+                .session()
+                .execution_topology()
+                .is_lockstep()
+        {
+            let groups = offline_control_groups(game.scenario.sim(), &game.seats[index].book);
+            game.seats[index].book.control_groups = groups;
+        }
         let checked = if refused.is_none() {
+            let book = &mut game.seats[index].book;
             raw::act::check_actions_with_options(
                 &game.scenario,
                 player_id,
                 &raw_actions,
                 staged_commands,
-                game.seats[index].book.raw_affects_selection,
-                &mut game.seats[index].book.selection,
+                book.raw_affects_selection,
+                &mut book.selection,
+                &mut book.control_groups,
             )
         } else {
             Ok(Vec::new())
@@ -3221,6 +3242,33 @@ impl Game {
         };
         let (mut player_common, mut raw_data) =
             raw::observe::observe(&self.scenario, reader, self.frame, options.projectiles);
+        // A live seat's own control groups. A replay records no per-seat
+        // groups, and a whole-map reader owns none (RFC 0002 section 12).
+        if self.playback.is_none()
+            && let (Some(index), Reader::Seat(player_id)) = (view, reader)
+        {
+            let sim = self.scenario.sim();
+            if let Some(seat) = self.seats.get(index)
+                && let Some(house) = sim.houses().order().get(player_id as usize).copied()
+                && let Some(control) = raw::click::control(sim, player_id, house)
+            {
+                // Offline, Techno+214 is the authority and the projection
+                // includes assignments staged for the next step; a lockstep
+                // seat's groups never reach the shared local slot, so it
+                // reads its own list.
+                let projection = (!sim.session().execution_topology().is_lockstep())
+                    .then(|| offline_control_groups(sim, &seat.book));
+                raw_data.control_groups = (0..10)
+                    .map(|slot| proto::ControlGroup {
+                        index: slot as u32,
+                        unit_tags: match &projection {
+                            Some(groups) => groups.members(sim, &control, slot),
+                            None => seat.book.control_groups.members(sim, &control, slot),
+                        },
+                    })
+                    .collect();
+            }
+        }
         let color = view.map(|index| self.seat_color(index)).unwrap_or_default();
         if let Some(common) = &mut player_common {
             common.color = color;
@@ -3509,6 +3557,37 @@ fn next_send_frame(policy: NetworkSendPolicy, frame: u32) -> u32 {
     }
 }
 
+/// The offline seat's groups as both admission and observation read them: the
+/// simulation's keyboard projection with the seat's frame-ingress assignments
+/// that are sealed but not due, and those still staged for its next step,
+/// replayed in issue order. Techno+214 remains the authority for committed
+/// frames.
+fn offline_control_groups(
+    sim: &vera20k_core::sim::world::Simulation,
+    book: &SeatBook,
+) -> vera20k_core::sim::seat_control_groups::SeatControlGroups {
+    let mut groups = vera20k_core::sim::seat_control_groups::SeatControlGroups::default();
+    let mut staged = pending_control_groups(&book.pending_frame_ingress);
+    staged.extend(book.ledger.staged_control_groups());
+    groups.sync_from_projection(&sim.projected_control_groups(), &staged);
+    groups
+}
+
+/// The control-group assignments a seat's sealed frame-ingress commands make,
+/// in issue order, for the offline mirror before their due frame.
+fn pending_control_groups(commands: &[CommandEnvelope]) -> Vec<(usize, Vec<u64>)> {
+    commands
+        .iter()
+        .filter_map(|command| match &command.payload {
+            Command::AssignControlGroup { group, entity_ids } => {
+                vera20k_core::sim::seat_control_groups::slot_for_raw_group(*group)
+                    .map(|slot| (slot, entity_ids.clone()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// Keep one frame's events, alerts and score for `seat`, from the outbox the
 /// frame produced once for every seat.
 fn keep_seat_frame(
@@ -3531,6 +3610,13 @@ fn keep_seat_frame(
         reached,
     );
     let events = raw::events::frame_events(&mut book.events, scenario, player_id, outbox, reached);
+    // A conversion carried native +214 to its successor; the seat's own group
+    // list follows (RFC 0002 section 12).
+    for fact in &output.lifecycle_outputs {
+        if let vera20k_core::sim::world::LifecycleOutput::ObjectReplaced { from, to } = fact {
+            book.control_groups.replace_member(*from, *to);
+        }
+    }
     let alerts = raw::alerts::frame_alerts(scenario, player_id, output, reached);
     book.reports.keep(FrameReports {
         actions,
@@ -3548,18 +3634,33 @@ fn advance_offline(game: &mut Game, frames: u64) -> Result<u64, String> {
             break;
         }
         let game_loop = game.game_loop();
-        // The first frame seals what the seat sent since its last step: due
-        // on the next frame, plus the match's delay.
-        let commands = if frame == 0 {
+        let execute_tick = game_loop + 1;
+        // The first frame seals what the seat sent since its last step. A
+        // frame-ingress command is applied from the frame's own command slice,
+        // not the persistent tail queue, so hold it until its due frame; the
+        // tail queue keeps its own delayed commands.
+        let mut commands: Vec<CommandEnvelope> = game.seats[0]
+            .book
+            .pending_frame_ingress
+            .iter()
+            .filter(|command| command.execute_tick <= execute_tick)
+            .cloned()
+            .collect();
+        if frame == 0 {
             let due = game_loop + 1 + u64::from(game.setup.action_delay_frames);
             let house = game.seats[0].house;
-            game.seats[0]
+            let sealed = game.seats[0]
                 .book
                 .ledger
-                .seal(house, due, game_loop, frames)
-        } else {
-            Vec::new()
-        };
+                .seal(house, due, game_loop, frames);
+            for command in sealed {
+                if command.payload.uses_frame_ingress() && command.execute_tick > execute_tick {
+                    game.seats[0].book.pending_frame_ingress.push(command);
+                } else {
+                    commands.push(command);
+                }
+            }
+        }
         // The seat's sidebar strip, as one that lists every factory it runs:
         // completion is announced and a finished unit leaves its factory as
         // the window's strip makes it. The API keeps no cameo requests, so a
@@ -3595,6 +3696,10 @@ fn advance_offline(game: &mut Game, frames: u64) -> Result<u64, String> {
             })?;
         game.recording.frame(&mut output);
         let reached = game.game_loop();
+        game.seats[0]
+            .book
+            .pending_frame_ingress
+            .retain(|command| command.execute_tick > execute_tick);
         let outbox = game.scenario.runtime.simulation.take_client_outbox();
         let seat = &mut game.seats[0];
         seat.book.ledger.after_frame(reached);
@@ -3964,8 +4069,20 @@ mod tests {
 
     /// Create and join a match; returns the seat's player id.
     fn start(session: &mut Session, seed: u32) -> u32 {
-        let Some(response::Response::CreateGame(created)) =
-            send(session, true, skirmish(seed)).response
+        start_request(session, skirmish(seed))
+    }
+
+    /// The same, with `RequestCreateGame.action_delay_frames`.
+    fn skirmish_delayed(seed: u32, delay: u32) -> request::Request {
+        let request::Request::CreateGame(mut create) = skirmish(seed) else {
+            unreachable!("skirmish builds a create_game request");
+        };
+        create.action_delay_frames = delay;
+        request::Request::CreateGame(create)
+    }
+
+    fn start_request(session: &mut Session, request: request::Request) -> u32 {
+        let Some(response::Response::CreateGame(created)) = send(session, true, request).response
         else {
             panic!("create_game was refused");
         };
@@ -5657,6 +5774,23 @@ mod tests {
             .tag
     }
 
+    /// The seat's own object of a type, from its observation.
+    fn seat_building(
+        observation: &proto::ResponseObservation,
+        player_id: u32,
+        unit_type: &str,
+    ) -> Option<u64> {
+        observation
+            .observation
+            .as_ref()?
+            .raw_data
+            .as_ref()?
+            .units
+            .iter()
+            .find(|unit| unit.owner == player_id && unit.unit_type == unit_type)
+            .map(|unit| unit.tag)
+    }
+
     /// Select exactly one seat object by tag, as the seat interface action.
     fn select_on(session: &mut Session, connection: ConnId, action_id: u32, tag: u64) {
         let request = proto::Request {
@@ -5668,6 +5802,7 @@ mod tests {
                         kind: proto::action_selection::Kind::Tags as i32,
                         unit_tags: vec![tag],
                         additive: false,
+                        group: 0,
                     })),
                 }],
             })),
@@ -5686,16 +5821,63 @@ mod tests {
         );
     }
 
+    /// A control-group action on a slot.
+    fn control_group_on(
+        session: &mut Session,
+        connection: ConnId,
+        action_id: u32,
+        kind: proto::action_selection::Kind,
+        slot: u32,
+    ) {
+        let request = proto::Request {
+            id: 25,
+            request: Some(request::Request::Action(proto::RequestAction {
+                actions: vec![proto::Action {
+                    action_id,
+                    action: Some(proto::action::Action::Selection(proto::ActionSelection {
+                        kind: kind as i32,
+                        unit_tags: Vec::new(),
+                        additive: false,
+                        group: slot,
+                    })),
+                }],
+            })),
+        };
+        let Handled::Reply(response) = session.handle(connection, false, request) else {
+            panic!("a control-group action does not park");
+        };
+        let Some(response::Response::Action(answer)) = response.response else {
+            panic!("no action answer");
+        };
+        assert_eq!(
+            answer.result[0].code,
+            proto::ActionResultCode::ActionResultSuccess as i32,
+            "{}",
+            answer.result[0].details
+        );
+    }
+
     fn deploy_on(session: &mut Session, connection: ConnId, player_id: u32, action_id: u32) {
         let mcv = seat_mcv(&observe_on(session, connection), player_id);
+        send_order_on(session, connection, action_id, 6, mcv);
+    }
+
+    /// A command row on one named unit.
+    fn send_order_on(
+        session: &mut Session,
+        connection: ConnId,
+        action_id: u32,
+        command: u32,
+        tag: u64,
+    ) {
         let request = proto::Request {
             id: 23,
             request: Some(request::Request::Action(proto::RequestAction {
                 actions: vec![proto::Action {
                     action_id,
                     action: Some(proto::action::Action::Order(proto::ActionRawOrder {
-                        command: 6,
-                        unit_tags: vec![mcv],
+                        command,
+                        unit_tags: vec![tag],
                         ..Default::default()
                     })),
                 }],
@@ -5716,6 +5898,181 @@ mod tests {
             ),
             other => panic!("action parked as {other:?}"),
         }
+    }
+
+    #[test]
+    #[ignore = "requires the retail install: plays the seat's stock map"]
+    fn offline_delayed_frame_ingress_waits_for_its_due_frame() {
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            let player = start_request(&mut session, skirmish_delayed(43, 3));
+            let observation = observe_on(&mut session, ADMIN);
+            let mcv = seat_mcv(&observation, player);
+            let second = observation
+                .observation
+                .as_ref()
+                .unwrap()
+                .raw_data
+                .as_ref()
+                .unwrap()
+                .units
+                .iter()
+                .find(|unit| unit.owner == player && unit.tag != mcv)
+                .map(|unit| unit.tag)
+                .expect("the seat starts with another unit");
+            select_on(&mut session, ADMIN, 1, mcv);
+            control_group_on(
+                &mut session,
+                ADMIN,
+                2,
+                proto::action_selection::Kind::GroupAssign,
+                3,
+            );
+            // D=3: the assignment's execute frame is 4 while this step ends at
+            // 1, so the command must be held, not dropped by frame 1.
+            step(&mut session, 1);
+            let game = session.game.as_ref().unwrap();
+            assert_eq!(
+                game.scenario
+                    .sim()
+                    .entities()
+                    .get(mcv)
+                    .unwrap()
+                    .object_group(),
+                -1,
+                "the delayed command has not run yet"
+            );
+            // A recall before the due frame already sees the held assignment.
+            select_on(&mut session, ADMIN, 3, second);
+            control_group_on(
+                &mut session,
+                ADMIN,
+                4,
+                proto::action_selection::Kind::GroupRecall,
+                3,
+            );
+            let game = session.game.as_ref().unwrap();
+            assert_eq!(game.seats[0].book.selection.ordered(), &[mcv]);
+            step(&mut session, 3);
+            let game = session.game.as_ref().unwrap();
+            assert_eq!(
+                game.scenario
+                    .sim()
+                    .entities()
+                    .get(mcv)
+                    .unwrap()
+                    .object_group(),
+                2,
+                "slot3 is native raw group 2"
+            );
+            let observation = observe_on(&mut session, ADMIN);
+            assert!(observation.action_errors.is_empty());
+            assert!(
+                observation
+                    .actions
+                    .iter()
+                    .any(|action| action.action_id == 2),
+                "the held action is reported once it executes"
+            );
+            let slot = observation
+                .observation
+                .as_ref()
+                .unwrap()
+                .raw_data
+                .as_ref()
+                .unwrap()
+                .control_groups
+                .iter()
+                .find(|group| group.index == 3)
+                .map(|group| group.unit_tags.clone())
+                .unwrap_or_default();
+            assert_eq!(slot, [mcv]);
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the retail install: plays the seat's stock map"]
+    fn offline_control_groups_project_before_the_step_and_reach_native_214() {
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            let player = start(&mut session, 31);
+            let observation = observe_on(&mut session, ADMIN);
+            let mcv = seat_mcv(&observation, player);
+            let second = observation
+                .observation
+                .as_ref()
+                .unwrap()
+                .raw_data
+                .as_ref()
+                .unwrap()
+                .units
+                .iter()
+                .find(|unit| unit.owner == player && unit.tag != mcv)
+                .map(|unit| unit.tag)
+                .expect("the seat starts with another unit");
+            select_on(&mut session, ADMIN, 1, mcv);
+            control_group_on(
+                &mut session,
+                ADMIN,
+                2,
+                proto::action_selection::Kind::GroupAssign,
+                3,
+            );
+            // The staged assignment is part of the observation before `step`,
+            // as the client's queued command is.
+            let observed = observe_on(&mut session, ADMIN);
+            let staged_slot = observed
+                .observation
+                .as_ref()
+                .unwrap()
+                .raw_data
+                .as_ref()
+                .unwrap()
+                .control_groups
+                .iter()
+                .find(|group| group.index == 3)
+                .map(|group| group.unit_tags.clone())
+                .unwrap_or_default();
+            assert_eq!(staged_slot, [mcv]);
+            // Same tick: the next batch's recall must also see it, as the
+            // client's queued command does.
+            select_on(&mut session, ADMIN, 3, second);
+            control_group_on(
+                &mut session,
+                ADMIN,
+                4,
+                proto::action_selection::Kind::GroupRecall,
+                3,
+            );
+            let game = session.game.as_ref().unwrap();
+            assert_eq!(game.seats[0].book.selection.ordered(), &[mcv]);
+            step(&mut session, 1);
+            let observation = observe_on(&mut session, ADMIN);
+            let slot = observation
+                .observation
+                .as_ref()
+                .unwrap()
+                .raw_data
+                .as_ref()
+                .unwrap()
+                .control_groups
+                .iter()
+                .find(|group| group.index == 3)
+                .map(|group| group.unit_tags.clone())
+                .unwrap_or_default();
+            assert_eq!(slot, [mcv]);
+            let game = session.game.as_ref().unwrap();
+            assert_eq!(
+                game.scenario
+                    .sim()
+                    .entities()
+                    .get(mcv)
+                    .unwrap()
+                    .object_group(),
+                2,
+                "slot3 is native raw group 2 (Ctrl+3)"
+            );
+        });
     }
 
     #[test]
@@ -5851,6 +6208,125 @@ mod tests {
                     .values()
                     .any(|entity| entity.seldom.selection.is_selected())
             );
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the retail install: plays two seats of a stock map"]
+    fn lockstep_seats_keep_separate_control_groups() {
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            let created = create_lockstep(&mut session, 21, 3, None);
+            let (a, b) = join_two(&mut session, &created);
+            let mcv_a = seat_mcv(&observe_on(&mut session, SEAT_A), a);
+            let mcv_b = seat_mcv(&observe_on(&mut session, SEAT_B), b);
+            select_on(&mut session, SEAT_A, 51, mcv_a);
+            select_on(&mut session, SEAT_B, 52, mcv_b);
+            control_group_on(
+                &mut session,
+                SEAT_A,
+                61,
+                proto::action_selection::Kind::GroupAssign,
+                4,
+            );
+            control_group_on(
+                &mut session,
+                SEAT_B,
+                62,
+                proto::action_selection::Kind::GroupAssign,
+                4,
+            );
+            let observed_a = observe_on(&mut session, SEAT_A);
+            let observed_b = observe_on(&mut session, SEAT_B);
+            let slot = |observation: &proto::ResponseObservation| {
+                observation
+                    .observation
+                    .as_ref()
+                    .unwrap()
+                    .raw_data
+                    .as_ref()
+                    .unwrap()
+                    .control_groups
+                    .iter()
+                    .find(|group| group.index == 4)
+                    .map(|group| group.unit_tags.clone())
+                    .unwrap_or_default()
+            };
+            assert_eq!(slot(&observed_a), [mcv_a]);
+            assert_eq!(slot(&observed_b), [mcv_b]);
+            // Step both seats: an old Command::AssignControlGroup adapter
+            // would have written one shared local slot, so the other seat's
+            // recall would see this seat's MCV.
+            let Stepped::Parked(parked) = step_on(&mut session, SEAT_A, 1) else {
+                panic!("A stepped before B");
+            };
+            assert!(matches!(
+                step_on(&mut session, SEAT_B, 1),
+                Stepped::Answered(1)
+            ));
+            assert_eq!(parked_step(&mut session, parked), Some(1));
+            {
+                let game = session.game.as_ref().unwrap();
+                assert_eq!(game.seats[0].book.control_groups.group(4), &[mcv_a]);
+                assert_eq!(game.seats[1].book.control_groups.group(4), &[mcv_b]);
+                let sim = game.scenario.sim();
+                for id in [mcv_a, mcv_b] {
+                    assert_eq!(
+                        sim.entities().get(id).unwrap().control_group(),
+                        -1,
+                        "a seat's group never writes the shared local slot"
+                    );
+                }
+            }
+            let observed_a = observe_on(&mut session, SEAT_A);
+            let observed_b = observe_on(&mut session, SEAT_B);
+            assert_eq!(slot(&observed_a), [mcv_a]);
+            assert_eq!(slot(&observed_b), [mcv_b]);
+            // UnitClass::Deploy7397CC copies +214 to the construction yard; a
+            // seat's own list follows the conversion.
+            deploy_on(&mut session, SEAT_A, a, 71);
+            let Stepped::Parked(parked) = step_on(&mut session, SEAT_A, 600) else {
+                panic!("A stepped before B");
+            };
+            let Stepped::Answered(loop_frame) = step_on(&mut session, SEAT_B, 600) else {
+                panic!("B parked");
+            };
+            assert_eq!(loop_frame, 601, "B answered {loop_frame}");
+            assert_eq!(parked_step(&mut session, parked), Some(601));
+            let observed_a = observe_on(&mut session, SEAT_A);
+            let yard = seat_building(&observed_a, a, "GACNST")
+                .expect("the MCV deployed into a construction yard");
+            assert_eq!(slot(&observed_a), [yard]);
+            {
+                let game = session.game.as_ref().unwrap();
+                assert_eq!(game.seats[0].book.control_groups.group(4), &[yard]);
+            }
+            // The recall reads the carried membership, not the retired MCV.
+            control_group_on(
+                &mut session,
+                SEAT_A,
+                72,
+                proto::action_selection::Kind::GroupRecall,
+                4,
+            );
+            let game = session.game.as_ref().unwrap();
+            assert_eq!(game.seats[0].book.selection.ordered(), &[yard]);
+            // Mission_Selling/undeploy 44A052 copies +214 the other way: the
+            // yard's slot follows its replacement MCV.
+            send_order_on(&mut session, SEAT_A, 73, 7, yard);
+            let Stepped::Parked(parked) = step_on(&mut session, SEAT_A, 600) else {
+                panic!("A stepped before B");
+            };
+            let Stepped::Answered(loop_frame) = step_on(&mut session, SEAT_B, 600) else {
+                panic!("B parked");
+            };
+            assert_eq!(loop_frame, 1201, "B answered {loop_frame}");
+            assert_eq!(parked_step(&mut session, parked), Some(1201));
+            let observed_a = observe_on(&mut session, SEAT_A);
+            let mcv = seat_mcv(&observed_a, a);
+            assert_eq!(slot(&observed_a), [mcv]);
+            let game = session.game.as_ref().unwrap();
+            assert_eq!(game.seats[0].book.control_groups.group(4), &[mcv]);
         });
     }
 

@@ -1926,7 +1926,10 @@ pub enum Command {
 }
 
 impl Command {
-    pub(crate) fn uses_frame_ingress(&self) -> bool {
+    /// Every command the frame applies at `FrameStep::SessionCommands`
+    /// instead of the tail dispatch queue. Such an envelope must be passed to
+    /// the frame whose `execute_tick` it names; the tail queue keeps its own.
+    pub fn uses_frame_ingress(&self) -> bool {
         matches!(
             self,
             Self::Select { .. } | Self::SetGameSpeed { .. } | Self::AssignControlGroup { .. }

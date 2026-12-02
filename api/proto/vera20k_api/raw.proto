@@ -197,6 +197,19 @@ message ObservationRaw {
   repeated Effect effects = 7;
   // Projectiles in sight, with `RequestObservation.projectiles`.
   repeated Projectile projectiles = 8;
+  // The seat's own control groups (RFC 0002 section 12): all ten slots, each
+  // with its live members in the team walk's order. Empty for a whole-map
+  // reader, an observer and a replay, whose per-seat groups are not recorded.
+  repeated ControlGroup control_groups = 9;
+}
+
+// One of a seat's control-group slots. The windowed game and an API seat keep
+// them per player; the simulation's local group slot is not read here.
+message ControlGroup {
+  // The digit the group key carries, 0..9.
+  uint32 index = 1;
+  // The slot's live members the seat may still select, in walk order.
+  repeated uint64 unit_tags = 2;
 }
 
 message PlayerRaw {
@@ -587,6 +600,17 @@ message ActionSelection {
     // Health and veterancy navigation, a fresh entry at critical / elite.
     KIND_HEALTH = 6;
     KIND_VETERANCY = 7;
+    // Ctrl+digit (TeamCreate): replace group `group` with the seat's current
+    // selection.
+    KIND_GROUP_ASSIGN = 8;
+    // Append the seat's current selection to group `group`. VERA extension:
+    // no keyboard binding appends to a team; it is the SC2 `add_to_group`
+    // counterpart.
+    KIND_GROUP_ADD = 9;
+    // Bare digit (TeamSelect): clear the selection and select group `group`.
+    KIND_GROUP_RECALL = 10;
+    // Shift+digit (TeamAddSelect): add group `group` to the selection.
+    KIND_GROUP_RECALL_ADDITIVE = 11;
   }
   Kind kind = 1;
   // KIND_TAGS only: the seat's objects.
@@ -594,6 +618,9 @@ message ActionSelection {
   // Shift: add to the selection instead of replacing it, where the native
   // command reads the key.
   bool additive = 3;
+  // KIND_GROUP_* only: the control-group slot, 0..9. The windowed game's
+  // keyboard slot is 0-based here, not the native raw group number.
+  uint32 group = 4;
 }
 
 // One row of the game's command table (RFC 0001 appendix 8.3).

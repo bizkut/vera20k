@@ -10,6 +10,7 @@ use crate::sim::command::CommandEnvelope;
 use crate::sim::house_state::HouseState;
 use crate::sim::overlay_grid::OverlayGrid;
 use crate::sim::runtime::{SimResources, SimRuntime};
+use crate::sim::seat_control_groups::{GroupPressAction, team_selection, team_walk_members};
 use crate::sim::world::{FrameEffects, Simulation, TickLane};
 use crate::ui::sidebar::gadget_flash::SidebarGadgetState;
 
@@ -197,7 +198,8 @@ fn assert_recall_and_saved_view(
         }],
     );
     let recall = team_selection(
-        Some(&runtime.simulation),
+        &runtime.simulation,
+        &runtime.simulation.control_projection(),
         GroupPressAction::Recall,
         &runtime.simulation.projected_control_groups()[2],
         &input.selection_order,
@@ -236,7 +238,8 @@ fn assert_recall_and_saved_view(
     assert_eq!(restored.selection_order, [converted]);
     assert_eq!(
         team_walk_members(
-            Some(&runtime.simulation),
+            &runtime.simulation,
+            &runtime.simulation.control_projection(),
             &runtime.simulation.projected_control_groups()[2]
         ),
         [converted]

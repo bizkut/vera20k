@@ -40,6 +40,13 @@ def test_selection_helper_preserves_kind_tags_and_shift():
         raw_pb2.ActionSelection.KIND_NEXT)
     assert next_object.kind == raw_pb2.ActionSelection.KIND_NEXT
     assert not next_object.unit_tags and not next_object.additive
+    assigned = remote_controller.control_group_action(
+        raw_pb2.ActionSelection.KIND_GROUP_ASSIGN, 4)
+    assert assigned.group == 4
+    assert assigned.kind == raw_pb2.ActionSelection.KIND_GROUP_ASSIGN
+    recalled = remote_controller.selection_action(
+        raw_pb2.ActionSelection.KIND_GROUP_RECALL, group=7)
+    assert recalled.group == 7
     interface = pb.InterfaceOptions(raw_affects_selection=True)
     join = pb.RequestJoinGame(seat_token='t')
     join.interface.CopyFrom(interface)

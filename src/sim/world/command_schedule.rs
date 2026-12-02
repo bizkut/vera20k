@@ -1037,8 +1037,8 @@ fn project_control_groups<'a>(
                     )
                 })
         });
-        if (0..10).contains(&group) {
-            slots[((group + 1) % 10) as usize].push(entity.stable_id());
+        if let Some(slot) = crate::sim::seat_control_groups::slot_for_raw_group(group) {
+            slots[slot].push(entity.stable_id());
         }
     }
     slots

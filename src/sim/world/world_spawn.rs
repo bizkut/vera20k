@@ -17,7 +17,8 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use super::{
-    PlacementEvidence, RevealOutcome, RevealPosition, RevealRequest, SimSoundEvent, Simulation,
+    LifecycleOutput, PlacementEvidence, RevealOutcome, RevealPosition, RevealRequest,
+    SimSoundEvent, Simulation,
 };
 use crate::map::entities::{EntityCategory, MapEntity};
 use crate::map::resolved_terrain::ResolvedTerrainGrid;
@@ -3761,6 +3762,13 @@ impl Simulation {
         if let Some(building) = self.substrate.entities.get_mut(new_sid) {
             building.assign_object_group_copy(source_group);
         }
+        // The conversion replaced `stable_id` with `new_sid`; a per-seat
+        // control-group list follows the same +214 copy.
+        self.lifecycle_outputs
+            .emit(LifecycleOutput::ObjectReplaced {
+                from: stable_id,
+                to: new_sid,
+            });
         // 0x007397D2..0x007397DE: the unit's veterancy (`+0x150`); the rank
         // cache (`+0x13C`) stays the building's own.
         if let Some(building) = self.substrate.entities.get_mut(new_sid) {
@@ -4165,6 +4173,11 @@ impl Simulation {
             }
             // gamemd.exe BuildingClass::Mission_Selling copies +214 at44A052.
             unit.assign_object_group_copy(source_group);
+            self.lifecycle_outputs
+                .emit(LifecycleOutput::ObjectReplaced {
+                    from: sid,
+                    to: new_sid,
+                });
             // The VeterancyClass (`+0x150`); the rank cache (`+0x13C`) stays
             // the unit's own.
             unit.veterancy.inherit(&veterancy);

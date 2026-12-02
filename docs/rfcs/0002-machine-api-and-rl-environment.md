@@ -474,7 +474,7 @@ The plan extracts a **seat interface** into core: one owner of player-interface 
 | Cursor action | `app::types` cursor enum, `app/input/cursor.rs` | A core enum the client maps to cursor art and the API returns from a query |
 | Picking | `app/input/entity_pick.rs` ([finding 6](#findings)) | The pick and the band-box rule move to core, over draw spans the seat interface computes from simulation state; the client passes the spans of its presentation frame |
 | Selection policy: point, band box, Shift, type select, next and previous, combatants, health and veterancy navigation | `app/input/{entity_pick, dispatch/selection, selection_navigation}.rs`; the selected bit and `Command::Select` are already in the simulation | Policy moves to core |
-| Control groups: assign, add to selection, recall, center | `app/input/dispatch/control_groups.rs`; membership is in the simulation (`Command::AssignControlGroup`) | Policy moves to core |
+| Control groups: assign, add to selection, recall, center | `app/input/dispatch/control_groups.rs`; membership is in the simulation (`Command::AssignControlGroup`) | Policy moves to core; the client keeps the simulation's membership and command, an API seat keeps its own lists |
 | Order modes: sell, repair, on-line toggle, placement, superweapon targeting, beacon, Planning Mode | `app/input/state.rs`, `app/input/planning_mode.rs`, the dispatch modules | State machine and the planned-record builders move to core |
 | Sidebar: four tabs, cameo order, per-cameo state, strip scroll, what a left or right click on a cameo does | `app/sidebar_projection.rs`, `ui/sidebar/{mod, cameo_order}.rs`, `app/input/sidebar_eva.rs` | The projection and click semantics move to core; drawing, layout and sounds stay |
 | Camera: position, tactical viewport, scroll bounds | `app/input/camera.rs` | Position and clamp in core, size given by the client or the API's camera setup |
@@ -482,7 +482,7 @@ The plan extracts a **seat interface** into core: one owner of player-interface 
 | Radar: cell ↔ radar pixel, what the radar shows, radar events | `render/radar/{geometry, projection, visibility, events}.rs` | Projection, per-viewer visibility predicate and event admission move to core; drawing stays |
 | Announcements | `app/match_runtime/{sound_dispatch, eva_producers}.rs` | The per-viewer filter moves to core |
 
-The extraction goes one part at a time, each a chain of its own that moves the code, switches the client to it and deletes the old site. It changes no behavior of the windowed game: each chain's tests pin the commands a recorded input produces before and after. Selection and control groups stay the simulation's: the seat interface sends the same `Select` and `AssignControlGroup` commands the client sends, so they are replayed, not duplicated.
+The extraction goes one part at a time, each a chain of its own that moves the code, switches the client to it and deletes the old site. It changes no behavior of the windowed game: each chain's tests pin the commands a recorded input produces before and after. The windowed client's selection and control groups stay the simulation's, committed through the same `Command::Select` and `Command::AssignControlGroup`. An API seat keeps its own selection and control groups in the seat interface (protocols 0.10 and 0.11): they are UI state, never commands, and enter neither the frame, the replay nor the state hash.
 
 Raw orders and raw observations need none of this.
 
@@ -1523,15 +1523,47 @@ simulation's local selected byte; the per-seat interface track keeps the
 apply. A headless seat has no camera yet, so the screen stage of type,
 combatant and category selection covers the whole map until the camera chain.
 
-Control groups, order-mode state, Planning Mode builders, sidebar, camera and
-radar remain later seat-interface chains. The client still owns input capture,
-frame and screen projection, scheduling and presentation. Residuals: a
-headless seat orders its selection membership by entity-store order because
-the simulation holds only the selected bit (the windowed client passes its
-native ledger order); result codes for a navigation with no candidate are
-`INVALID_TARGET`, where the windowed game simply does nothing; the pick's
-`IsVeinhole` anchor residual and the 32-pixel building registration margin are
-unchanged from finding 6.
+Protocol 0.11 moves control-group policy to `sim::seat_control_groups`:
+the four team keys (`TeamAssign @ 0x00731060`, recall `0x007311C0`, centre
+`0x007313A0`, add `0x007314C0`), the command bar's Team release
+(`0x006D0680`), the double-tap centre window and the member walks. The
+windowed client still reads `Simulation::projected_control_groups`, commits
+Ctrl+digit as the same `Command::AssignControlGroup` and keeps the camera
+centre, voices, action-line timer and key capture. The `selection` action adds
+`KIND_GROUP_ASSIGN`, `KIND_GROUP_RECALL` and `KIND_GROUP_RECALL_ADDITIVE` with
+a 0..9 `group` slot, plus the VERA extension `KIND_GROUP_ADD` (append the
+selection to a slot; the game has no such key). An OFFLINE seat is the
+windowed client's single-player case: assignment and add commit the same
+`Command::AssignControlGroup`, with the client's slot-to-raw mapping, so
+Techno+214 (and `Recruit6EAA90`/trigger action 84) receives the groups, while
+recall and observation read `Simulation::projected_control_groups`. A LOCKSTEP
+seat owns its ten lists in the core seat interface (`SeatControlGroups`), so
+two seats of one simulation keep separate groups and never write the shared
+local group slot. A conversion's `Deploy7397CC`/`Mission_Selling44A052` +214
+copy reaches a seat list through `LifecycleOutput::ObjectReplaced`.
+`ObservationRaw.control_groups` reports a live seat's live members. A
+22-case corpus recorded from the pre-cutover client over the retained LAN
+world pins the native viewer and a named seat, including mixed-owner groups.
+The recorded parity corpora are refactor fixtures, not native goldens: they
+pin the pre-move client's output so the move is shown unchanged and make no
+claim about gamemd; native behavior rests on the addresses cited above.
+
+Order-mode state, Planning Mode builders, sidebar, camera and radar remain
+later seat-interface chains. The client still owns input capture, frame and
+screen projection, scheduling and presentation. Residuals: a headless seat
+orders its selection membership by entity-store order because the simulation
+holds only the selected bit (the windowed client passes its native ledger
+order); result codes for a navigation with no candidate are `INVALID_TARGET`,
+where the windowed game simply does nothing; the pick's `IsVeinhole` anchor
+residual and the 32-pixel building registration margin are unchanged from
+finding 6. `KIND_GROUP_ADD` has no native policy to record. The API exposes no
+control-group centre until the camera chain. In a lockstep match an
+API seat's groups are per-seat and unhashed; its peers' local groups never
+reach Techno+214 either. `control_groups` is empty for observers and
+whole-map readers, and during replay playback by choice: an offline replay
+carries the `AssignControlGroup` commands and could reconstruct the seat's
+groups by playing them, but the API does not present that reconstruction as
+the observed seat's list; a lockstep replay records no per-seat lists.
 
 ## Risks
 
@@ -1576,6 +1608,7 @@ unchanged from finding 6.
 
 | Version | Date | Change |
 | --- | --- | --- |
+| 0.15.0 | 2026-12-02 | Phase 5 continues: control-group policy in core, the client switched, the per-seat control-group actions and observation, and the recorded control-group parity. |
 | 0.13.0 | 2026-12-02 | Phase 5 begins: seat-specific tactical cursor and click decisions, `cursor_action` and `smart`. |
 | 0.14.0 | 2026-12-02 | Phase 5 continues: picking and selection policy in core, the client switched, the non-spatial selection actions and `raw_affects_selection`, and the recorded selection parity. |
 | 0.12.0 | 2026-12-02 | Two-process LAN recordings verified through the per-seat exchange; recorded admission and send-time limits distinguished. |

@@ -239,7 +239,7 @@
       "name": "veterancy"
     }
   ],
-  "generator": "origin/main 474e990b5 temporary driver: app/input/{entity_pick,selection_navigation,dispatch/selection} over the retained LAN world of seat_interface_parity_corpus.json; every input is a recorded-world point/order, not a mouse release",
+  "generator": "origin/main 474e990b5 temporary driver: app/input/{entity_pick,selection_navigation,dispatch/selection} over the retained LAN world of seat_interface_parity_corpus.json; every input is a recorded-world point/order, not a mouse release. Refactor-parity fixtures, not native goldens: they pin the pre-move client's output so the move is shown unchanged, and make no claim about gamemd. Native behavior rests on the addresses cited beside the code.",
   "replay": {
     "build": {
       "engine_features": "",

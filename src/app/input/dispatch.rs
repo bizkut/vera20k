@@ -63,13 +63,9 @@ use crate::app::persistence::PersistenceState;
 use crate::app::process_assets::ProcessAssets;
 use crate::app::renderer_state::RendererState;
 use crate::audio::sfx::SfxPlayer;
-pub(crate) use control_groups::GroupPressAction;
 use control_groups::{GroupPress, handle_control_group_command, queue_control_group_assignment};
 #[cfg(all(test, tests_app_input_d_z))]
-use control_groups::{
-    control_group_press_action, schedule_control_group_assignment, team_selection,
-    team_walk_members,
-};
+use control_groups::schedule_control_group_assignment;
 #[cfg(feature = "dev-overlays")]
 use dev_tools::handle_dev_hotkey_pressed;
 pub(crate) use dev_tools::report_black_cell_causes;

@@ -469,7 +469,7 @@ class PlayerCommon(_message.Message):
     def __init__(self, player_id: _Optional[int] = ..., credits: _Optional[int] = ..., power_output: _Optional[int] = ..., power_drain: _Optional[int] = ..., low_power: _Optional[bool] = ..., tech_level: _Optional[int] = ..., kills: _Optional[int] = ..., losses: _Optional[int] = ..., country: _Optional[str] = ..., side: _Optional[str] = ..., color: _Optional[str] = ..., spent_credits: _Optional[int] = ..., radar_online: _Optional[bool] = ..., units_lost: _Optional[int] = ..., buildings_lost: _Optional[int] = ..., built: _Optional[int] = ..., units_killed: _Optional[int] = ..., buildings_killed: _Optional[int] = ...) -> None: ...
 
 class ObservationRaw(_message.Message):
-    __slots__ = ("player", "units", "map_state", "snapshots", "events", "alerts", "effects", "projectiles")
+    __slots__ = ("player", "units", "map_state", "snapshots", "events", "alerts", "effects", "projectiles", "control_groups")
     PLAYER_FIELD_NUMBER: _ClassVar[int]
     UNITS_FIELD_NUMBER: _ClassVar[int]
     MAP_STATE_FIELD_NUMBER: _ClassVar[int]
@@ -478,6 +478,7 @@ class ObservationRaw(_message.Message):
     ALERTS_FIELD_NUMBER: _ClassVar[int]
     EFFECTS_FIELD_NUMBER: _ClassVar[int]
     PROJECTILES_FIELD_NUMBER: _ClassVar[int]
+    CONTROL_GROUPS_FIELD_NUMBER: _ClassVar[int]
     player: PlayerRaw
     units: _containers.RepeatedCompositeFieldContainer[Unit]
     map_state: MapState
@@ -486,7 +487,16 @@ class ObservationRaw(_message.Message):
     alerts: _containers.RepeatedCompositeFieldContainer[Alert]
     effects: _containers.RepeatedCompositeFieldContainer[Effect]
     projectiles: _containers.RepeatedCompositeFieldContainer[Projectile]
-    def __init__(self, player: _Optional[_Union[PlayerRaw, _Mapping]] = ..., units: _Optional[_Iterable[_Union[Unit, _Mapping]]] = ..., map_state: _Optional[_Union[MapState, _Mapping]] = ..., snapshots: _Optional[_Iterable[_Union[Snapshot, _Mapping]]] = ..., events: _Optional[_Iterable[_Union[Event, _Mapping]]] = ..., alerts: _Optional[_Iterable[_Union[Alert, _Mapping]]] = ..., effects: _Optional[_Iterable[_Union[Effect, _Mapping]]] = ..., projectiles: _Optional[_Iterable[_Union[Projectile, _Mapping]]] = ...) -> None: ...
+    control_groups: _containers.RepeatedCompositeFieldContainer[ControlGroup]
+    def __init__(self, player: _Optional[_Union[PlayerRaw, _Mapping]] = ..., units: _Optional[_Iterable[_Union[Unit, _Mapping]]] = ..., map_state: _Optional[_Union[MapState, _Mapping]] = ..., snapshots: _Optional[_Iterable[_Union[Snapshot, _Mapping]]] = ..., events: _Optional[_Iterable[_Union[Event, _Mapping]]] = ..., alerts: _Optional[_Iterable[_Union[Alert, _Mapping]]] = ..., effects: _Optional[_Iterable[_Union[Effect, _Mapping]]] = ..., projectiles: _Optional[_Iterable[_Union[Projectile, _Mapping]]] = ..., control_groups: _Optional[_Iterable[_Union[ControlGroup, _Mapping]]] = ...) -> None: ...
+
+class ControlGroup(_message.Message):
+    __slots__ = ("index", "unit_tags")
+    INDEX_FIELD_NUMBER: _ClassVar[int]
+    UNIT_TAGS_FIELD_NUMBER: _ClassVar[int]
+    index: int
+    unit_tags: _containers.RepeatedScalarFieldContainer[int]
+    def __init__(self, index: _Optional[int] = ..., unit_tags: _Optional[_Iterable[int]] = ...) -> None: ...
 
 class PlayerRaw(_message.Message):
     __slots__ = ("production", "build_options", "ready_buildings", "superweapons", "superweapon_timers", "relations", "type_counts", "category_counts", "factories", "harvesters", "refineries", "idle_harvesters", "idle_factories")
@@ -905,7 +915,7 @@ class Action(_message.Message):
     def __init__(self, action_id: _Optional[int] = ..., order: _Optional[_Union[ActionRawOrder, _Mapping]] = ..., cheer: _Optional[_Union[ActionCheer, _Mapping]] = ..., resign: _Optional[_Union[ActionResign, _Mapping]] = ..., diplomacy: _Optional[_Union[ActionDiplomacy, _Mapping]] = ..., chat: _Optional[_Union[ActionChat, _Mapping]] = ..., smart: _Optional[_Union[ActionSmart, _Mapping]] = ..., selection: _Optional[_Union[ActionSelection, _Mapping]] = ...) -> None: ...
 
 class ActionSelection(_message.Message):
-    __slots__ = ("kind", "unit_tags", "additive")
+    __slots__ = ("kind", "unit_tags", "additive", "group")
     class Kind(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
         __slots__ = ()
         KIND_UNSPECIFIED: _ClassVar[ActionSelection.Kind]
@@ -916,6 +926,10 @@ class ActionSelection(_message.Message):
         KIND_PREVIOUS: _ClassVar[ActionSelection.Kind]
         KIND_HEALTH: _ClassVar[ActionSelection.Kind]
         KIND_VETERANCY: _ClassVar[ActionSelection.Kind]
+        KIND_GROUP_ASSIGN: _ClassVar[ActionSelection.Kind]
+        KIND_GROUP_ADD: _ClassVar[ActionSelection.Kind]
+        KIND_GROUP_RECALL: _ClassVar[ActionSelection.Kind]
+        KIND_GROUP_RECALL_ADDITIVE: _ClassVar[ActionSelection.Kind]
     KIND_UNSPECIFIED: ActionSelection.Kind
     KIND_TAGS: ActionSelection.Kind
     KIND_TYPE: ActionSelection.Kind
@@ -924,13 +938,19 @@ class ActionSelection(_message.Message):
     KIND_PREVIOUS: ActionSelection.Kind
     KIND_HEALTH: ActionSelection.Kind
     KIND_VETERANCY: ActionSelection.Kind
+    KIND_GROUP_ASSIGN: ActionSelection.Kind
+    KIND_GROUP_ADD: ActionSelection.Kind
+    KIND_GROUP_RECALL: ActionSelection.Kind
+    KIND_GROUP_RECALL_ADDITIVE: ActionSelection.Kind
     KIND_FIELD_NUMBER: _ClassVar[int]
     UNIT_TAGS_FIELD_NUMBER: _ClassVar[int]
     ADDITIVE_FIELD_NUMBER: _ClassVar[int]
+    GROUP_FIELD_NUMBER: _ClassVar[int]
     kind: ActionSelection.Kind
     unit_tags: _containers.RepeatedScalarFieldContainer[int]
     additive: bool
-    def __init__(self, kind: _Optional[_Union[ActionSelection.Kind, str]] = ..., unit_tags: _Optional[_Iterable[int]] = ..., additive: _Optional[bool] = ...) -> None: ...
+    group: int
+    def __init__(self, kind: _Optional[_Union[ActionSelection.Kind, str]] = ..., unit_tags: _Optional[_Iterable[int]] = ..., additive: _Optional[bool] = ..., group: _Optional[int] = ...) -> None: ...
 
 class ActionRawOrder(_message.Message):
     __slots__ = ("command", "cell", "unit_tag", "type", "factory_kind", "unit_tags")

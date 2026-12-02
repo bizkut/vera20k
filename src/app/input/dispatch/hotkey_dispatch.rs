@@ -8,12 +8,12 @@ use super::KeyModifiers;
 use super::handle_dev_hotkey_pressed;
 use super::selection_navigation;
 use super::{
-    GroupPress, GroupPressAction, TYPE_SELECT_TAP_ACTION_LINE_POLICY, TYPE_SELECT_TAP_VOICE_POLICY,
-    WheelAction, apply_selection_action_line_policy, apply_selection_mutation,
-    apply_sidebar_action, handle_control_group_command, push_local_eva,
-    queue_control_group_assignment, queue_deploy_undeploy_for_selected, queue_guard_for_selected,
-    queue_scatter_for_selected, queue_selection_snapshot_command, queue_stop_for_selected,
-    selected_stable_ids_in_order, sidebar_scroll_command,
+    GroupPress, TYPE_SELECT_TAP_ACTION_LINE_POLICY, TYPE_SELECT_TAP_VOICE_POLICY, WheelAction,
+    apply_selection_action_line_policy, apply_selection_mutation, apply_sidebar_action,
+    handle_control_group_command, push_local_eva, queue_control_group_assignment,
+    queue_deploy_undeploy_for_selected, queue_guard_for_selected, queue_scatter_for_selected,
+    queue_selection_snapshot_command, queue_stop_for_selected, selected_stable_ids_in_order,
+    sidebar_scroll_command,
 };
 use crate::app::AppState;
 use crate::app::PlatformState;
@@ -36,8 +36,9 @@ use crate::app::persistence::options_profile::RetailOptionsProfile;
 use crate::app::presentation::state::MatchPresentationState;
 use crate::app::process_assets::ProcessAssets;
 use crate::app::renderer_state::RendererState;
-use crate::sim::seat_cursor::OrderMode;
 use crate::audio::sfx::SfxPlayer;
+use crate::sim::seat_control_groups::GroupPressAction;
+use crate::sim::seat_cursor::OrderMode;
 use crate::ui::sidebar::{SidebarAction, SidebarTab};
 use winit::event::ElementState;
 

@@ -967,6 +967,15 @@ pub enum LifecycleOutput {
     FollowReleased {
         stable_id: u64,
     },
+    /// A lifecycle conversion replaced `from` with `to` and copied native
+    /// Techno+214 (`UnitClass::Deploy7393C0` at `0x007397CC`,
+    /// `BuildingClass::Mission_Selling` at `0x0044A052`). The windowed
+    /// client follows the selected bit the conversion also carries; a
+    /// per-seat control-group list follows this fact.
+    ObjectReplaced {
+        from: u64,
+        to: u64,
+    },
     /// A Select (`TechnoClass::Select @ 0x006FBFA0`, vt+0x14C) the game made
     /// itself rather than local input: its ObjectClass::Select
     /// (`0x005F4520`) inserted the object into the client's current-objects

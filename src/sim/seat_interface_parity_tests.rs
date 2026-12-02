@@ -6,6 +6,10 @@
 //! paired with lan-live-guest. A temporary capture hook recorded each real mouse
 //! release's ordered `finish_order` batch before native-record encoding. The
 //! retained replay prefix reconstructs the unmodified map at those releases.
+//!
+//! These are refactor-parity fixtures, not native goldens: they pin the
+//! pre-move client's output so the move is shown unchanged, and make no claim
+//! about gamemd. Native behavior rests on the addresses cited beside the code.
 
 use super::{ClickMode, ClickModifiers, ClickTarget, LeftRelease, resolve_click};
 use crate::sim::command::CommandEnvelope;
@@ -160,6 +164,10 @@ fn recorded_client_clicks() {
 /// world: point, Shift add/remove, band (including an empty box), type select,
 /// Next/Previous wrap, combatants, health and veterancy. Each case's expected
 /// list is the ordered `Command::Select` the client's ledger would send.
+///
+/// Refactor-parity fixtures, not native goldens: they pin the pre-move
+/// client's output so the move is shown unchanged, and make no claim about
+/// gamemd. Native behavior rests on the addresses cited beside the code.
 #[test]
 fn recorded_client_selection_matches_each_named_seat() {
     crate::test_fixture::on_game_stack(recorded_client_selection);
@@ -364,6 +372,143 @@ fn recorded_client_selection() {
                 "{} named={named}",
                 row["name"]
             );
+        }
+    }
+}
+
+/// Control-group policy recorded from the pre-cutover client over the same LAN
+/// world: the four bindings, two-modifier chords, the double-tap window, the
+/// command bar's Team buttons and the selection each recall/centre/add
+/// produces. Every case was recorded with the owner as the current House and
+/// runs here twice: as the native viewer and as a named seat (the client set
+/// to another House, with the owner's `ControlProjection`). A decision that
+/// read the session's current House would fail the mixed-owner cases.
+///
+/// Refactor-parity fixtures, not native goldens: they pin the pre-move
+/// client's output so the move is shown unchanged, and make no claim about
+/// gamemd. Native behavior rests on the addresses cited beside the code.
+#[test]
+fn recorded_client_control_groups_match_each_named_seat() {
+    crate::test_fixture::on_game_stack(recorded_client_control_groups);
+}
+
+fn recorded_client_control_groups() {
+    use crate::sim::seat_control_groups::{
+        self, GroupModifiers, GroupPressAction, command_bar_team_press_action,
+    };
+    use std::time::Duration;
+
+    let Some((retail, _)) = crate::rules::retail_ini_fixture::retail_assets() else {
+        return;
+    };
+    let corpus: serde_json::Value =
+        serde_json::from_str(include_str!("seat_control_group_parity_corpus.json")).unwrap();
+    let mut replay: crate::sim::replay::ReplayLog =
+        serde_json::from_value(corpus["replay"].clone()).unwrap();
+    let startup = replay.startup.take().expect("recorded launch");
+    let mut scene =
+        crate::headless_scenario::load_replay_start(&retail, &replay.header.map_name, &startup)
+            .unwrap();
+    scene.runtime.simulation.prepare_for_play();
+    crate::sim::replay::ReplayRunner::run_runtime(
+        &mut scene.runtime,
+        &replay,
+        crate::headless_scenario::SIM_TICK_MS,
+    )
+    .unwrap();
+    let owner = scene.runtime.simulation.session().current_house().unwrap();
+    let other = scene
+        .runtime
+        .simulation
+        .houses()
+        .order()
+        .iter()
+        .copied()
+        .find(|&house| {
+            house != owner
+                && scene
+                    .runtime
+                    .simulation
+                    .houses()
+                    .get(&house)
+                    .is_some_and(|state| state.is_human())
+        })
+        .expect("recorded opponent");
+    let action_by_name = |name: &str| match name {
+        "Assign" => GroupPressAction::Assign,
+        "AddToSelection" => GroupPressAction::AddToSelection,
+        "Center" => GroupPressAction::Center,
+        "Recall" => GroupPressAction::Recall,
+        other => panic!("unknown recorded action {other}"),
+    };
+    for named in [false, true] {
+        if named {
+            scene
+                .runtime
+                .simulation
+                .session_mut_for_test()
+                .set_current_house_for_test(Some(other));
+        }
+        let sim = &scene.runtime.simulation;
+        let control = if named {
+            ControlProjection::for_seat(sim.session(), sim.houses(), owner, None).unwrap()
+        } else {
+            sim.control_projection()
+        };
+        for case in corpus["cases"].as_array().unwrap() {
+            let group: Vec<u64> = serde_json::from_value(case["group"].clone()).unwrap();
+            let selected: Vec<u64> = serde_json::from_value(case["selected"].clone()).unwrap();
+            let modifiers = GroupModifiers {
+                shift: case["modifiers"]["shift"].as_bool().unwrap(),
+                ctrl: case["modifiers"]["ctrl"].as_bool().unwrap(),
+                alt: case["modifiers"]["alt"].as_bool().unwrap(),
+            };
+            let slot = case["slot"].as_u64().unwrap() as usize;
+            let last_press = case["last_press"].as_object().map(|last| {
+                (
+                    last["slot"].as_u64().unwrap() as usize,
+                    Duration::from_millis(last["elapsed_ms"].as_u64().unwrap()),
+                )
+            });
+            let action = if case["command_bar"].as_bool().unwrap() {
+                Some(command_bar_team_press_action(
+                    &seat_control_groups::team_walk_members(sim, &control, &group),
+                    &seat_control_groups::team_walk_members(sim, &control, &selected),
+                ))
+            } else {
+                seat_control_groups::control_group_action_for_input(
+                    sim, &control, modifiers, slot, &group, &selected, last_press,
+                )
+            };
+            assert_eq!(
+                action,
+                case["expected"]["action"].as_str().map(action_by_name),
+                "{} named={named}",
+                case["name"]
+            );
+            let selection = action.and_then(|action| {
+                seat_control_groups::team_selection(sim, &control, action, &group, &selected)
+            });
+            match case["expected"]["team_selection"].as_object() {
+                Some(expected) => {
+                    let selection = selection
+                        .unwrap_or_else(|| panic!("{} has a team selection", case["name"]));
+                    let clear = expected["clear"].as_bool().unwrap();
+                    let expected_select: Vec<u64> =
+                        serde_json::from_value(expected["select"].clone()).unwrap();
+                    assert_eq!(selection.clear, clear, "{} named={named}", case["name"]);
+                    assert_eq!(
+                        selection.select, expected_select,
+                        "{} named={named}",
+                        case["name"]
+                    );
+                }
+                None => assert!(
+                    selection.is_none(),
+                    "{} has no team selection",
+                    case["name"]
+                ),
+            }
         }
     }
 }
