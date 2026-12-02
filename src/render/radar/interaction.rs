@@ -730,7 +730,7 @@ mod tests {
             )
         );
         let viewport = pair(&input["viewport"]);
-        let top_left = crate::app::input::camera::tactical_camera_top_left(
+        let top_left = crate::sim::seat_camera::tactical_camera_top_left(
             world,
             viewport.0 as f32,
             viewport.1 as f32,
@@ -759,7 +759,7 @@ mod tests {
         // one identical immediate top-left (represented by Rust's one point).
         let world = crate::util::lepton::absolute_leptons_to_screen(14_208, 14_208, 260);
         assert_eq!(world, (0.0, 1_643.0));
-        let camera = crate::app::input::camera::tactical_camera_top_left(world, 856.0, 736.0, 1.0);
+        let camera = crate::sim::seat_camera::tactical_camera_top_left(world, 856.0, 736.0, 1.0);
         assert_eq!(camera, (-428.0, 1_275.0));
         assert_eq!(((world.0 - camera.0), (world.1 - camera.1)), (428.0, 368.0),);
 

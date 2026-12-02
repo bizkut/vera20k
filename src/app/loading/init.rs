@@ -3828,15 +3828,15 @@ fn load_map_first_step(
             // (`0x00578080` at `0x00684D2F`), slope included; this takes the cell's
             // base level, so on a ramp HomeCell the opening view sits a few pixels off.
             let z = resolved_terrain.cell(rx, ry).map_or(0, |cell| cell.level);
-            crate::app::input::camera::cell_centre_world_point(rx, ry, z)
+            crate::sim::seat_camera::cell_centre_world_point(rx, ry, z)
         } else if let Some(start_wp) = waypoints::first_multiplayer_start(&map_data.waypoints) {
             let wp_z = resolved_terrain
                 .cell(start_wp.rx, start_wp.ry)
                 .map_or(0, |cell| cell.level);
-            crate::app::input::camera::cell_centre_world_point(start_wp.rx, start_wp.ry, wp_z)
+            crate::sim::seat_camera::cell_centre_world_point(start_wp.rx, start_wp.ry, wp_z)
         } else {
             // VERA-only fallback: the centre of the native scroll rectangle.
-            let (area_x, area_y, area_w, area_h) = crate::app::input::camera::tactical_scroll_rect(
+            let (area_x, area_y, area_w, area_h) = crate::sim::seat_camera::tactical_scroll_rect(
                 crate::map::playfield::PlayfieldBounds::from_map_header(&map_data.header),
             );
             (area_x + area_w / 2.0, area_y + area_h / 2.0)

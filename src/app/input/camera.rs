@@ -31,6 +31,11 @@ use crate::app::presentation::state::MatchPresentationState;
 use crate::app::renderer_state::RendererState;
 use crate::app::types::ScrollDir;
 use crate::map::terrain;
+use crate::sim::seat_camera::{
+    cell_centre_world_point, clamp_camera_point_to_local_bounds, clamp_camera_point_to_rect,
+    entity_lepton_coord, selection_view_centre_leptons, shown_world_rect, tactical_camera_center,
+    tactical_camera_top_left, tactical_scroll_rect,
+};
 use crate::ui::game_screen::GameScreen;
 
 /// Arrow-key scroll distance in world pixels per scroll step.
@@ -2093,40 +2098,6 @@ pub(crate) fn animate_zoom(
     clamp_camera_to_playable_area(platform, renderer, match_state, persistence, sw, sh);
 }
 
-/// Camera top-left, in world pixels, that puts `world` at the centre of the
-/// **tactical** viewport rather than the centre of the window.
-///
-/// Original UpdateViewport6D8B30 truncates the integer viewport half before
-/// subtracting it (6D8B57..6D8B90). Preserve that odd-dimension behavior. VERA's
-/// presentation-only zoom divides those window-pixel half-extents into world
-/// pixels. Executed controls: fast_scroll.json/camera_save_load.
-pub(crate) fn tactical_camera_top_left(
-    world: (f32, f32),
-    tactical_w: f32,
-    tactical_h: f32,
-    zoom: f32,
-) -> (f32, f32) {
-    let half = tactical_camera_half_extents(tactical_w, tactical_h, zoom);
-    (world.0 - half.0, world.1 - half.1)
-}
-
-fn tactical_camera_half_extents(tactical_w: f32, tactical_h: f32, zoom: f32) -> (f32, f32) {
-    (
-        (tactical_w / 2.0).trunc() / zoom,
-        (tactical_h / 2.0).trunc() / zoom,
-    )
-}
-
-fn tactical_camera_center(
-    top_left: (f32, f32),
-    tactical_w: f32,
-    tactical_h: f32,
-    zoom: f32,
-) -> (f32, f32) {
-    let half = tactical_camera_half_extents(tactical_w, tactical_h, zoom);
-    (top_left.0 + half.0, top_left.1 + half.1)
-}
-
 /// The tactical viewport, in render-target pixels, as `(x, y, w, h)`.
 ///
 /// The native engine keeps exactly one tactical rect and clips **every**
@@ -2273,92 +2244,6 @@ pub(crate) fn tactical_origin_world(
     );
     let zoom = match_state.input.zoom_level;
     (x as f32 / zoom, y as f32 / zoom)
-}
-
-/// World-pixel position of a cell's **projected cell coordinate** — the point a
-/// "go here" camera move should land on, and where an entity standing on that
-/// cell is drawn.
-///
-/// gamemd's camera-set builds the cell-centre lepton coordinate `(cell << 8) +
-/// 0x80` on both axes and projects it. VERA's reproduction of that same point is
-/// `util::lepton::lepton_to_screen` at the cell centre, which is the centre of
-/// the cell's diamond: `iso_to_screen + (TILE_WIDTH/2, TILE_HEIGHT/2)`. Both
-/// half-tiles are needed because `iso_to_screen` anchors the north-west corner
-/// of the tile's diamond bounding box, and the projected cell coordinate sits
-/// half a tile east and half a tile south of it.
-///
-/// Keeping this identical to the entity projection is the whole contract:
-/// centring on a cell has to put a unit standing there at the tactical centre,
-/// and `centring_lands_a_unit_on_that_cell_at_the_tactical_centre` fails the
-/// moment the two drift apart.
-pub(crate) fn cell_centre_world_point(rx: u16, ry: u16, z: u8) -> (f32, f32) {
-    let (nw_x, nw_y) = terrain::iso_to_screen(rx, ry, z);
-    (
-        nw_x + terrain::TILE_WIDTH / 2.0,
-        nw_y + terrain::TILE_HEIGHT / 2.0,
-    )
-}
-
-/// The view centre `CenterViewCommandClass` picks for a selection, in absolute
-/// leptons. `None` when nothing is selected.
-///
-/// `CenterViewCommandClass::Execute` 0x00536E00 bails on an empty selection and
-/// otherwise hands off to 0x004AE290, which is this reduction:
-///
-/// 1. Sum every selected object's coordinate (`+0x9C`, `+0xA0`, `+0xA4`) and
-///    divide by the count — the plain centroid.
-/// 2. **For three or more objects only**, find the object farthest from that
-///    centroid and average again with it removed: `(sum - outlier) / (n - 1)`.
-///    Dropping the straggler is what stops one scout on the far side of the map
-///    from dragging the view off the group the player actually looked at.
-///
-/// Two details of the original are load-bearing and reproduced exactly.
-/// `CoordStruct__Distance3D` 0x0041C380 truncates `sqrt(dx²+dy²+dz²)` to an
-/// integer before the comparison, and the comparison is a strict `<` against the
-/// running best, so objects whose distances truncate to the same lepton tie and
-/// the earliest in selection order wins. And the running best starts at zero
-/// with the outlier initialised to the origin, so a 3+ selection whose objects
-/// all sit exactly on the centroid never replaces it and divides the full sum by
-/// `n - 1` — a native quirk that lands the view off the group. It needs every
-/// object on the identical lepton coordinate, which stacking rules make
-/// unreachable in ordinary play; it is reproduced rather than silently repaired.
-pub(crate) fn selection_view_centre_leptons(coords: &[(i32, i32, i32)]) -> Option<(i32, i32, i32)> {
-    let count = i32::try_from(coords.len()).ok().filter(|n| *n > 0)?;
-    // Native accumulates in a 32-bit register and wraps; a debug build would
-    // otherwise panic where gamemd keeps going. Unreachable below five figures
-    // of selected units, but the project's scale target is 20 000.
-    let sum = coords.iter().fold((0i32, 0i32, 0i32), |acc, c| {
-        (
-            acc.0.wrapping_add(c.0),
-            acc.1.wrapping_add(c.1),
-            acc.2.wrapping_add(c.2),
-        )
-    });
-    // C integer division truncates toward zero, and so does Rust's.
-    let mean = (sum.0 / count, sum.1 / count, sum.2 / count);
-    if count <= 2 {
-        return Some(mean);
-    }
-
-    let mut best_distance = 0i32;
-    let mut outlier = (0i32, 0i32, 0i32);
-    for &coord in coords {
-        let distance = crate::util::native_x87::distance_3d_leptons(
-            [mean.0, mean.1, mean.2],
-            [coord.0, coord.1, coord.2],
-        );
-        if best_distance < distance {
-            best_distance = distance;
-            outlier = coord;
-        }
-    }
-
-    let divisor = count - 1;
-    Some((
-        (sum.0 - outlier.0) / divisor,
-        (sum.1 - outlier.1) / divisor,
-        (sum.2 - outlier.2) / divisor,
-    ))
 }
 
 /// Put an absolute lepton coordinate at the centre of the tactical viewport.
@@ -2559,20 +2444,6 @@ pub(crate) fn update_follow_camera(
     );
 }
 
-/// An entity's absolute lepton coordinate, the VERA equivalent of the native
-/// object's `+0x9C`/`+0xA0`/`+0xA4` triple.
-/// The Z is the composed world height, not the terrain level: a Kirov at the
-/// stock `FlightLevel` sits about six cells up in coordinate space, and the
-/// straggler search is a 3D distance, so feeding it ground height would drop a
-/// different object and move the centre on X and Y as well as Y-by-Z.
-fn entity_lepton_coord(
-    sim: &crate::sim::world::Simulation,
-    entity: &crate::sim::game_entity::GameEntity,
-) -> (i32, i32, i32) {
-    let coord = crate::sim::movement::ground_pose::object_location(entity, sim.resolved_terrain());
-    (coord.x, coord.y, coord.z)
-}
-
 pub(crate) fn center_camera_on_cell(
     platform: &PlatformState,
     renderer: &RendererState,
@@ -2728,55 +2599,6 @@ fn clamp_camera_point_for_state(
     ))
 }
 
-fn clamp_camera_point_to_local_bounds(
-    point: (f32, f32),
-    bounds: crate::map::playfield::PlayfieldBounds,
-    viewport: (f32, f32),
-    zoom: f32,
-) -> (f32, f32) {
-    // Oversized views deliberately use VERA's stable centering policy in
-    // clamp_camera_point_to_rect instead of native alternating bounds.
-    clamp_camera_point_to_rect(point, tactical_scroll_rect(bounds), viewport, zoom)
-}
-
-/// The scroll rectangle of Tactical::ClampViewCenter `0x006D8640`, as VERA
-/// world `(x, y, width, height)`: the one owner of that extent. Its absolute
-/// centre bounds convert to a world top-left through the shared projection's
-/// row bias; the viewport/2 terms cancel. Retain x86 wrapping integer
-/// arithmetic before presentation conversion. Executed controls include all
-/// edges and shifted LocalSize: fast_scroll.json.
-pub(crate) fn tactical_scroll_rect(
-    bounds: crate::map::playfield::PlayfieldBounds,
-) -> (f32, f32, f32, f32) {
-    let bias = crate::util::lepton::absolute_leptons_to_screen(0, 0, 0);
-    let left = bounds
-        .off_fc
-        .wrapping_mul(2)
-        .wrapping_sub(bounds.base)
-        .wrapping_mul(30);
-    let top = bounds
-        .base
-        .wrapping_sub(5)
-        .wrapping_add(bounds.off_100.wrapping_mul(2))
-        .wrapping_mul(15);
-    let width = bounds.off_104.wrapping_mul(60);
-    let height = bounds.off_108.wrapping_mul(60).wrapping_add(270) / 2;
-    (
-        left as f32 + bias.0 + 30.0,
-        top as f32 + bias.1,
-        width as f32,
-        height as f32,
-    )
-}
-
-/// The world rectangle `(x, y, width, height)` that clamped views of scroll
-/// `area` show: every top-left the clamp allows, across the visible extent.
-/// It starts 30 px left of the area, the half cell `tactical_scroll_rect`
-/// adds back.
-fn shown_world_rect(area: (f32, f32, f32, f32)) -> (f32, f32, f32, f32) {
-    (area.0 - 30.0, area.1, area.2, area.3)
-}
-
 /// The world rectangle the tactical camera can show on the loaded map
 /// (`shown_world_rect` of its scroll rectangle), or None before a simulation
 /// has its LocalSize. Pictures of whole maps (`app::map_picture`) are framed
@@ -2835,41 +2657,6 @@ pub(crate) fn frame_whole_tactical_view(
     );
     clamp_camera_to_playable_area(platform, renderer, match_state, persistence, sw, sh);
     Ok(())
-}
-
-fn clamp_camera_point_to_rect(
-    point: (f32, f32),
-    area: (f32, f32, f32, f32),
-    viewport: (f32, f32),
-    zoom: f32,
-) -> (f32, f32) {
-    let (x_min, y_min, area_w, area_h) = shown_world_rect(area);
-    let visible_w = viewport.0 / zoom;
-    let visible_h = viewport.1 / zoom;
-    let x_max = x_min + area_w - visible_w;
-    let y_max = y_min + area_h - visible_h;
-
-    // Native comparison order is Y low/high, then X low/high. Each side is a
-    // strict comparison, so an exact boundary remains untouched. When a map
-    // is smaller than the tactical viewport, the native low/high pair is
-    // inverted and alternates on every presentation frame (native control:
-    // fast_scroll.json/focus_view_larger_than_local_rect). For large viewports
-    // and VERA's presentation-only zoom, center that axis instead; repeated
-    // clamps must leave the committed view unchanged.
-    let clamp_axis = |value: f32, low: f32, high: f32, extent: f32, visible: f32| {
-        if extent <= visible {
-            low + (extent - visible) / 2.0
-        } else if value < low {
-            low
-        } else if value > high {
-            high
-        } else {
-            value
-        }
-    };
-    let x = clamp_axis(point.0, x_min, x_max, area_w, visible_w);
-    let y = clamp_axis(point.1, y_min, y_max, area_h, visible_h);
-    (x, y)
 }
 
 fn camera_scroll_direction_allowed(

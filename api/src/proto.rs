@@ -283,6 +283,26 @@ pub struct PlayerRaw {
     pub idle_harvesters: i32,
     #[prost(int32, tag = "13")]
     pub idle_factories: i32,
+    /// The seat's camera (RFC 0002 section 7): the battlefield's top-left in
+    /// world pixels and its size in world pixels at zoom 1. Present only for a
+    /// live seat with a house; absent for a whole-map reader, an observer and a
+    /// replay, whose interface state is not recorded.
+    #[prost(message, optional, tag = "14")]
+    pub camera: ::core::option::Option<Camera>,
+}
+/// A seat's camera viewport. The stage is the original's tactical projection:
+/// `x`/`y` are the world point at the battlefield's top-left corner and
+/// `width`/`height` its size, both in world pixels at zoom 1.
+#[derive(Clone, Copy, PartialEq, ::prost::Message)]
+pub struct Camera {
+    #[prost(float, tag = "1")]
+    pub x: f32,
+    #[prost(float, tag = "2")]
+    pub y: f32,
+    #[prost(uint32, tag = "3")]
+    pub width: u32,
+    #[prost(uint32, tag = "4")]
+    pub height: u32,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct CategoryCount {
@@ -709,7 +729,10 @@ pub struct Action {
     /// Chosen by the client and echoed in every result.
     #[prost(uint32, tag = "1")]
     pub action_id: u32,
-    #[prost(oneof = "action::Action", tags = "2, 3, 4, 5, 6, 10, 11, 9, 12, 13, 14, 15")]
+    #[prost(
+        oneof = "action::Action",
+        tags = "2, 3, 4, 5, 6, 10, 11, 9, 12, 13, 14, 15, 8"
+    )]
     pub action: ::core::option::Option<action::Action>,
 }
 /// Nested message and enum types in `Action`.
@@ -740,6 +763,29 @@ pub mod action {
         SidebarScroll(super::ActionSidebarScroll),
         #[prost(message, tag = "15")]
         CameoClick(super::ActionCameoClick),
+        #[prost(message, tag = "8")]
+        CameraMove(super::ActionCameraMove),
+    }
+}
+/// Move the seat's camera so its tactical view is centred on `center`, an
+/// absolute lepton coordinate (a unit's or cell's `Point`). The move is
+/// clamped to the map's scroll bounds exactly as the game's own centring is:
+/// a point off the map lands on the bound, it is never refused. Interface
+/// state, not a command: no frame, replay or hash entry. A batch applies it
+/// in order, so a later selection action reads the moved camera. Phase 6 adds
+/// the spatial `minimap_point` form and the revision to this oneof without
+/// renumbering.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ActionCameraMove {
+    #[prost(oneof = "action_camera_move::Target", tags = "1")]
+    pub target: ::core::option::Option<action_camera_move::Target>,
+}
+/// Nested message and enum types in `ActionCameraMove`.
+pub mod action_camera_move {
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Oneof)]
+    pub enum Target {
+        #[prost(message, tag = "1")]
+        Center(super::Point),
     }
 }
 /// The sidebar's four tabs (RFC 0002 section 12). `SidebarTab` changes the
@@ -829,6 +875,14 @@ pub mod action_selection {
         GroupRecall = 10,
         /// Shift+digit (TeamAddSelect): add group `group` to the selection.
         GroupRecallAdditive = 11,
+        /// Alt+digit, a bare recall's double tap, or the command bar's Team
+        /// release: walk group `group` into the selection as Centre does
+        /// (`CenterCamera 0x007313A0`) and centre the seat's camera on the
+        /// resulting selection. An offline seat commits the client's
+        /// `Command::Select` when the walk changes the selection; a lockstep
+        /// seat's selection and camera are its own interface state and commit
+        /// nothing.
+        GroupCenter = 12,
     }
     impl Kind {
         /// String value of the enum field names used in the ProtoBuf definition.
@@ -849,6 +903,7 @@ pub mod action_selection {
                 Self::GroupAdd => "KIND_GROUP_ADD",
                 Self::GroupRecall => "KIND_GROUP_RECALL",
                 Self::GroupRecallAdditive => "KIND_GROUP_RECALL_ADDITIVE",
+                Self::GroupCenter => "KIND_GROUP_CENTER",
             }
         }
         /// Creates an enum from field names used in the ProtoBuf definition.
@@ -866,6 +921,7 @@ pub mod action_selection {
                 "KIND_GROUP_ADD" => Some(Self::GroupAdd),
                 "KIND_GROUP_RECALL" => Some(Self::GroupRecall),
                 "KIND_GROUP_RECALL_ADDITIVE" => Some(Self::GroupRecallAdditive),
+                "KIND_GROUP_CENTER" => Some(Self::GroupCenter),
                 _ => None,
             }
         }

@@ -394,3 +394,57 @@ fn opening_view_averages_player_technos_else_takes_the_base() {
         None
     );
 }
+
+/// Refactor parity for the current-house arm on a retail map: the values
+/// recorded from the pre-move `opening_view_on_player_technos` on GoldSt.mmx
+/// (seed 0x12345678, Battle against one Easy computer) before the named-house
+/// arm was factored out. Refactor fixture, not a native golden.
+#[test]
+fn retail_goldst_current_house_opening_view_is_unchanged() {
+    use crate::skirmish_launch::{AiDifficulty, LaunchCountry, SkirmishLaunchOptions};
+    let Some((retail, _)) = crate::rules::retail_ini_fixture::retail_assets() else {
+        return;
+    };
+    let mut session = crate::headless_scenario::battle_session(
+        "GoldSt.mmx",
+        &[(LaunchCountry::France, AiDifficulty::Easy)],
+    );
+    session.options = SkirmishLaunchOptions {
+        starting_credits: 10_000,
+        unit_count: 0,
+        tech_level: 10,
+        game_speed: 1,
+        default_ai_difficulty: 0,
+        short_game: false,
+        bases: true,
+        bridges_destroyable: true,
+        super_weapons: true,
+        build_off_ally: true,
+        crates: true,
+        mcv_redeploy: true,
+        fog_of_war: false,
+        shroud: true,
+        tiberium_grows: true,
+        multi_engineer: false,
+        harvester_truce: false,
+        no_harvester_auto_attack: false,
+        ally_change_allowed: true,
+        bans: Default::default(),
+        teams: None,
+        auto_balance: false,
+        queue: Vec::new(),
+        host_rules: Default::default(),
+    };
+    let scenario =
+        crate::headless_scenario::load_session(&retail, "GoldSt.mmx", 0x1234_5678, session)
+            .expect("ordinary GoldSt Battle load");
+    let sim = scenario.sim();
+    let cells = sim
+        .resolved_terrain()
+        .map(crate::map::resolved_terrain::NativeCellQuery::canonical);
+    let view =
+        opening_view_on_player_technos(sim.entities(), &sim.session, &sim.houses, cells.as_ref());
+    assert_eq!(view, Some(([6784, 28288, 0], (26, 110))));
+    let world = crate::util::lepton::absolute_leptons_to_screen(6784, 28288, 0);
+    assert_eq!(world, (-2520.0, 2070.0));
+}

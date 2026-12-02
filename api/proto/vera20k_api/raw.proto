@@ -236,6 +236,21 @@ message PlayerRaw {
   // and is not building: SC2's idle counts, derived by the server.
   int32 idle_harvesters = 12;
   int32 idle_factories = 13;
+  // The seat's camera (RFC 0002 section 7): the battlefield's top-left in
+  // world pixels and its size in world pixels at zoom 1. Present only for a
+  // live seat with a house; absent for a whole-map reader, an observer and a
+  // replay, whose interface state is not recorded.
+  Camera camera = 14;
+}
+
+// A seat's camera viewport. The stage is the original's tactical projection:
+// `x`/`y` are the world point at the battlefield's top-left corner and
+// `width`/`height` its size, both in world pixels at zoom 1.
+message Camera {
+  float x = 1;
+  float y = 2;
+  uint32 width = 3;
+  uint32 height = 4;
 }
 
 message CategoryCount {
@@ -581,9 +596,24 @@ message Action {
     ActionSidebarTab sidebar_tab = 13;
     ActionSidebarScroll sidebar_scroll = 14;
     ActionCameoClick cameo_click = 15;
+    ActionCameraMove camera_move = 8;
   }
-  // beacon 7, camera_move 8 (phase 6).
-  reserved 7, 8;
+  // beacon 7 stays with the client's out-of-band owner.
+  reserved 7;
+}
+
+// Move the seat's camera so its tactical view is centred on `center`, an
+// absolute lepton coordinate (a unit's or cell's `Point`). The move is
+// clamped to the map's scroll bounds exactly as the game's own centring is:
+// a point off the map lands on the bound, it is never refused. Interface
+// state, not a command: no frame, replay or hash entry. A batch applies it
+// in order, so a later selection action reads the moved camera. Phase 6 adds
+// the spatial `minimap_point` form and the revision to this oneof without
+// renumbering.
+message ActionCameraMove {
+  oneof target {
+    Point center = 1;
+  }
 }
 
 // The sidebar's four tabs (RFC 0002 section 12). `SidebarTab` changes the
@@ -653,6 +683,14 @@ message ActionSelection {
     KIND_GROUP_RECALL = 10;
     // Shift+digit (TeamAddSelect): add group `group` to the selection.
     KIND_GROUP_RECALL_ADDITIVE = 11;
+    // Alt+digit, a bare recall's double tap, or the command bar's Team
+    // release: walk group `group` into the selection as Centre does
+    // (`CenterCamera 0x007313A0`) and centre the seat's camera on the
+    // resulting selection. An offline seat commits the client's
+    // `Command::Select` when the walk changes the selection; a lockstep
+    // seat's selection and camera are its own interface state and commit
+    // nothing.
+    KIND_GROUP_CENTER = 12;
   }
   Kind kind = 1;
   // KIND_TAGS only: the seat's objects.

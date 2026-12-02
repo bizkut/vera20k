@@ -20,7 +20,6 @@ use super::{
 };
 use crate::app::input::camera;
 use crate::app::types::TypeSelectInputState;
-use crate::sim::seat_selection::{CategoryNavigationKind, TypeSelectOutcome};
 use crate::map::entities::EntityCategory;
 use crate::rules::{ini_parser::IniFile, ruleset::RuleSet};
 use crate::sim::combat::Health;
@@ -30,6 +29,7 @@ use crate::sim::docking::bunker_link::BunkerLink;
 use crate::sim::game_entity::GameEntity;
 use crate::sim::house_state::HouseState;
 use crate::sim::movement::ground_pose;
+use crate::sim::seat_selection::{CategoryNavigationKind, TypeSelectOutcome};
 use crate::sim::world::{Simulation, display_layers::DisplayLayer};
 use crate::ui::sidebar::gadget_flash::SidebarGadgetState;
 use serde::Deserialize;
@@ -1952,7 +1952,14 @@ fn next_previous_search_and_candidate_gates_match_original_execution() {
         }
         let (sim, rules) = fixture(&row.inputs, &[]);
         assert_eq!(
-            next_object(&sim, sim.session().current_house().unwrap(), Some(&rules), &sim.control_projection(), row.anchor, direction(&row.direction)),
+            next_object(
+                &sim,
+                sim.session().current_house().unwrap(),
+                Some(&rules),
+                &sim.control_projection(),
+                row.anchor,
+                direction(&row.direction)
+            ),
             row.candidate,
             "{}: retained display search",
             row.id
@@ -1963,7 +1970,11 @@ fn next_previous_search_and_candidate_gates_match_original_execution() {
             let accepted = match visit.gate.as_str() {
                 "local_gate" => sim.session().current_house().is_some_and(|viewer| {
                     crate::sim::seat_pick::is_seat_selectable_object(
-                        &sim, viewer, &control, Some(&rules), entity,
+                        &sim,
+                        viewer,
+                        &control,
+                        Some(&rules),
+                        entity,
                     )
                 }),
                 "dynamic_gate" => {
@@ -2075,8 +2086,8 @@ fn execute_histories_match_selection_follow_modes_placement_and_camera() {
                         (coord.x, coord.y, coord.z)
                     })
                     .collect();
-                center_coord =
-                    camera::selection_view_centre_leptons(&coords).map(|(x, y, z)| [x, y, z]);
+                center_coord = crate::sim::seat_camera::selection_view_centre_leptons(&coords)
+                    .map(|(x, y, z)| [x, y, z]);
             }
             assert_eq!(
                 ordered, expected.selected,

@@ -179,6 +179,7 @@ pub(super) fn player_raw(
     });
     let idle_harvesters = house.map_or(0, |id| idle_harvesters(scenario, view, id));
     proto::PlayerRaw {
+        camera: None,
         production,
         build_options,
         ready_buildings,

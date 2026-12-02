@@ -75,6 +75,7 @@ pub mod seat_planning;
 pub mod seat_pick;
 pub mod seat_selection;
 pub mod seat_sidebar;
+pub mod seat_camera;
 pub mod visual_position;
 pub mod control_authority;
 pub(crate) mod conversion_health;
