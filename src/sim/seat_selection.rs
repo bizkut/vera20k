@@ -6,8 +6,9 @@
 //! `ObjectClass::Select @ 0x005F4520`, `ObjectClass::Deselect @ 0x005F44A0`,
 //! `TechnoClass::Select @ 0x006FBFA0`, Next/Previous `0x00536610/0x00536A80`,
 //! combatants `0x00732280`, health `0x00733380`, veterancy `0x007336C0`.
-//! Every mutation is still committed as the simulation's `Command::Select`;
-//! this module never owns selection state.
+//! The windowed client and an OFFLINE API seat still commit every mutation as
+//! the simulation's `Command::Select`; a LOCKSTEP API seat keeps its selection
+//! in `SeatSelection` and commits nothing. This module never owns state.
 //!
 //! ## Dependency rules
 //! - Part of sim/; no window, GPU or audio.

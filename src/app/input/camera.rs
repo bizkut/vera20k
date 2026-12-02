@@ -30,7 +30,6 @@ use crate::app::persistence::PersistenceState;
 use crate::app::presentation::state::MatchPresentationState;
 use crate::app::renderer_state::RendererState;
 use crate::app::types::ScrollDir;
-use crate::map::terrain;
 use crate::sim::seat_camera::{
     cell_centre_world_point, clamp_camera_point_to_local_bounds, clamp_camera_point_to_rect,
     entity_lepton_coord, selection_view_centre_leptons, shown_world_rect, tactical_camera_center,
@@ -3123,10 +3122,10 @@ fn wheel_zoom_is_continuous_anchored_on_the_cursor_and_clamped_at_the_ends() {
 #[test]
 fn cell_centre_shifts_half_a_tile_on_both_axes_from_the_tile_corner() {
     for (rx, ry, z) in [(0_u16, 0_u16, 0_u8), (5, 9, 2), (63, 1, 0)] {
-        let (nw_x, nw_y) = terrain::iso_to_screen(rx, ry, z);
+        let (nw_x, nw_y) = crate::map::terrain::iso_to_screen(rx, ry, z);
         let (cx, cy) = cell_centre_world_point(rx, ry, z);
-        assert_eq!(cx - nw_x, terrain::TILE_WIDTH / 2.0);
-        assert_eq!(cy - nw_y, terrain::TILE_HEIGHT / 2.0);
+        assert_eq!(cx - nw_x, crate::map::terrain::TILE_WIDTH / 2.0);
+        assert_eq!(cy - nw_y, crate::map::terrain::TILE_HEIGHT / 2.0);
     }
 }
 

@@ -1512,15 +1512,16 @@ The API's `selection` action exposes the non-spatial actions: `KIND_TAGS`
 replace/add, `KIND_TYPE`, `KIND_COMBATANTS`, `KIND_NEXT`, `KIND_PREVIOUS`,
 `KIND_HEALTH` and `KIND_VETERANCY`. `RequestJoinGame.interface` carries
 `raw_affects_selection`; with it the admitted units of the last raw order of a
-batch are selected, as if boxed. Each seat owns its selection in the core seat
+batch that names units are selected, as if boxed. Each seat owns its selection in the core seat
 interface (`sim::seat_selection::SeatSelection`): membership is validated
 against the seat's control on every read, so a dead, captured or changed-owner
-object drops out. API selection is never a `Command::Select`, never enters the
+object drops out. A LOCKSTEP seat's selection is never a `Command::Select`, never enters the
 frame or replay command lists or the state hash, and never changes the shared
 simulation's local selected byte; the per-seat interface track keeps the
-`ActionSelection` entry. The windowed client keeps its local ledger and
-`Command::Select` adapter unchanged. The seat's visibility and ownership checks
-apply. The headless screen stage is the simulation's display order filtered to the seat's
+`ActionSelection` entry. The windowed client keeps its local ledger and `Command::Select` adapter unchanged. An
+OFFLINE API seat is that single-player case and sends the same `Command::Select` for every
+selection mutation, in the batch's own order (a later selection action overrides an earlier
+`raw_affects_selection`) and with the same frame ingress and replay retention. The headless screen stage is the simulation's display order filtered to the seat's
 camera window (protocol 0.14).
 
 Protocol 0.11 moves control-group policy to `sim::seat_control_groups`:

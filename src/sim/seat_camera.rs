@@ -260,7 +260,7 @@ impl SeatCamera {
 pub fn opening_view(sim: &Simulation, house: InternedId) -> Option<([i32; 3], (u16, u16))> {
     let cells = sim
         .resolved_terrain()
-        .map(crate::map::resolved_terrain::NativeCellQuery::canonical);
+        .map(crate::map::resolved_terrain::NativeCellQuery::isolated);
     crate::sim::world::opening_view_on_house(sim.entities(), sim.houses(), cells.as_ref(), house)
 }
 

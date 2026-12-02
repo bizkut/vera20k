@@ -6103,6 +6103,54 @@ mod tests {
             .tag
     }
 
+    /// A live seat's observation carries its camera: the stock viewport at
+    /// zoom 1, and the moved origin after `camera_move`.
+    #[test]
+    #[ignore = "requires the retail install: a stock map and its assets"]
+    fn a_seat_observation_reports_its_camera() {
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            let _player = start(&mut session, 1);
+            let camera_of = |session: &mut Session| {
+                observe_on(session, ADMIN)
+                    .observation
+                    .and_then(|observation| observation.raw_data)
+                    .and_then(|raw| raw.player)
+                    .and_then(|player| player.camera)
+                    .expect("a live seat reports its camera")
+            };
+            let opening = camera_of(&mut session);
+            assert_eq!((opening.width, opening.height), (856, 736));
+            assert!(opening.x.is_finite() && opening.y.is_finite());
+            let move_to = proto::Action {
+                action_id: 1,
+                action: Some(proto::action::Action::CameraMove(proto::ActionCameraMove {
+                    target: Some(proto::action_camera_move::Target::Center(proto::Point {
+                        x: 40 * 256 + 128,
+                        y: 20 * 256 + 128,
+                        z: 0,
+                    })),
+                })),
+            };
+            let sent = send(
+                &mut session,
+                false,
+                request::Request::Action(proto::RequestAction {
+                    actions: vec![move_to],
+                }),
+            );
+            assert!(matches!(sent.response, Some(response::Response::Action(_))));
+            step(&mut session, 1);
+            let moved = camera_of(&mut session);
+            assert_ne!(
+                (moved.x, moved.y),
+                (opening.x, opening.y),
+                "the camera move reaches the observation"
+            );
+            assert_eq!((moved.width, moved.height), (856, 736));
+        });
+    }
+
     /// The seat's own object of a type, from its observation.
     fn seat_building(
         observation: &proto::ResponseObservation,

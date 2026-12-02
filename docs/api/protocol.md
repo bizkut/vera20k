@@ -337,11 +337,14 @@ An OFFLINE match is the client's single-player case: assignment and add commit t
 mapping, so Techno+214 receives them; recall and `control_groups` read
 `projected_control_groups`, and a conversion carries the group to its successor. A LOCKSTEP
 match keeps each seat's groups in its own list, because peers never see a player's local group
-slot. An offline action is the client's own command, so it has that command's frame ingress and
-replay retention; a lockstep action is not a command and never enters the frame, the replay or
-the state hash. Neither changes the shared local selected byte. The per-seat interface track
-records the `ActionSelection` entry. The windowed client keeps its local ledger and its
-own `Command::Select` and `Command::AssignControlGroup` adapters, unchanged. The spatial
+slot. An OFFLINE seat is the windowed client's single-player case: its selection mutation sends
+the client's `Command::Select` (the selected byte gameplay reads, e.g. for an idle infantry
+comment's RNG draw) through the ordinary frame ingress, and its group writes send
+`Command::AssignControlGroup` as Ctrl+digit does. A LOCKSTEP seat's selection and groups are
+per-seat interface state and commit nothing; they never enter the frame, the replay or the
+state hash. The per-seat interface track records the `ActionSelection` entry. The windowed
+client keeps its local ledger and its own `Command::Select` and `Command::AssignControlGroup`
+adapters, unchanged. The spatial
 `SelectPoint` and `SelectRect` are phase 6, not this action. `KIND_GROUP_CENTER` is Alt+digit,
 a bare recall's double tap, or the command bar's Team release: it walks the group into the
 selection as `CenterCamera 0x007313A0` does and moves the seat's camera onto the result. An
@@ -350,8 +353,9 @@ lockstep seat's selection is per-seat interface state and commits nothing.
 
 A headless seat's screen stage is the simulation's display order filtered to the camera window,
 with the client's 32-pixel `AddSelectable` margin at zoom 1; the windowed client keeps its
-presentation-span path. `KIND_TYPE`, `KIND_COMBATANTS`, `KIND_HEALTH` and `KIND_VETERANCY`
-start on screen and widen across the map as the native keys do.
+presentation-span path. `KIND_TYPE` and `KIND_COMBATANTS` start on screen and widen across the
+map as those native keys do; `KIND_HEALTH` and `KIND_VETERANCY` read the camera's screen order
+and do not widen to the whole map.
 
 `plan` is the game's Planning Mode (RFC 0002 section 9, "Plan"): `unit_tags` names the seat's
 units, `nodes` appends one planned order per node to their paths, `connect_cell` connects them
@@ -415,7 +419,7 @@ but the API does not present that reconstruction as the observed seat's list; a 
 records no per-seat lists at all.
 
 A seat that joins with `InterfaceOptions.raw_affects_selection` has the admitted units of its
-last raw order in a batch become its own selection, as if the player had boxed them. Without the
+last raw order in a batch that names units become its own selection, as if the player had boxed them. Without the
 option raw orders leave selection alone. The option is per seat and is fixed by its join. Like a
 selection action it changes only that seat's selection owner, never the shared local byte or a
 command list.

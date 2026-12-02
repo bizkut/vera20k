@@ -157,21 +157,61 @@ pub(crate) fn check_actions_with_options(
     let mut draft_camera = camera.clone();
     let mut outcomes: Vec<Result<CheckedAction, proto::ActionResult>> =
         Vec::with_capacity(actions.len());
-    for action in actions {
-        outcomes.push(
-            check_action(
-                &context,
-                action,
-                &mut draft,
-                &mut draft_groups,
-                &mut draft_modes,
-                &mut draft_planning,
-                &mut draft_reservation,
-                &mut draft_sidebar,
-                &mut draft_camera,
-            )
-            .map_err(|(code, details)| result(action.action_id, code, details)),
-        );
+    // RFC 0002 section 8, "Selection": with `raw_affects_selection`, the
+    // admitted units of the last raw order become the seat's selection, as if
+    // boxed. Apply it where that order sits in the batch, so a later selection
+    // action overrides it in both the seat store and the command list (the
+    // windowed client's own order of effects).
+    let raw_affects_at = raw_affects_selection
+        .then(|| {
+            actions.iter().rposition(|action| {
+                action.action.as_ref().is_some_and(|kind| {
+                    matches!(
+                        kind,
+                        proto::action::Action::Order(order)
+                            if !order.unit_tags.is_empty()
+                    )
+                })
+            })
+        })
+        .flatten();
+    for (index, action) in actions.iter().enumerate() {
+        let mut checked = check_action(
+            &context,
+            action,
+            &mut draft,
+            &mut draft_groups,
+            &mut draft_modes,
+            &mut draft_planning,
+            &mut draft_reservation,
+            &mut draft_sidebar,
+            &mut draft_camera,
+        )
+        .map_err(|(code, details)| result(action.action_id, code, details));
+        if raw_affects_at == Some(index)
+            && let Ok(checked) = &mut checked
+            && !checked.units.is_empty()
+        {
+            let units = checked.units.clone();
+            draft.replace_for(
+                scenario.sim(),
+                house,
+                &click::control(scenario.sim(), seat, house)
+                    .expect("the seat has a control projection"),
+                units.iter().copied(),
+            );
+            // OFFLINE it is the client's own selection, so it sends the
+            // client's `Command::Select`; a LOCKSTEP seat's selection is
+            // per-seat state. A later selection action's own Select follows.
+            if !sim.session().execution_topology().is_lockstep() {
+                checked.commands.push(Command::Select {
+                    entity_ids: units,
+                    additive: false,
+                });
+                checked.no_commands_ok = false;
+            }
+        }
+        outcomes.push(checked);
     }
     if outcomes.iter().any(Result::is_err) {
         return Err(outcomes
@@ -185,24 +225,6 @@ pub(crate) fn check_actions_with_options(
                 Err(failure) => failure,
             })
             .collect());
-    }
-    // RFC 0002 section 8, "Selection": with the option on, the admitted units
-    // of the last raw order become the seat's selection, as if boxed.
-    if raw_affects_selection
-        && let Some(last) = outcomes.iter().rev().find_map(|outcome| {
-            outcome.as_ref().ok().filter(|checked| {
-                !checked.units.is_empty()
-                    && matches!(checked.action.action, Some(proto::action::Action::Order(_)))
-            })
-        })
-    {
-        draft.replace_for(
-            scenario.sim(),
-            house,
-            &click::control(scenario.sim(), seat, house)
-                .expect("the seat has a control projection"),
-            last.units.iter().copied(),
-        );
     }
     // RFC 0002 section 8, "Limits": the batch must fit the frame's command
     // list whole; it is never split.
@@ -733,8 +755,11 @@ fn check_selection(
         }
     };
     // Native Select admission and Unselect_All run in the same core resolver
-    // the windowed client calls; the result is this seat's own selection, not
-    // a command and not the shared simulation's local byte.
+    // the windowed client calls. The seat keeps its own selection; an OFFLINE
+    // seat is the windowed client's single-player case, so the same mutation
+    // sends the client's `Command::Select` (the sim's selected byte gameplay
+    // reads). A LOCKSTEP seat's selection stays per-seat and commits nothing.
+    let changes = mutation.clear || !mutation.deselect.is_empty() || !mutation.select.is_empty();
     let effects = seat_selection::resolve_selection_mutation_for(
         sim,
         Some(context.rules),
@@ -746,12 +771,21 @@ fn check_selection(
         Some(&control),
         &mutation,
     );
-    owner.replace_for(sim, house, &control, effects.ordered);
+    owner.replace_for(sim, house, &control, effects.ordered.clone());
+    let commands = if changes && !sim.session().execution_topology().is_lockstep() {
+        vec![Command::Select {
+            entity_ids: effects.ordered,
+            additive: !mutation.clear,
+        }]
+    } else {
+        Vec::new()
+    };
+    let no_commands_ok = commands.is_empty();
     Ok(CheckedAction {
         action: action.clone(),
         units: mutation.select,
-        commands: Vec::new(),
-        no_commands_ok: true,
+        commands,
+        no_commands_ok,
     })
 }
 
@@ -897,6 +931,7 @@ fn check_offline_control_group(
         }
         Kind::GroupRecall | Kind::GroupRecallAdditive => {
             let members = control_groups.members(sim, control, slot);
+            let clear = kind == Kind::GroupRecall;
             let effects = seat_selection::resolve_selection_mutation_for(
                 sim,
                 Some(context.rules),
@@ -907,17 +942,23 @@ fn check_offline_control_group(
                 Some(context.house),
                 Some(control),
                 &SelectionMutation {
-                    clear: kind == Kind::GroupRecall,
+                    clear,
                     select: members.clone(),
                     ..Default::default()
                 },
             );
-            owner.replace_for(sim, context.house, control, effects.ordered);
+            owner.replace_for(sim, context.house, control, effects.ordered.clone());
+            // OFFLINE is the client's own recall, so it sends its
+            // `Command::Select`; a LOCKSTEP seat's selection is per-seat.
+            let commands = vec![Command::Select {
+                entity_ids: effects.ordered,
+                additive: !clear,
+            }];
             Ok(CheckedAction {
                 action: action.clone(),
                 units: members,
-                commands: Vec::new(),
-                no_commands_ok: true,
+                commands,
+                no_commands_ok: false,
             })
         }
         Kind::GroupCenter => {
@@ -2246,6 +2287,20 @@ mod tests {
                 "the camera is not a command"
             );
             assert_ne!(camera.position(), opening, "the admitted move commits");
+            let (area_x, area_y, area_w, area_h) = vera20k_core::sim::seat_camera::shown_world_rect(
+                vera20k_core::sim::seat_camera::tactical_scroll_rect(
+                    bounds.expect("the map has LocalSize"),
+                ),
+            );
+            let (origin_x, origin_y) = camera.world_origin();
+            assert!(
+                origin_x >= area_x && origin_x <= area_x + area_w,
+                "the off-map target lands on the horizontal bound"
+            );
+            assert!(
+                origin_y >= area_y && origin_y <= area_y + area_h,
+                "the off-map target lands on the vertical bound"
+            );
             let clamped = camera.position();
             // A batch with one refused action moves nothing.
             let refused = check_actions_with_options(
@@ -3247,7 +3302,11 @@ mod tests {
                 &mut groups,
             )
             .expect("recall reads the simulation projection");
-            assert!(recalled.iter().all(|checked| checked.commands.is_empty()));
+            assert!(
+                recalled
+                    .iter()
+                    .all(|checked| matches!(checked.commands.as_slice(), [Command::Select { .. }]))
+            );
             let mut selected = selection.ordered().to_vec();
             selected.sort_unstable();
             assert_eq!(selected, expected);
@@ -3299,6 +3358,230 @@ mod tests {
             .expect("the frame finishes");
     }
 
+    /// The seat camera's screen stage is the simulation's display order
+    /// filtered to the camera window (the client's 32-pixel margin). It stops
+    /// staging the start force after a move into an empty part of the map and
+    /// stages it again after moving back.
+    #[test]
+    #[ignore = "requires the retail install: set RA2_DIR to the game folder"]
+    fn the_seat_camera_screen_stage_follows_camera_moves() {
+        fixture::on_game_stack(|| {
+            let scenario = fixture::alamo();
+            let (house, mcv, _) = seat_state(&scenario);
+            let bounds = scenario.runtime.view().playfield_authority().0;
+            let mut camera = vera20k_core::sim::seat_camera::SeatCamera::opening(
+                scenario.sim(),
+                house,
+                vera20k_core::sim::seat_camera::CameraView::stock(),
+                bounds,
+            );
+            let frame =
+                PickFrame::of_simulation(scenario.sim(), Some(&scenario.runtime.resources.rules));
+            assert!(
+                camera
+                    .screen_order(scenario.sim(), &frame.order)
+                    .contains(&mcv),
+                "the opening view shows the MCV"
+            );
+            camera.focus_on_lepton([100_000, 100_000, 0]);
+            camera.clamp(bounds);
+            assert!(
+                !camera
+                    .screen_order(scenario.sim(), &frame.order)
+                    .contains(&mcv),
+                "the far camera window no longer stages the MCV"
+            );
+            let coord = {
+                let entity = scenario.sim().entities().get(mcv).expect("the MCV");
+                vera20k_core::sim::seat_camera::entity_lepton_coord(scenario.sim(), entity)
+            };
+            camera.focus_on_lepton([coord.0, coord.1, coord.2]);
+            camera.clamp(bounds);
+            assert!(
+                camera
+                    .screen_order(scenario.sim(), &frame.order)
+                    .contains(&mcv),
+                "the moved camera stages the MCV again"
+            );
+        });
+    }
+
+    /// An OFFLINE API seat is the windowed client's single-player case: its
+    /// selection mutation must reach the simulation's selected byte through
+    /// the client's own `Command::Select`, because gameplay reads that byte
+    /// (e.g. `infantry_idle_comment` draws no RNG for a selected unit).
+    #[test]
+    #[ignore = "requires the retail install: set RA2_DIR to the game folder"]
+    fn offline_selection_sends_the_client_select_and_sets_the_shared_flag() {
+        fixture::on_game_stack(|| {
+            let mut scenario = fixture::alamo();
+            let (house, mcv, _) = seat_state(&scenario);
+            assert!(
+                !scenario
+                    .sim()
+                    .entities()
+                    .get(mcv)
+                    .expect("the MCV")
+                    .seldom
+                    .selection
+                    .is_selected(),
+                "the MCV starts unselected"
+            );
+            let mut selection = SeatSelection::default();
+            let mut groups = SeatControlGroups::default();
+            let checked = check_options(
+                &scenario,
+                0,
+                &[selection_action(
+                    1,
+                    proto::action_selection::Kind::Tags,
+                    &[mcv],
+                    false,
+                )],
+                0,
+                false,
+                &mut selection,
+                &mut groups,
+            )
+            .expect("the seat owns the MCV");
+            assert!(
+                matches!(
+                    checked[0].commands.as_slice(),
+                    [Command::Select { entity_ids, additive: false }] if entity_ids == &vec![mcv]
+                ),
+                "an offline selection sends the client's Select"
+            );
+            run_commands(&mut scenario, house, &checked[0].commands);
+            assert!(
+                scenario
+                    .sim()
+                    .entities()
+                    .get(mcv)
+                    .expect("the MCV")
+                    .seldom
+                    .selection
+                    .is_selected(),
+                "the step applied the Select to the shared simulation"
+            );
+        });
+    }
+
+    /// A house-wide order with no unit list is not the raw order that
+    /// `raw_affects_selection` reads: the last unit-naming order still
+    /// selects its units.
+    #[test]
+    #[ignore = "requires the retail install: set RA2_DIR to the game folder"]
+    fn raw_affects_selection_ignores_a_later_house_wide_order() {
+        fixture::on_game_stack(|| {
+            let mut scenario = fixture::alamo();
+            let (house, mcv, (rx, ry)) = seat_state(&scenario);
+            let mut selection = SeatSelection::default();
+            let mut groups = SeatControlGroups::default();
+            let mut modes = SeatOrderModes::default();
+            let mut planning = SeatPlanningMode::default();
+            let mut sidebar = SeatSidebar::default();
+            let checked = check_actions_with_options(
+                &scenario,
+                0,
+                &[
+                    OrderAction::new(1, 0).cell(rx, ry).units(&[mcv]).proto(),
+                    // Row 31, CycleProducerFocus: house-wide, no unit list.
+                    OrderAction::new(2, 31).factory(0).proto(),
+                ],
+                0,
+                true,
+                &mut selection,
+                &mut groups,
+                &mut modes,
+                &mut planning,
+                &PlanReservation::default(),
+                &mut sidebar,
+                &mut SeatCamera::default(),
+            )
+            .expect("the batch is admitted");
+            assert_eq!(
+                selection.ordered(),
+                &[mcv],
+                "the last unit-naming order selects the MCV"
+            );
+            let commands: Vec<_> = checked.iter().flat_map(|c| c.commands.clone()).collect();
+            run_commands(&mut scenario, house, &commands);
+            assert!(
+                scenario
+                    .sim()
+                    .entities()
+                    .get(mcv)
+                    .expect("the MCV")
+                    .seldom
+                    .selection
+                    .is_selected(),
+                "the sim's selected byte follows the same order"
+            );
+        });
+    }
+
+    /// `raw_affects_selection` takes effect where the last raw order sits:
+    /// a later selection action overrides it in the seat store and in the
+    /// command stream alike, so both end on the same selected byte.
+    #[test]
+    #[ignore = "requires the retail install: set RA2_DIR to the game folder"]
+    fn raw_affects_selection_and_a_later_selection_agree() {
+        fixture::on_game_stack(|| {
+            let mut scenario = fixture::alamo();
+            let (house, mcv, (rx, ry)) = seat_state(&scenario);
+            let second = scenario
+                .sim()
+                .entities()
+                .values_sorted()
+                .find(|entity| entity.owner() == house && entity.stable_id() != mcv)
+                .map(|entity| entity.stable_id())
+                .expect("the seat starts with another unit");
+            let mut selection = SeatSelection::default();
+            let mut groups = SeatControlGroups::default();
+            let mut modes = SeatOrderModes::default();
+            let mut planning = SeatPlanningMode::default();
+            let mut sidebar = SeatSidebar::default();
+            let checked = check_actions_with_options(
+                &scenario,
+                0,
+                &[
+                    OrderAction::new(1, 0).cell(rx, ry).units(&[mcv]).proto(),
+                    selection_action(2, proto::action_selection::Kind::Tags, &[second], false),
+                ],
+                0,
+                true,
+                &mut selection,
+                &mut groups,
+                &mut modes,
+                &mut planning,
+                &PlanReservation::default(),
+                &mut sidebar,
+                &mut SeatCamera::default(),
+            )
+            .expect("the batch is admitted");
+            assert_eq!(
+                selection.ordered(),
+                &[second],
+                "the later selection action replaces the raw selection"
+            );
+            let commands: Vec<_> = checked.iter().flat_map(|c| c.commands.clone()).collect();
+            run_commands(&mut scenario, house, &commands);
+            let selected = |id: u64| {
+                scenario
+                    .sim()
+                    .entities()
+                    .get(id)
+                    .map(|entity| entity.seldom.selection.is_selected())
+                    .unwrap_or(false)
+            };
+            assert!(
+                selected(second),
+                "the sim's byte matches the seat's selection"
+            );
+            assert!(!selected(mcv), "the raw order's selection was overridden");
+        });
+    }
+
     #[test]
     #[ignore = "requires the retail install: set RA2_DIR to the game folder"]
     fn selection_tags_replace_then_add() {
@@ -3329,7 +3612,13 @@ mod tests {
                 &mut groups,
             )
             .expect("the tags are the seat's");
-            assert!(first[0].commands.is_empty(), "selection is never a command");
+            assert!(
+                matches!(
+                    first[0].commands.as_slice(),
+                    [Command::Select { entity_ids, additive: false }] if entity_ids == &vec![mcv]
+                ),
+                "an offline selection sends the client's Select"
+            );
             assert_eq!(selection.ordered(), &[mcv]);
             let added = check_options(
                 &scenario,
@@ -3346,7 +3635,13 @@ mod tests {
                 &mut groups,
             )
             .expect("the tags are the seat's");
-            assert!(added[0].commands.is_empty());
+            assert!(
+                matches!(
+                    added[0].commands.as_slice(),
+                    [Command::Select { additive: true, .. }]
+                ),
+                "additive tags send the client's additive Select"
+            );
             assert!(selection.contains(mcv) && selection.contains(second));
             assert_eq!(selection.ordered().len(), 2);
         });
