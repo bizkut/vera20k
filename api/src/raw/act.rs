@@ -21,7 +21,10 @@ use vera20k_core::sim::ext_modules::client_reads::{self, ClientView};
 use vera20k_core::sim::ext_modules::{check_client_order, client_cell_ref, house_ref, type_ref};
 use vera20k_core::sim::house_diplomacy::{AlliesBoxSwitches, alliance_change_allowed, allies_box};
 use vera20k_core::sim::intern::InternedId;
-use vera20k_core::sim::seat_control_groups::{SeatControlGroups, raw_group_for_slot};
+use vera20k_core::sim::seat_camera::SeatCamera;
+use vera20k_core::sim::seat_control_groups::{
+    GroupPressAction, SeatControlGroups, raw_group_for_slot,
+};
 use vera20k_core::sim::seat_order_modes::{self, SeatOrderModes};
 use vera20k_core::sim::seat_pick::PickFrame;
 use vera20k_core::sim::seat_planning::{self, PlanRefusal, PlanReservation, SeatPlanningMode};
@@ -29,7 +32,7 @@ use vera20k_core::sim::seat_selection::{
     self, CategoryNavigation, CategoryNavigationKind, ObjectDirection, SeatSelection,
     SelectionMutation,
 };
-use vera20k_core::sim::seat_sidebar::{CameoPress, SeatSidebar, encoded_production_command};
+use vera20k_core::sim::seat_sidebar::{CameoPress, SeatSidebar};
 use vera20k_core::sim::world::Simulation;
 use vera20k_wasm_ext::{NAME_SUPER_WEAPON, NAME_TECHNO_TYPE, Order, Status};
 
@@ -94,6 +97,7 @@ pub(crate) fn check_actions_with_staged(
         &mut planning,
         &PlanReservation::default(),
         &mut SeatSidebar::default(),
+        &mut SeatCamera::default(),
     )
 }
 
@@ -112,6 +116,7 @@ pub(crate) fn check_actions_with_options(
     planning: &mut SeatPlanningMode,
     plan_reservation: &PlanReservation,
     sidebar: &mut SeatSidebar,
+    camera: &mut SeatCamera,
 ) -> Result<Vec<CheckedAction>, Vec<proto::ActionResult>> {
     // An empty batch is the no-op (RFC 0002 section 8).
     if actions.is_empty() {
@@ -138,6 +143,7 @@ pub(crate) fn check_actions_with_options(
         rules,
         seat,
         house,
+        bounds: scenario.runtime.view().playfield_authority().0,
     };
     // Checking never mutates the seat's selection: a refused or rate-limited
     // batch leaves it exactly as it was. Only a fully admitted batch commits
@@ -148,22 +154,64 @@ pub(crate) fn check_actions_with_options(
     let mut draft_planning = planning.clone();
     let mut draft_reservation = plan_reservation.clone();
     let mut draft_sidebar = sidebar.clone();
+    let mut draft_camera = camera.clone();
     let mut outcomes: Vec<Result<CheckedAction, proto::ActionResult>> =
         Vec::with_capacity(actions.len());
-    for action in actions {
-        outcomes.push(
-            check_action(
-                &context,
-                action,
-                &mut draft,
-                &mut draft_groups,
-                &mut draft_modes,
-                &mut draft_planning,
-                &mut draft_reservation,
-                &mut draft_sidebar,
-            )
-            .map_err(|(code, details)| result(action.action_id, code, details)),
-        );
+    // RFC 0002 section 8, "Selection": with `raw_affects_selection`, the
+    // admitted units of the last raw order become the seat's selection, as if
+    // boxed. Apply it where that order sits in the batch, so a later selection
+    // action overrides it in both the seat store and the command list (the
+    // windowed client's own order of effects).
+    let raw_affects_at = raw_affects_selection
+        .then(|| {
+            actions.iter().rposition(|action| {
+                action.action.as_ref().is_some_and(|kind| {
+                    matches!(
+                        kind,
+                        proto::action::Action::Order(order)
+                            if !order.unit_tags.is_empty()
+                    )
+                })
+            })
+        })
+        .flatten();
+    for (index, action) in actions.iter().enumerate() {
+        let mut checked = check_action(
+            &context,
+            action,
+            &mut draft,
+            &mut draft_groups,
+            &mut draft_modes,
+            &mut draft_planning,
+            &mut draft_reservation,
+            &mut draft_sidebar,
+            &mut draft_camera,
+        )
+        .map_err(|(code, details)| result(action.action_id, code, details));
+        if raw_affects_at == Some(index)
+            && let Ok(checked) = &mut checked
+            && !checked.units.is_empty()
+        {
+            let units = checked.units.clone();
+            draft.replace_for(
+                scenario.sim(),
+                house,
+                &click::control(scenario.sim(), seat, house)
+                    .expect("the seat has a control projection"),
+                units.iter().copied(),
+            );
+            // OFFLINE it is the client's own selection, so it sends the
+            // client's `Command::Select`; a LOCKSTEP seat's selection is
+            // per-seat state. A later selection action's own Select follows.
+            if !sim.session().execution_topology().is_lockstep() {
+                checked.commands.push(Command::Select {
+                    entity_ids: units,
+                    additive: false,
+                });
+                checked.no_commands_ok = false;
+            }
+        }
+        outcomes.push(checked);
     }
     if outcomes.iter().any(Result::is_err) {
         return Err(outcomes
@@ -177,24 +225,6 @@ pub(crate) fn check_actions_with_options(
                 Err(failure) => failure,
             })
             .collect());
-    }
-    // RFC 0002 section 8, "Selection": with the option on, the admitted units
-    // of the last raw order become the seat's selection, as if boxed.
-    if raw_affects_selection
-        && let Some(last) = outcomes.iter().rev().find_map(|outcome| {
-            outcome.as_ref().ok().filter(|checked| {
-                !checked.units.is_empty()
-                    && matches!(checked.action.action, Some(proto::action::Action::Order(_)))
-            })
-        })
-    {
-        draft.replace_for(
-            scenario.sim(),
-            house,
-            &click::control(scenario.sim(), seat, house)
-                .expect("the seat has a control projection"),
-            last.units.iter().copied(),
-        );
     }
     // RFC 0002 section 8, "Limits": the batch must fit the frame's command
     // list whole; it is never split.
@@ -221,6 +251,7 @@ pub(crate) fn check_actions_with_options(
     *order_modes = draft_modes;
     *planning = draft_planning;
     *sidebar = draft_sidebar;
+    *camera = draft_camera;
     Ok(outcomes.drain(..).filter_map(Result::ok).collect())
 }
 
@@ -287,6 +318,8 @@ struct Context<'a> {
     rules: &'a RuleSet,
     seat: u32,
     house: InternedId,
+    /// The map's LocalSize scroll bounds, for camera moves.
+    bounds: Option<vera20k_core::map::playfield::PlayfieldBounds>,
 }
 
 fn check_action(
@@ -298,6 +331,7 @@ fn check_action(
     planning: &mut SeatPlanningMode,
     plan_reservation: &mut PlanReservation,
     sidebar: &mut SeatSidebar,
+    camera: &mut SeatCamera,
 ) -> Result<CheckedAction, Failure> {
     let Some(kind) = action.action.as_ref() else {
         return Err(failure(
@@ -334,6 +368,7 @@ fn check_action(
             selection,
             control_groups,
             planning.active(),
+            camera,
         ),
         proto::action::Action::Plan(plan) => check_plan(context, action, plan, plan_reservation),
         proto::action::Action::Mode(mode) => {
@@ -346,6 +381,9 @@ fn check_action(
         proto::action::Action::CameoClick(click) => {
             check_cameo_click(context, action, click, sidebar)
         }
+        proto::action::Action::CameraMove(move_) => {
+            check_camera_move(context, action, move_, camera)
+        }
         // The session delivers chat itself, before this check: it is a
         // network message, never a command (RFC 0002 section 19).
         proto::action::Action::Chat(_) => Err(failure(
@@ -353,6 +391,36 @@ fn check_action(
             "chat is delivered by the session, not checked as a command",
         )),
     }
+}
+
+/// `ActionCameraMove` (RFC 0002 sections 9 and 10): move the seat's camera to
+/// the named absolute lepton coordinate and clamp it to the map's scroll
+/// bounds. The seat's camera is interface state: no command, no frame, no
+/// replay, no hash. An off-map point is clamped exactly as the client's
+/// centring is, not refused.
+fn check_camera_move(
+    context: &Context<'_>,
+    action: &proto::Action,
+    move_: &proto::ActionCameraMove,
+    camera: &mut SeatCamera,
+) -> Result<CheckedAction, Failure> {
+    let Some(proto::action_camera_move::Target::Center(center)) = move_.target.as_ref() else {
+        return Err(failure(
+            proto::ActionResultCode::ActionResultInvalidArgument,
+            "the camera move names no centre",
+        ));
+    };
+    // The map's LocalSize is absent only before a scenario publishes it; a
+    // live match has it. Without it the move is still committed unclamped,
+    // as the client's renderer fixtures are.
+    camera.focus_on_lepton([center.x, center.y, center.z]);
+    camera.clamp(context.bounds);
+    Ok(CheckedAction {
+        action: action.clone(),
+        units: Vec::new(),
+        commands: Vec::new(),
+        no_commands_ok: true,
+    })
 }
 
 /// Resolve the same seat-facing click as the client, after enforcing the
@@ -521,6 +589,7 @@ fn check_selection(
     owner: &mut SeatSelection,
     control_groups: &mut SeatControlGroups,
     planning_active: bool,
+    camera: &mut SeatCamera,
 ) -> Result<CheckedAction, Failure> {
     use super::click;
     use proto::action_selection::Kind;
@@ -560,6 +629,7 @@ fn check_selection(
         Kind::Type => {
             let frame = PickFrame::of_simulation(sim, Some(context.rules));
             let map_order = seat_selection::map_entity_creation_order(sim.entities());
+            let screen_order = camera.screen_order(sim, &frame.order);
             let seat_world = vera20k_core::sim::seat_pick::SeatWorld::new(
                 sim,
                 Some(context.rules),
@@ -567,7 +637,7 @@ fn check_selection(
             );
             seat_selection::compute_type_select_tap_with_playfield(
                 seat_world,
-                &frame.order,
+                &screen_order,
                 &map_order,
                 &current,
                 Some((sim.fog(), sim.house_alliances().as_map())),
@@ -588,11 +658,12 @@ fn check_selection(
             }
             let frame = PickFrame::of_simulation(sim, Some(context.rules));
             let map_order = seat_selection::map_entity_creation_order(sim.entities());
+            let screen_order = camera.screen_order(sim, &frame.order);
             seat_selection::combatant_selection(
                 sim,
                 context.rules,
                 &control,
-                &frame.order,
+                &screen_order,
                 &map_order,
                 &current,
                 !selection.additive,
@@ -643,6 +714,7 @@ fn check_selection(
                 CategoryNavigationKind::Veterancy
             };
             let frame = PickFrame::of_simulation(sim, Some(context.rules));
+            let screen_order = camera.screen_order(sim, &frame.order);
             let mut navigation = CategoryNavigation::default();
             seat_selection::category_selection(
                 sim,
@@ -651,7 +723,7 @@ fn check_selection(
                 &mut navigation,
                 navigation_kind,
                 false,
-                &frame.order,
+                &screen_order,
                 current.clone(),
                 !selection.additive,
             )
@@ -663,7 +735,11 @@ fn check_selection(
             })?
             .mutation
         }
-        Kind::GroupAssign | Kind::GroupAdd | Kind::GroupRecall | Kind::GroupRecallAdditive => {
+        Kind::GroupAssign
+        | Kind::GroupAdd
+        | Kind::GroupRecall
+        | Kind::GroupRecallAdditive
+        | Kind::GroupCenter => {
             return check_control_group(
                 context,
                 action,
@@ -674,12 +750,16 @@ fn check_selection(
                 owner,
                 control_groups,
                 planning_active,
+                camera,
             );
         }
     };
     // Native Select admission and Unselect_All run in the same core resolver
-    // the windowed client calls; the result is this seat's own selection, not
-    // a command and not the shared simulation's local byte.
+    // the windowed client calls. The seat keeps its own selection; an OFFLINE
+    // seat is the windowed client's single-player case, so the same mutation
+    // sends the client's `Command::Select` (the sim's selected byte gameplay
+    // reads). A LOCKSTEP seat's selection stays per-seat and commits nothing.
+    let changes = mutation.clear || !mutation.deselect.is_empty() || !mutation.select.is_empty();
     let effects = seat_selection::resolve_selection_mutation_for(
         sim,
         Some(context.rules),
@@ -691,12 +771,21 @@ fn check_selection(
         Some(&control),
         &mutation,
     );
-    owner.replace_for(sim, house, &control, effects.ordered);
+    owner.replace_for(sim, house, &control, effects.ordered.clone());
+    let commands = if changes && !sim.session().execution_topology().is_lockstep() {
+        vec![Command::Select {
+            entity_ids: effects.ordered,
+            additive: !mutation.clear,
+        }]
+    } else {
+        Vec::new()
+    };
+    let no_commands_ok = commands.is_empty();
     Ok(CheckedAction {
         action: action.clone(),
         units: mutation.select,
-        commands: Vec::new(),
-        no_commands_ok: true,
+        commands,
+        no_commands_ok,
     })
 }
 
@@ -725,6 +814,7 @@ fn check_control_group(
     owner: &mut SeatSelection,
     control_groups: &mut SeatControlGroups,
     planning_active: bool,
+    camera: &mut SeatCamera,
 ) -> Result<CheckedAction, Failure> {
     use proto::action_selection::Kind;
 
@@ -749,6 +839,7 @@ fn check_control_group(
             owner,
             control_groups,
             planning_active,
+            camera,
         );
     }
     let units = match kind {
@@ -780,6 +871,18 @@ fn check_control_group(
             owner.replace_for(sim, context.house, control, effects.ordered);
             members
         }
+        Kind::GroupCenter => {
+            let members = control_groups.members(sim, control, slot);
+            center_on_group(
+                context,
+                control,
+                &members,
+                current,
+                owner,
+                planning_active,
+                camera,
+            )
+        }
         _ => unreachable!("only the control-group kinds reach here"),
     };
     Ok(CheckedAction {
@@ -802,6 +905,7 @@ fn check_offline_control_group(
     owner: &mut SeatSelection,
     control_groups: &mut SeatControlGroups,
     planning_active: bool,
+    camera: &mut SeatCamera,
 ) -> Result<CheckedAction, Failure> {
     use proto::action_selection::Kind;
 
@@ -827,6 +931,7 @@ fn check_offline_control_group(
         }
         Kind::GroupRecall | Kind::GroupRecallAdditive => {
             let members = control_groups.members(sim, control, slot);
+            let clear = kind == Kind::GroupRecall;
             let effects = seat_selection::resolve_selection_mutation_for(
                 sim,
                 Some(context.rules),
@@ -837,21 +942,127 @@ fn check_offline_control_group(
                 Some(context.house),
                 Some(control),
                 &SelectionMutation {
-                    clear: kind == Kind::GroupRecall,
+                    clear,
                     select: members.clone(),
                     ..Default::default()
                 },
             );
-            owner.replace_for(sim, context.house, control, effects.ordered);
+            owner.replace_for(sim, context.house, control, effects.ordered.clone());
+            // OFFLINE is the client's own recall, so it sends its
+            // `Command::Select`; a LOCKSTEP seat's selection is per-seat.
+            let commands = vec![Command::Select {
+                entity_ids: effects.ordered,
+                additive: !clear,
+            }];
             Ok(CheckedAction {
                 action: action.clone(),
                 units: members,
-                commands: Vec::new(),
-                no_commands_ok: true,
+                commands,
+                no_commands_ok: false,
+            })
+        }
+        Kind::GroupCenter => {
+            let members = control_groups.members(sim, control, slot);
+            let team = vera20k_core::sim::seat_control_groups::team_selection(
+                sim,
+                control,
+                GroupPressAction::Center,
+                &members,
+                current,
+            );
+            let had_team = team.is_some();
+            let (ordered, clear) = match team {
+                Some(selection) => {
+                    let effects = seat_selection::resolve_selection_mutation_for(
+                        sim,
+                        Some(context.rules),
+                        current.to_vec(),
+                        None,
+                        false,
+                        planning_active,
+                        Some(context.house),
+                        Some(control),
+                        &SelectionMutation {
+                            clear: selection.clear,
+                            select: selection.select,
+                            ..Default::default()
+                        },
+                    );
+                    owner.replace_for(sim, context.house, control, effects.ordered.clone());
+                    (effects.ordered, selection.clear)
+                }
+                None => (current.to_vec(), true),
+            };
+            // The windowed client's Center (`0x007313A0` -> `0x004AE290`)
+            // sends its resulting selection through `Command::Select`; an
+            // offline seat is that single-player case, so it commits the same
+            // command. A lockstep seat's selection is per-seat interface
+            // state and commits nothing.
+            let commands = had_team
+                .then(|| Command::Select {
+                    entity_ids: ordered.clone(),
+                    additive: !clear,
+                })
+                .into_iter()
+                .collect();
+            camera.focus_on_selection(sim, &owner.members(sim, context.house, control));
+            camera.clamp(context.bounds);
+            Ok(CheckedAction {
+                action: action.clone(),
+                units: ordered,
+                commands,
+                no_commands_ok: !had_team,
             })
         }
         _ => unreachable!("only the control-group kinds reach here"),
     }
+}
+
+/// Centre the camera on the selection CenterCamera leaves, for a lockstep
+/// (per-seat) group centre. Returns the resulting member list.
+fn center_on_group(
+    context: &Context<'_>,
+    control: &vera20k_core::sim::world::ControlProjection<'_>,
+    members: &[u64],
+    current: &[u64],
+    owner: &mut SeatSelection,
+    planning_active: bool,
+    camera: &mut SeatCamera,
+) -> Vec<u64> {
+    let team = vera20k_core::sim::seat_control_groups::team_selection(
+        context.sim,
+        control,
+        GroupPressAction::Center,
+        members,
+        current,
+    );
+    let ordered = if let Some(selection) = team {
+        let effects = seat_selection::resolve_selection_mutation_for(
+            context.sim,
+            Some(context.rules),
+            current.to_vec(),
+            None,
+            false,
+            planning_active,
+            Some(context.house),
+            Some(control),
+            &SelectionMutation {
+                clear: selection.clear,
+                select: selection.select,
+                ..Default::default()
+            },
+        );
+        owner.replace_for(context.sim, context.house, control, effects.ordered.clone());
+        effects.ordered
+    } else {
+        current.to_vec()
+    };
+    camera.focus_on_selection(
+        context.sim,
+        &owner.members(context.sim, context.house, control),
+    );
+    camera.clamp(context.bounds);
+    ordered
 }
 
 /// `ActionDiplomacy` (RFC 0002 section 8, "House and session actions"): the
@@ -1891,6 +2102,7 @@ mod tests {
             &mut planning,
             &PlanReservation::default(),
             &mut SeatSidebar::default(),
+            &mut SeatCamera::default(),
         )
     }
 
@@ -2017,6 +2229,170 @@ mod tests {
         action: proto::Action,
     ) -> Result<Vec<CheckedAction>, Vec<proto::ActionResult>> {
         check_actions(scenario, 0, &[action])
+    }
+
+    fn camera_move_action(id: u32, point: proto::Point) -> proto::Action {
+        proto::Action {
+            action_id: id,
+            action: Some(proto::action::Action::CameraMove(proto::ActionCameraMove {
+                target: Some(proto::action_camera_move::Target::Center(point)),
+            })),
+        }
+    }
+
+    /// The seat camera is interface state: a move clamps like the client's
+    /// centring, is admitted without a command, and a refused batch moves
+    /// nothing. The camera stays out of the command list.
+    #[test]
+    #[ignore = "requires the retail install: set RA2_DIR to the game folder"]
+    fn a_camera_move_clamps_and_a_refused_batch_moves_nothing() {
+        fixture::on_game_stack(|| {
+            let scenario = fixture::alamo();
+            let (house, _, _) = seat_state(&scenario);
+            let bounds = scenario.runtime.view().playfield_authority().0;
+            let mut camera = vera20k_core::sim::seat_camera::SeatCamera::opening(
+                scenario.sim(),
+                house,
+                vera20k_core::sim::seat_camera::CameraView::stock(),
+                bounds,
+            );
+            let opening = camera.position();
+            let mut selection = SeatSelection::default();
+            let mut groups = SeatControlGroups::default();
+            let mut modes = SeatOrderModes::default();
+            let mut planning = SeatPlanningMode::default();
+            let mut sidebar = SeatSidebar::default();
+            let far = proto::Point {
+                x: 100_000,
+                y: 100_000,
+                z: 0,
+            };
+            let checked = check_actions_with_options(
+                &scenario,
+                0,
+                &[camera_move_action(1, far)],
+                0,
+                false,
+                &mut selection,
+                &mut groups,
+                &mut modes,
+                &mut planning,
+                &PlanReservation::default(),
+                &mut sidebar,
+                &mut camera,
+            )
+            .expect("a camera move is admitted");
+            assert!(
+                checked[0].commands.is_empty(),
+                "the camera is not a command"
+            );
+            assert_ne!(camera.position(), opening, "the admitted move commits");
+            let (area_x, area_y, area_w, area_h) = vera20k_core::sim::seat_camera::shown_world_rect(
+                vera20k_core::sim::seat_camera::tactical_scroll_rect(
+                    bounds.expect("the map has LocalSize"),
+                ),
+            );
+            let (origin_x, origin_y) = camera.world_origin();
+            assert!(
+                origin_x >= area_x && origin_x <= area_x + area_w,
+                "the off-map target lands on the horizontal bound"
+            );
+            assert!(
+                origin_y >= area_y && origin_y <= area_y + area_h,
+                "the off-map target lands on the vertical bound"
+            );
+            let clamped = camera.position();
+            // A batch with one refused action moves nothing.
+            let refused = check_actions_with_options(
+                &scenario,
+                0,
+                &[
+                    camera_move_action(2, proto::Point { x: 0, y: 0, z: 0 }),
+                    proto::Action {
+                        action_id: 3,
+                        action: Some(proto::action::Action::CameraMove(proto::ActionCameraMove {
+                            target: None,
+                        })),
+                    },
+                ],
+                0,
+                false,
+                &mut selection,
+                &mut groups,
+                &mut modes,
+                &mut planning,
+                &PlanReservation::default(),
+                &mut sidebar,
+                &mut camera,
+            );
+            assert!(refused.is_err(), "the target-less move refuses the batch");
+            assert_eq!(camera.position(), clamped, "a refused batch moves nothing");
+        });
+    }
+
+    /// KIND_GROUP_CENTER walks the group into the selection as the client's
+    /// Centre does and centres the camera on the result. Offline, the walk's
+    /// selection is the client's own `Command::Select`.
+    #[test]
+    #[ignore = "requires the retail install: set RA2_DIR to the game folder"]
+    fn group_centre_selects_and_centres_the_camera() {
+        fixture::on_game_stack(|| {
+            let scenario = fixture::alamo();
+            let (house, mcv, _) = seat_state(&scenario);
+            let bounds = scenario.runtime.view().playfield_authority().0;
+            let mut camera = vera20k_core::sim::seat_camera::SeatCamera::opening(
+                scenario.sim(),
+                house,
+                vera20k_core::sim::seat_camera::CameraView::stock(),
+                bounds,
+            );
+            let mut selection = SeatSelection::default();
+            let mut groups = SeatControlGroups::default();
+            groups.assign(0, [mcv]);
+            let mut modes = SeatOrderModes::default();
+            let mut planning = SeatPlanningMode::default();
+            let mut sidebar = SeatSidebar::default();
+            let mcv_coord = {
+                let entity = scenario.sim().entities().get(mcv).expect("the MCV");
+                vera20k_core::sim::seat_camera::entity_lepton_coord(scenario.sim(), entity)
+            };
+            let expected = vera20k_core::util::lepton::absolute_leptons_to_screen(
+                mcv_coord.0,
+                mcv_coord.1,
+                mcv_coord.2,
+            );
+            let checked = check_actions_with_options(
+                &scenario,
+                0,
+                &[group_action(
+                    1,
+                    proto::action_selection::Kind::GroupCenter,
+                    0,
+                )],
+                0,
+                false,
+                &mut selection,
+                &mut groups,
+                &mut modes,
+                &mut planning,
+                &PlanReservation::default(),
+                &mut sidebar,
+                &mut camera,
+            )
+            .expect("the group centre is admitted");
+            assert!(
+                checked[0]
+                    .commands
+                    .iter()
+                    .any(|command| matches!(command, Command::Select { .. })),
+                "an offline centre sends the client's Select"
+            );
+            let centre = camera.centre_world();
+            assert!(
+                (centre.0 - expected.0).abs() <= 150.0 && (centre.1 - expected.1).abs() <= 150.0,
+                "the camera centres on the group's native centroid, within the clamp"
+            );
+        });
     }
 
     fn codes(results: &[proto::ActionResult]) -> Vec<i32> {
@@ -2311,6 +2687,7 @@ mod tests {
                 &mut planning,
                 &PlanReservation::default(),
                 &mut sidebar,
+                &mut SeatCamera::default(),
             )
             .expect("the cameo press is admitted");
             assert_eq!(checked[0].commands.len(), 1);
@@ -2925,7 +3302,11 @@ mod tests {
                 &mut groups,
             )
             .expect("recall reads the simulation projection");
-            assert!(recalled.iter().all(|checked| checked.commands.is_empty()));
+            assert!(
+                recalled
+                    .iter()
+                    .all(|checked| matches!(checked.commands.as_slice(), [Command::Select { .. }]))
+            );
             let mut selected = selection.ordered().to_vec();
             selected.sort_unstable();
             assert_eq!(selected, expected);
@@ -2977,6 +3358,230 @@ mod tests {
             .expect("the frame finishes");
     }
 
+    /// The seat camera's screen stage is the simulation's display order
+    /// filtered to the camera window (the client's 32-pixel margin). It stops
+    /// staging the start force after a move into an empty part of the map and
+    /// stages it again after moving back.
+    #[test]
+    #[ignore = "requires the retail install: set RA2_DIR to the game folder"]
+    fn the_seat_camera_screen_stage_follows_camera_moves() {
+        fixture::on_game_stack(|| {
+            let scenario = fixture::alamo();
+            let (house, mcv, _) = seat_state(&scenario);
+            let bounds = scenario.runtime.view().playfield_authority().0;
+            let mut camera = vera20k_core::sim::seat_camera::SeatCamera::opening(
+                scenario.sim(),
+                house,
+                vera20k_core::sim::seat_camera::CameraView::stock(),
+                bounds,
+            );
+            let frame =
+                PickFrame::of_simulation(scenario.sim(), Some(&scenario.runtime.resources.rules));
+            assert!(
+                camera
+                    .screen_order(scenario.sim(), &frame.order)
+                    .contains(&mcv),
+                "the opening view shows the MCV"
+            );
+            camera.focus_on_lepton([100_000, 100_000, 0]);
+            camera.clamp(bounds);
+            assert!(
+                !camera
+                    .screen_order(scenario.sim(), &frame.order)
+                    .contains(&mcv),
+                "the far camera window no longer stages the MCV"
+            );
+            let coord = {
+                let entity = scenario.sim().entities().get(mcv).expect("the MCV");
+                vera20k_core::sim::seat_camera::entity_lepton_coord(scenario.sim(), entity)
+            };
+            camera.focus_on_lepton([coord.0, coord.1, coord.2]);
+            camera.clamp(bounds);
+            assert!(
+                camera
+                    .screen_order(scenario.sim(), &frame.order)
+                    .contains(&mcv),
+                "the moved camera stages the MCV again"
+            );
+        });
+    }
+
+    /// An OFFLINE API seat is the windowed client's single-player case: its
+    /// selection mutation must reach the simulation's selected byte through
+    /// the client's own `Command::Select`, because gameplay reads that byte
+    /// (e.g. `infantry_idle_comment` draws no RNG for a selected unit).
+    #[test]
+    #[ignore = "requires the retail install: set RA2_DIR to the game folder"]
+    fn offline_selection_sends_the_client_select_and_sets_the_shared_flag() {
+        fixture::on_game_stack(|| {
+            let mut scenario = fixture::alamo();
+            let (house, mcv, _) = seat_state(&scenario);
+            assert!(
+                !scenario
+                    .sim()
+                    .entities()
+                    .get(mcv)
+                    .expect("the MCV")
+                    .seldom
+                    .selection
+                    .is_selected(),
+                "the MCV starts unselected"
+            );
+            let mut selection = SeatSelection::default();
+            let mut groups = SeatControlGroups::default();
+            let checked = check_options(
+                &scenario,
+                0,
+                &[selection_action(
+                    1,
+                    proto::action_selection::Kind::Tags,
+                    &[mcv],
+                    false,
+                )],
+                0,
+                false,
+                &mut selection,
+                &mut groups,
+            )
+            .expect("the seat owns the MCV");
+            assert!(
+                matches!(
+                    checked[0].commands.as_slice(),
+                    [Command::Select { entity_ids, additive: false }] if entity_ids == &vec![mcv]
+                ),
+                "an offline selection sends the client's Select"
+            );
+            run_commands(&mut scenario, house, &checked[0].commands);
+            assert!(
+                scenario
+                    .sim()
+                    .entities()
+                    .get(mcv)
+                    .expect("the MCV")
+                    .seldom
+                    .selection
+                    .is_selected(),
+                "the step applied the Select to the shared simulation"
+            );
+        });
+    }
+
+    /// A house-wide order with no unit list is not the raw order that
+    /// `raw_affects_selection` reads: the last unit-naming order still
+    /// selects its units.
+    #[test]
+    #[ignore = "requires the retail install: set RA2_DIR to the game folder"]
+    fn raw_affects_selection_ignores_a_later_house_wide_order() {
+        fixture::on_game_stack(|| {
+            let mut scenario = fixture::alamo();
+            let (house, mcv, (rx, ry)) = seat_state(&scenario);
+            let mut selection = SeatSelection::default();
+            let mut groups = SeatControlGroups::default();
+            let mut modes = SeatOrderModes::default();
+            let mut planning = SeatPlanningMode::default();
+            let mut sidebar = SeatSidebar::default();
+            let checked = check_actions_with_options(
+                &scenario,
+                0,
+                &[
+                    OrderAction::new(1, 0).cell(rx, ry).units(&[mcv]).proto(),
+                    // Row 31, CycleProducerFocus: house-wide, no unit list.
+                    OrderAction::new(2, 31).factory(0).proto(),
+                ],
+                0,
+                true,
+                &mut selection,
+                &mut groups,
+                &mut modes,
+                &mut planning,
+                &PlanReservation::default(),
+                &mut sidebar,
+                &mut SeatCamera::default(),
+            )
+            .expect("the batch is admitted");
+            assert_eq!(
+                selection.ordered(),
+                &[mcv],
+                "the last unit-naming order selects the MCV"
+            );
+            let commands: Vec<_> = checked.iter().flat_map(|c| c.commands.clone()).collect();
+            run_commands(&mut scenario, house, &commands);
+            assert!(
+                scenario
+                    .sim()
+                    .entities()
+                    .get(mcv)
+                    .expect("the MCV")
+                    .seldom
+                    .selection
+                    .is_selected(),
+                "the sim's selected byte follows the same order"
+            );
+        });
+    }
+
+    /// `raw_affects_selection` takes effect where the last raw order sits:
+    /// a later selection action overrides it in the seat store and in the
+    /// command stream alike, so both end on the same selected byte.
+    #[test]
+    #[ignore = "requires the retail install: set RA2_DIR to the game folder"]
+    fn raw_affects_selection_and_a_later_selection_agree() {
+        fixture::on_game_stack(|| {
+            let mut scenario = fixture::alamo();
+            let (house, mcv, (rx, ry)) = seat_state(&scenario);
+            let second = scenario
+                .sim()
+                .entities()
+                .values_sorted()
+                .find(|entity| entity.owner() == house && entity.stable_id() != mcv)
+                .map(|entity| entity.stable_id())
+                .expect("the seat starts with another unit");
+            let mut selection = SeatSelection::default();
+            let mut groups = SeatControlGroups::default();
+            let mut modes = SeatOrderModes::default();
+            let mut planning = SeatPlanningMode::default();
+            let mut sidebar = SeatSidebar::default();
+            let checked = check_actions_with_options(
+                &scenario,
+                0,
+                &[
+                    OrderAction::new(1, 0).cell(rx, ry).units(&[mcv]).proto(),
+                    selection_action(2, proto::action_selection::Kind::Tags, &[second], false),
+                ],
+                0,
+                true,
+                &mut selection,
+                &mut groups,
+                &mut modes,
+                &mut planning,
+                &PlanReservation::default(),
+                &mut sidebar,
+                &mut SeatCamera::default(),
+            )
+            .expect("the batch is admitted");
+            assert_eq!(
+                selection.ordered(),
+                &[second],
+                "the later selection action replaces the raw selection"
+            );
+            let commands: Vec<_> = checked.iter().flat_map(|c| c.commands.clone()).collect();
+            run_commands(&mut scenario, house, &commands);
+            let selected = |id: u64| {
+                scenario
+                    .sim()
+                    .entities()
+                    .get(id)
+                    .map(|entity| entity.seldom.selection.is_selected())
+                    .unwrap_or(false)
+            };
+            assert!(
+                selected(second),
+                "the sim's byte matches the seat's selection"
+            );
+            assert!(!selected(mcv), "the raw order's selection was overridden");
+        });
+    }
+
     #[test]
     #[ignore = "requires the retail install: set RA2_DIR to the game folder"]
     fn selection_tags_replace_then_add() {
@@ -3007,7 +3612,13 @@ mod tests {
                 &mut groups,
             )
             .expect("the tags are the seat's");
-            assert!(first[0].commands.is_empty(), "selection is never a command");
+            assert!(
+                matches!(
+                    first[0].commands.as_slice(),
+                    [Command::Select { entity_ids, additive: false }] if entity_ids == &vec![mcv]
+                ),
+                "an offline selection sends the client's Select"
+            );
             assert_eq!(selection.ordered(), &[mcv]);
             let added = check_options(
                 &scenario,
@@ -3024,7 +3635,13 @@ mod tests {
                 &mut groups,
             )
             .expect("the tags are the seat's");
-            assert!(added[0].commands.is_empty());
+            assert!(
+                matches!(
+                    added[0].commands.as_slice(),
+                    [Command::Select { additive: true, .. }]
+                ),
+                "additive tags send the client's additive Select"
+            );
             assert!(selection.contains(mcv) && selection.contains(second));
             assert_eq!(selection.ordered().len(), 2);
         });
@@ -3234,6 +3851,7 @@ mod tests {
                 &mut planning,
                 &PlanReservation::default(),
                 &mut SeatSidebar::default(),
+                &mut SeatCamera::default(),
             )
             .expect("entering is admitted");
             assert!(checked[0].commands.is_empty());
@@ -3258,6 +3876,7 @@ mod tests {
                 &mut planning,
                 &PlanReservation::default(),
                 &mut SeatSidebar::default(),
+                &mut SeatCamera::default(),
             )
             .expect("the append is admitted");
             let leave = proto::Action {
@@ -3278,6 +3897,7 @@ mod tests {
                 &mut planning,
                 &PlanReservation::default(),
                 &mut SeatSidebar::default(),
+                &mut SeatCamera::default(),
             )
             .expect("leaving is admitted");
             assert!(!planning.active());
@@ -3361,6 +3981,7 @@ mod tests {
                 &mut planning,
                 &mut reservation,
                 &mut SeatSidebar::default(),
+                &mut SeatCamera::default(),
             )
             .expect("the planning click is admitted");
             assert!(planning.active());
@@ -3420,6 +4041,7 @@ mod tests {
                 &mut planning,
                 &mut reservation,
                 &mut SeatSidebar::default(),
+                &mut SeatCamera::default(),
             )
             .expect("the self-click is consumed");
             assert!(planning.active());
@@ -3468,6 +4090,7 @@ mod tests {
                 &mut planning,
                 &mut reservation,
                 &mut SeatSidebar::default(),
+                &mut SeatCamera::default(),
             )
             .expect_err("the smart click passes the node bound");
             assert_eq!(

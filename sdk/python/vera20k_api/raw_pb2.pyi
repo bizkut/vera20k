@@ -521,7 +521,7 @@ class ControlGroup(_message.Message):
     def __init__(self, index: _Optional[int] = ..., unit_tags: _Optional[_Iterable[int]] = ...) -> None: ...
 
 class PlayerRaw(_message.Message):
-    __slots__ = ("production", "build_options", "ready_buildings", "superweapons", "superweapon_timers", "relations", "type_counts", "category_counts", "factories", "harvesters", "refineries", "idle_harvesters", "idle_factories")
+    __slots__ = ("production", "build_options", "ready_buildings", "superweapons", "superweapon_timers", "relations", "type_counts", "category_counts", "factories", "harvesters", "refineries", "idle_harvesters", "idle_factories", "camera")
     PRODUCTION_FIELD_NUMBER: _ClassVar[int]
     BUILD_OPTIONS_FIELD_NUMBER: _ClassVar[int]
     READY_BUILDINGS_FIELD_NUMBER: _ClassVar[int]
@@ -535,6 +535,7 @@ class PlayerRaw(_message.Message):
     REFINERIES_FIELD_NUMBER: _ClassVar[int]
     IDLE_HARVESTERS_FIELD_NUMBER: _ClassVar[int]
     IDLE_FACTORIES_FIELD_NUMBER: _ClassVar[int]
+    CAMERA_FIELD_NUMBER: _ClassVar[int]
     production: _containers.RepeatedCompositeFieldContainer[Production]
     build_options: _containers.RepeatedCompositeFieldContainer[BuildOption]
     ready_buildings: _containers.RepeatedScalarFieldContainer[str]
@@ -548,7 +549,20 @@ class PlayerRaw(_message.Message):
     refineries: int
     idle_harvesters: int
     idle_factories: int
-    def __init__(self, production: _Optional[_Iterable[_Union[Production, _Mapping]]] = ..., build_options: _Optional[_Iterable[_Union[BuildOption, _Mapping]]] = ..., ready_buildings: _Optional[_Iterable[str]] = ..., superweapons: _Optional[_Iterable[_Union[SuperWeaponState, _Mapping]]] = ..., superweapon_timers: _Optional[_Iterable[_Union[SuperWeaponTimer, _Mapping]]] = ..., relations: _Optional[_Iterable[_Union[Relation, _Mapping]]] = ..., type_counts: _Optional[_Iterable[_Union[TypeCount, _Mapping]]] = ..., category_counts: _Optional[_Iterable[_Union[CategoryCount, _Mapping]]] = ..., factories: _Optional[_Iterable[_Union[FactoryCount, _Mapping]]] = ..., harvesters: _Optional[int] = ..., refineries: _Optional[int] = ..., idle_harvesters: _Optional[int] = ..., idle_factories: _Optional[int] = ...) -> None: ...
+    camera: Camera
+    def __init__(self, production: _Optional[_Iterable[_Union[Production, _Mapping]]] = ..., build_options: _Optional[_Iterable[_Union[BuildOption, _Mapping]]] = ..., ready_buildings: _Optional[_Iterable[str]] = ..., superweapons: _Optional[_Iterable[_Union[SuperWeaponState, _Mapping]]] = ..., superweapon_timers: _Optional[_Iterable[_Union[SuperWeaponTimer, _Mapping]]] = ..., relations: _Optional[_Iterable[_Union[Relation, _Mapping]]] = ..., type_counts: _Optional[_Iterable[_Union[TypeCount, _Mapping]]] = ..., category_counts: _Optional[_Iterable[_Union[CategoryCount, _Mapping]]] = ..., factories: _Optional[_Iterable[_Union[FactoryCount, _Mapping]]] = ..., harvesters: _Optional[int] = ..., refineries: _Optional[int] = ..., idle_harvesters: _Optional[int] = ..., idle_factories: _Optional[int] = ..., camera: _Optional[_Union[Camera, _Mapping]] = ...) -> None: ...
+
+class Camera(_message.Message):
+    __slots__ = ("x", "y", "width", "height")
+    X_FIELD_NUMBER: _ClassVar[int]
+    Y_FIELD_NUMBER: _ClassVar[int]
+    WIDTH_FIELD_NUMBER: _ClassVar[int]
+    HEIGHT_FIELD_NUMBER: _ClassVar[int]
+    x: float
+    y: float
+    width: int
+    height: int
+    def __init__(self, x: _Optional[float] = ..., y: _Optional[float] = ..., width: _Optional[int] = ..., height: _Optional[int] = ...) -> None: ...
 
 class CategoryCount(_message.Message):
     __slots__ = ("category", "owned", "on_map")
@@ -917,7 +931,7 @@ class RequestAction(_message.Message):
     def __init__(self, actions: _Optional[_Iterable[_Union[Action, _Mapping]]] = ...) -> None: ...
 
 class Action(_message.Message):
-    __slots__ = ("action_id", "order", "cheer", "resign", "diplomacy", "chat", "smart", "selection", "plan", "mode", "sidebar_tab", "sidebar_scroll", "cameo_click")
+    __slots__ = ("action_id", "order", "cheer", "resign", "diplomacy", "chat", "smart", "selection", "plan", "mode", "sidebar_tab", "sidebar_scroll", "cameo_click", "camera_move")
     ACTION_ID_FIELD_NUMBER: _ClassVar[int]
     ORDER_FIELD_NUMBER: _ClassVar[int]
     CHEER_FIELD_NUMBER: _ClassVar[int]
@@ -931,6 +945,7 @@ class Action(_message.Message):
     SIDEBAR_TAB_FIELD_NUMBER: _ClassVar[int]
     SIDEBAR_SCROLL_FIELD_NUMBER: _ClassVar[int]
     CAMEO_CLICK_FIELD_NUMBER: _ClassVar[int]
+    CAMERA_MOVE_FIELD_NUMBER: _ClassVar[int]
     action_id: int
     order: ActionRawOrder
     cheer: ActionCheer
@@ -944,7 +959,14 @@ class Action(_message.Message):
     sidebar_tab: ActionSidebarTab
     sidebar_scroll: ActionSidebarScroll
     cameo_click: ActionCameoClick
-    def __init__(self, action_id: _Optional[int] = ..., order: _Optional[_Union[ActionRawOrder, _Mapping]] = ..., cheer: _Optional[_Union[ActionCheer, _Mapping]] = ..., resign: _Optional[_Union[ActionResign, _Mapping]] = ..., diplomacy: _Optional[_Union[ActionDiplomacy, _Mapping]] = ..., chat: _Optional[_Union[ActionChat, _Mapping]] = ..., smart: _Optional[_Union[ActionSmart, _Mapping]] = ..., selection: _Optional[_Union[ActionSelection, _Mapping]] = ..., plan: _Optional[_Union[ActionRawPlan, _Mapping]] = ..., mode: _Optional[_Union[ActionToggleMode, _Mapping]] = ..., sidebar_tab: _Optional[_Union[ActionSidebarTab, _Mapping]] = ..., sidebar_scroll: _Optional[_Union[ActionSidebarScroll, _Mapping]] = ..., cameo_click: _Optional[_Union[ActionCameoClick, _Mapping]] = ...) -> None: ...
+    camera_move: ActionCameraMove
+    def __init__(self, action_id: _Optional[int] = ..., order: _Optional[_Union[ActionRawOrder, _Mapping]] = ..., cheer: _Optional[_Union[ActionCheer, _Mapping]] = ..., resign: _Optional[_Union[ActionResign, _Mapping]] = ..., diplomacy: _Optional[_Union[ActionDiplomacy, _Mapping]] = ..., chat: _Optional[_Union[ActionChat, _Mapping]] = ..., smart: _Optional[_Union[ActionSmart, _Mapping]] = ..., selection: _Optional[_Union[ActionSelection, _Mapping]] = ..., plan: _Optional[_Union[ActionRawPlan, _Mapping]] = ..., mode: _Optional[_Union[ActionToggleMode, _Mapping]] = ..., sidebar_tab: _Optional[_Union[ActionSidebarTab, _Mapping]] = ..., sidebar_scroll: _Optional[_Union[ActionSidebarScroll, _Mapping]] = ..., cameo_click: _Optional[_Union[ActionCameoClick, _Mapping]] = ..., camera_move: _Optional[_Union[ActionCameraMove, _Mapping]] = ...) -> None: ...
+
+class ActionCameraMove(_message.Message):
+    __slots__ = ("center",)
+    CENTER_FIELD_NUMBER: _ClassVar[int]
+    center: Point
+    def __init__(self, center: _Optional[_Union[Point, _Mapping]] = ...) -> None: ...
 
 class ActionSidebarTab(_message.Message):
     __slots__ = ("tab",)
@@ -984,6 +1006,7 @@ class ActionSelection(_message.Message):
         KIND_GROUP_ADD: _ClassVar[ActionSelection.Kind]
         KIND_GROUP_RECALL: _ClassVar[ActionSelection.Kind]
         KIND_GROUP_RECALL_ADDITIVE: _ClassVar[ActionSelection.Kind]
+        KIND_GROUP_CENTER: _ClassVar[ActionSelection.Kind]
     KIND_UNSPECIFIED: ActionSelection.Kind
     KIND_TAGS: ActionSelection.Kind
     KIND_TYPE: ActionSelection.Kind
@@ -996,6 +1019,7 @@ class ActionSelection(_message.Message):
     KIND_GROUP_ADD: ActionSelection.Kind
     KIND_GROUP_RECALL: ActionSelection.Kind
     KIND_GROUP_RECALL_ADDITIVE: ActionSelection.Kind
+    KIND_GROUP_CENTER: ActionSelection.Kind
     KIND_FIELD_NUMBER: _ClassVar[int]
     UNIT_TAGS_FIELD_NUMBER: _ClassVar[int]
     ADDITIVE_FIELD_NUMBER: _ClassVar[int]

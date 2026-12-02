@@ -296,7 +296,7 @@ know. A value the seat may not read is absent, never guessed.
 | Part | Contents |
 | --- | --- |
 | `player_common` | The seat's house: credits, power, tech level, country, side, color, score counters |
-| `raw_data.player` | Its sidebar: production by factory kind, build options, ready buildings, superweapons, the timers its screen lists, its stance toward each house, counts |
+| `raw_data.player` | Its sidebar: production by factory kind, build options, ready buildings, superweapons, the timers its screen lists, its stance toward each house, counts; its camera origin and viewport |
 | `raw_data.units` | Every object the seat can read, by tag. Another house's object only in sight, with the fields its screen shows (type, owner, health, position, building state; a disguise as worn). Own objects have every field, also inside a transport or a factory: an own object off the map has no `pos` and takes no orders |
 | `raw_data.map_state` | Grids in the cell frame of `start_raw`: shroud and sight, and ore, gems, overlay, obstruction, radiation and crates on cells in sight |
 | `raw_data.snapshots` | Under Fog of War, the buildings the seat remembers |
@@ -337,14 +337,25 @@ An OFFLINE match is the client's single-player case: assignment and add commit t
 mapping, so Techno+214 receives them; recall and `control_groups` read
 `projected_control_groups`, and a conversion carries the group to its successor. A LOCKSTEP
 match keeps each seat's groups in its own list, because peers never see a player's local group
-slot. An offline action is the client's own command, so it has that command's frame ingress and
-replay retention; a lockstep action is not a command and never enters the frame, the replay or
-the state hash. Neither changes the shared local selected byte. The per-seat interface track
-records the `ActionSelection` entry. The windowed client keeps its local ledger and its
-own `Command::Select` and `Command::AssignControlGroup` adapters, unchanged. The spatial
-`SelectPoint` and `SelectRect` are phase 6, not this action. A headless seat has no camera yet,
-so its type, combatant, health and veterancy screen stage covers the whole map, and the team
-keys' centre binding is not exposed (residuals until the camera chain).
+slot. An OFFLINE seat is the windowed client's single-player case: its selection mutation sends
+the client's `Command::Select` (the selected byte gameplay reads, e.g. for an idle infantry
+comment's RNG draw) through the ordinary frame ingress, and its group writes send
+`Command::AssignControlGroup` as Ctrl+digit does. A LOCKSTEP seat's selection and groups are
+per-seat interface state and commit nothing; they never enter the frame, the replay or the
+state hash. The per-seat interface track records the `ActionSelection` entry. The windowed
+client keeps its local ledger and its own `Command::Select` and `Command::AssignControlGroup`
+adapters, unchanged. The spatial
+`SelectPoint` and `SelectRect` are phase 6, not this action. `KIND_GROUP_CENTER` is Alt+digit,
+a bare recall's double tap, or the command bar's Team release: it walks the group into the
+selection as `CenterCamera 0x007313A0` does and moves the seat's camera onto the result. An
+offline seat commits the client's `Command::Select` when the walk changes the selection; a
+lockstep seat's selection is per-seat interface state and commits nothing.
+
+A headless seat's screen stage is the simulation's display order filtered to the camera window,
+with the client's 32-pixel `AddSelectable` margin at zoom 1; the windowed client keeps its
+presentation-span path. `KIND_TYPE` and `KIND_COMBATANTS` start on screen and widen across the
+map as those native keys do; `KIND_HEALTH` and `KIND_VETERANCY` read the camera's screen order
+and do not widen to the whole map.
 
 `plan` is the game's Planning Mode (RFC 0002 section 9, "Plan"): `unit_tags` names the seat's
 units, `nodes` appends one planned order per node to their paths, `connect_cell` connects them
@@ -365,6 +376,16 @@ Planning Mode emits nothing, leaving it emits the `PLANCOMMIT` the key emits, an
 that enables Repair, Sell or Power clears the seat's selection as the game does. Beacon
 placement, building placement, superweapon targeting and the cursor clicks in those modes are
 the phase 6 spatial actions; beacons stay with the client's out-of-band owner.
+
+`camera_move` moves the seat's camera to the tactical view's centre at one absolute lepton
+coordinate (`Point`, including Z). It is interface state, never a command, and enters neither
+the frame, the replay nor the state hash; a batch applies it in order, so a later selection
+action reads the moved camera. The point is clamped to the map's scroll bounds exactly as the
+client's `Tactical::ClampViewCenter 0x006D8640` clamps: a point off the map lands on the bound,
+it is never refused. `PlayerRaw.camera` reports the battlefield's top-left in world pixels and
+its size (the stock 1024 × 768 layout gives 856 × 736) for a live seat with a house; a
+whole-map reader, an observer and a replay have none. The spatial minimap form, the camera
+revision and the feature-layer tensors are phase 6.
 
 `sidebar_tab`, `sidebar_scroll` and `cameo_click` are the sidebar's own input (RFC 0002
 section 12), moved to `sim::seat_sidebar`. Each API seat keeps its own active tab, scroll rows
@@ -398,7 +419,7 @@ but the API does not present that reconstruction as the observed seat's list; a 
 records no per-seat lists at all.
 
 A seat that joins with `InterfaceOptions.raw_affects_selection` has the admitted units of its
-last raw order in a batch become its own selection, as if the player had boxed them. Without the
+last raw order in a batch that names units become its own selection, as if the player had boxed them. Without the
 option raw orders leave selection alone. The option is per seat and is fixed by its join. Like a
 selection action it changes only that seat's selection owner, never the shared local byte or a
 command list.
@@ -584,7 +605,9 @@ recording (E12) is not built.
 
 Field numbers and enum values never change meaning. A later version adds fields, enum values and
 request kinds; the numbers of the kinds the RFC plans are reserved in `Request` and `Response`
-now. A server answers a kind it does not know with `Response.error`. Version 0.13 adds the sidebar: `ActionSidebarTab`, `ActionSidebarScroll`, `ActionCameoClick`,
+now. A server answers a kind it does not know with `Response.error`. Version 0.14 adds the camera: `camera_move` (`ActionCameraMove.center`), the
+`Kind.KIND_GROUP_CENTER` selection kind, and `PlayerRaw.camera` with the seat's battlefield
+origin and viewport. Version 0.13 adds the sidebar: `ActionSidebarTab`, `ActionSidebarScroll`, `ActionCameoClick`,
 and `Observation.ui` (`ObservationUI.sidebar`) with each strip's cameo order and per-cameo
 state. Version 0.12 adds the `plan` action (`ActionRawPlan` and its nodes) and the
 `mode` action (`ActionToggleMode`): order-mode state in the core seat interface, and Planning

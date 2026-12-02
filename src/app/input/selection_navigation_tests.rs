@@ -18,7 +18,6 @@ use super::{
     CategoryNavigation, ObjectDirection, category_key, category_selection, combatant_selection,
     entity_navigation_category, navigation_feedback, next_object, selection_navigation_allowed,
 };
-use crate::app::input::camera;
 use crate::app::types::TypeSelectInputState;
 use crate::sim::seat_selection::{CategoryNavigationKind, TypeSelectOutcome};
 use crate::map::entities::EntityCategory;
@@ -2076,7 +2075,8 @@ fn execute_histories_match_selection_follow_modes_placement_and_camera() {
                     })
                     .collect();
                 center_coord =
-                    camera::selection_view_centre_leptons(&coords).map(|(x, y, z)| [x, y, z]);
+                    crate::sim::seat_camera::selection_view_centre_leptons(&coords)
+                        .map(|(x, y, z)| [x, y, z]);
             }
             assert_eq!(
                 ordered, expected.selected,

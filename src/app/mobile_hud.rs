@@ -830,7 +830,7 @@ fn attack_fraction(state: &AppState) -> Option<[f32; 2]> {
         .resolved_terrain()
         .and_then(|terrain| terrain.cell(rx, ry))
         .map_or(0, |cell| cell.level);
-    let (wx, wy) = crate::app::input::camera::cell_centre_world_point(rx, ry, z);
+    let (wx, wy) = crate::sim::seat_camera::cell_centre_world_point(rx, ry, z);
     let input = &match_state.input;
     let (w, h) = state.renderer.render_size(&state.frontend.screen);
     Some([

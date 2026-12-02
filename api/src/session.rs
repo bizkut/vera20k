@@ -315,11 +315,34 @@ struct SeatBook {
     /// Factory links, prediction gates and ready buildings. Interface state,
     /// never the shared simulation's and never hashed.
     sidebar: vera20k_core::sim::seat_sidebar::SeatSidebar,
+    /// The seat's camera (RFC 0002 sections 9 and 10): position, viewport and
+    /// clamp. Interface state, never the shared simulation's, never hashed and
+    /// never exchanged; a quick save carries it with the seat's book.
+    camera: vera20k_core::sim::seat_camera::SeatCamera,
     /// Sealed offline commands the frame applies at its ingress, waiting for
     /// the frame their `execute_tick` names. `advance_offline` passes them on
     /// that frame only; a step may end before they are due, and a quick save
     /// carries them with the seat's book.
     pending_frame_ingress: Vec<CommandEnvelope>,
+}
+
+/// The seat's initial book: its camera opens on the house's native opening
+/// view (`CenterCameraOnPlayerTechnos 0x004AC4F0`, the per-seat house arm) and
+/// the stock 1024 × 768 viewport, clamped to the map's LocalSize bounds.
+fn opening_seat_book(
+    sim: &vera20k_core::sim::world::Simulation,
+    house: vera20k_core::sim::intern::InternedId,
+    bounds: Option<vera20k_core::map::playfield::PlayfieldBounds>,
+) -> SeatBook {
+    SeatBook {
+        camera: vera20k_core::sim::seat_camera::SeatCamera::opening(
+            sim,
+            house,
+            vera20k_core::sim::seat_camera::CameraView::stock(),
+            bounds,
+        ),
+        ..SeatBook::default()
+    }
 }
 
 /// One seat of a match: the house a connection plays and its bookkeeping. A
@@ -1419,6 +1442,7 @@ impl Session {
         raw::events::enable(&mut scenario);
         let mut seats = {
             let sim = scenario.sim();
+            let bounds = scenario.runtime.view().playfield_authority().0;
             if setup.topology == proto::Topology::Lockstep {
                 let mut seats = Vec::with_capacity(resolved.humans.len());
                 for (index, human) in resolved.humans.iter().enumerate() {
@@ -1448,7 +1472,7 @@ impl Session {
                         detached: false,
                         pledge: None,
                         step_answer: None,
-                        book: SeatBook::default(),
+                        book: opening_seat_book(sim, house, bounds),
                     });
                 }
                 seats
@@ -1467,7 +1491,7 @@ impl Session {
                     detached: false,
                     pledge: None,
                     step_answer: None,
-                    book: SeatBook::default(),
+                    book: opening_seat_book(sim, house, bounds),
                 }]
             }
         };
@@ -1931,6 +1955,7 @@ impl Session {
                 &mut book.planning,
                 &reservation,
                 &mut book.sidebar,
+                &mut book.camera,
             )
         } else {
             Ok(Vec::new())
@@ -3300,6 +3325,22 @@ impl Game {
                     })
                     .collect();
             }
+        }
+        // A live seat's camera. A whole-map reader owns none, and a replay
+        // records no per-seat interface state (RFC 0002 section 7, "camera").
+        if self.playback.is_none()
+            && let (Some(index), Reader::Seat(_)) = (view, reader)
+            && let Some(player) = raw_data.player.as_mut()
+        {
+            let camera = &self.seats[index].book.camera;
+            let (x, y) = camera.world_origin();
+            let (width, height) = camera.world_size();
+            player.camera = Some(proto::Camera {
+                x,
+                y,
+                width: width.round() as u32,
+                height: height.round() as u32,
+            });
         }
         let color = view.map(|index| self.seat_color(index)).unwrap_or_default();
         if let Some(common) = &mut player_common {
@@ -6060,6 +6101,54 @@ mod tests {
             })
             .unwrap_or_else(|| panic!("player {player_id} starts with its MCV"))
             .tag
+    }
+
+    /// A live seat's observation carries its camera: the stock viewport at
+    /// zoom 1, and the moved origin after `camera_move`.
+    #[test]
+    #[ignore = "requires the retail install: a stock map and its assets"]
+    fn a_seat_observation_reports_its_camera() {
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            let _player = start(&mut session, 1);
+            let camera_of = |session: &mut Session| {
+                observe_on(session, ADMIN)
+                    .observation
+                    .and_then(|observation| observation.raw_data)
+                    .and_then(|raw| raw.player)
+                    .and_then(|player| player.camera)
+                    .expect("a live seat reports its camera")
+            };
+            let opening = camera_of(&mut session);
+            assert_eq!((opening.width, opening.height), (856, 736));
+            assert!(opening.x.is_finite() && opening.y.is_finite());
+            let move_to = proto::Action {
+                action_id: 1,
+                action: Some(proto::action::Action::CameraMove(proto::ActionCameraMove {
+                    target: Some(proto::action_camera_move::Target::Center(proto::Point {
+                        x: 40 * 256 + 128,
+                        y: 20 * 256 + 128,
+                        z: 0,
+                    })),
+                })),
+            };
+            let sent = send(
+                &mut session,
+                false,
+                request::Request::Action(proto::RequestAction {
+                    actions: vec![move_to],
+                }),
+            );
+            assert!(matches!(sent.response, Some(response::Response::Action(_))));
+            step(&mut session, 1);
+            let moved = camera_of(&mut session);
+            assert_ne!(
+                (moved.x, moved.y),
+                (opening.x, opening.y),
+                "the camera move reaches the observation"
+            );
+            assert_eq!((moved.width, moved.height), (856, 736));
+        });
     }
 
     /// The seat's own object of a type, from its observation.

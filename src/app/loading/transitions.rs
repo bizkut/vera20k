@@ -838,7 +838,7 @@ pub(crate) fn apply_map_load_result(state: &mut AppState, result: init::MapLoadR
         &state.match_state.match_presentation,
         &state.persistence,
     );
-    let (camera_x, camera_y) = crate::app::input::camera::tactical_camera_top_left(
+    let (camera_x, camera_y) = crate::sim::seat_camera::tactical_camera_top_left(
         (
             result.scenario.camera_anchor_x,
             result.scenario.camera_anchor_y,

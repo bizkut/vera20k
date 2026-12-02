@@ -3014,7 +3014,7 @@ fn rally_click(
         else {
             continue;
         };
-        let world = crate::app::input::camera::cell_centre_world_point(x, y, cell.level);
+        let world = crate::sim::seat_camera::cell_centre_world_point(x, y, cell.level);
         if crate::app::input::entity_pick::hover_object_at_point(
             crate::app::input::entity_pick::presented(platform, frontend, match_state, sim),
             world.0,
@@ -3321,7 +3321,7 @@ pub(super) fn latency_move_with_mouse(
                         .resolved_terrain()
                         .and_then(|terrain| terrain.cell(cell.0, cell.1))
                         .is_some_and(|terrain| {
-                            let world = crate::app::input::camera::cell_centre_world_point(
+                            let world = crate::sim::seat_camera::cell_centre_world_point(
                                 cell.0,
                                 cell.1,
                                 terrain.level,
@@ -3564,7 +3564,7 @@ pub(super) fn selected_move_with_mouse(
                 continue;
             };
             let world =
-                crate::app::input::camera::cell_centre_world_point(cell.0, cell.1, terrain.level);
+                crate::sim::seat_camera::cell_centre_world_point(cell.0, cell.1, terrain.level);
             if empty_ground_point(
                 crate::app::input::entity_pick::presented(
                     &state.platform,
@@ -3806,7 +3806,7 @@ fn ground_world_point(match_state: &MatchState, cell: (u16, u16)) -> Result<(f32
         .and_then(|terrain| terrain.cell(cell.0, cell.1))
         .context("ground input terrain cell")?
         .level;
-    Ok(crate::app::input::camera::cell_centre_world_point(
+    Ok(crate::sim::seat_camera::cell_centre_world_point(
         cell.0, cell.1, z,
     ))
 }

@@ -6,6 +6,7 @@ use crate::map::resolved_terrain::ResolvedTerrainGrid;
 use crate::rules::ruleset::RuleSet;
 use crate::sim::entity_store::EntityStore;
 use crate::sim::houses::Houses;
+use crate::sim::intern::InternedId;
 use crate::sim::intern::StringInterner;
 use crate::sim::movement::ground_pose::object_get_coords;
 use crate::sim::production::ProductionState;
@@ -38,7 +39,34 @@ pub(crate) fn opening_view_on_player_technos(
     cells: Option<&NativeCellQuery<'_>>,
 ) -> Option<([i32; 3], (u16, u16))> {
     let owner = session.current_house()?;
-    let entities = entity_store;
+    opening_view_over(entity_store, houses, cells, owner, |entity| {
+        entity.seldom.discovery.owned_by_current_house()
+    })
+}
+
+/// The same reduction for a named house, the per-seat arm of
+/// `CenterCameraOnPlayerTechnos 0x004AC4F0` (an API lockstep seat has no
+/// current-house bit of another seat's objects). At match start, before any
+/// capture changes ownership, it gives the windowed client's current-house
+/// answer for that house.
+pub fn opening_view_on_house(
+    entity_store: &EntityStore,
+    houses: &Houses,
+    cells: Option<&NativeCellQuery<'_>>,
+    house: InternedId,
+) -> Option<([i32; 3], (u16, u16))> {
+    opening_view_over(entity_store, houses, cells, house, |entity| {
+        entity.owner() == house
+    })
+}
+
+fn opening_view_over(
+    entities: &EntityStore,
+    houses: &Houses,
+    cells: Option<&NativeCellQuery<'_>>,
+    owner: InternedId,
+    include: impl Fn(&crate::sim::game_entity::GameEntity) -> bool,
+) -> Option<([i32; 3], (u16, u16))> {
     let (mut sum_x, mut sum_y, mut count) = (0i32, 0i32, 0i32);
     for ordinal in 0..entities.techno_registry_len() {
         let Some(entity) = entities
@@ -47,7 +75,7 @@ pub(crate) fn opening_view_on_player_technos(
         else {
             continue;
         };
-        if entity.lifecycle.in_limbo() || !entity.seldom.discovery.owned_by_current_house() {
+        if entity.lifecycle.in_limbo() || !include(entity) {
             continue;
         }
         let [x, y] = crate::sim::movement::ground_pose::position_world_xy(&entity.position);
