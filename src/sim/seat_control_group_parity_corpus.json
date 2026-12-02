@@ -1,0 +1,2297 @@
+{
+  "cases": [
+    {
+      "command_bar": false,
+      "expected": {
+        "action": "Recall",
+        "team_selection": {
+          "clear": true,
+          "select": [
+            1371,
+            1373
+          ]
+        }
+      },
+      "group": [
+        1371,
+        1373
+      ],
+      "last_press": null,
+      "modifiers": {
+        "alt": false,
+        "ctrl": false,
+        "shift": false
+      },
+      "name": "bare",
+      "selected": [
+        1371,
+        1373
+      ],
+      "slot": 0
+    },
+    {
+      "command_bar": false,
+      "expected": {
+        "action": "Assign",
+        "team_selection": null
+      },
+      "group": [
+        1371,
+        1373
+      ],
+      "last_press": null,
+      "modifiers": {
+        "alt": false,
+        "ctrl": true,
+        "shift": false
+      },
+      "name": "ctrl",
+      "selected": [
+        1371,
+        1373
+      ],
+      "slot": 0
+    },
+    {
+      "command_bar": false,
+      "expected": {
+        "action": "AddToSelection",
+        "team_selection": null
+      },
+      "group": [
+        1371,
+        1373
+      ],
+      "last_press": null,
+      "modifiers": {
+        "alt": false,
+        "ctrl": false,
+        "shift": true
+      },
+      "name": "shift",
+      "selected": [
+        1371,
+        1373
+      ],
+      "slot": 0
+    },
+    {
+      "command_bar": false,
+      "expected": {
+        "action": "Center",
+        "team_selection": null
+      },
+      "group": [
+        1371,
+        1373
+      ],
+      "last_press": null,
+      "modifiers": {
+        "alt": true,
+        "ctrl": false,
+        "shift": false
+      },
+      "name": "alt",
+      "selected": [
+        1371,
+        1373
+      ],
+      "slot": 0
+    },
+    {
+      "command_bar": false,
+      "expected": {
+        "action": null,
+        "team_selection": null
+      },
+      "group": [
+        1371,
+        1373
+      ],
+      "last_press": null,
+      "modifiers": {
+        "alt": false,
+        "ctrl": true,
+        "shift": true
+      },
+      "name": "ctrl_shift",
+      "selected": [
+        1371,
+        1373
+      ],
+      "slot": 0
+    },
+    {
+      "command_bar": false,
+      "expected": {
+        "action": null,
+        "team_selection": null
+      },
+      "group": [
+        1371,
+        1373
+      ],
+      "last_press": null,
+      "modifiers": {
+        "alt": true,
+        "ctrl": true,
+        "shift": false
+      },
+      "name": "shift_alt",
+      "selected": [
+        1371,
+        1373
+      ],
+      "slot": 0
+    },
+    {
+      "command_bar": false,
+      "expected": {
+        "action": "Center",
+        "team_selection": null
+      },
+      "group": [
+        1371,
+        1373
+      ],
+      "last_press": {
+        "elapsed_ms": 799,
+        "slot": 0
+      },
+      "modifiers": {
+        "alt": false,
+        "ctrl": false,
+        "shift": false
+      },
+      "name": "double_tap_inside",
+      "selected": [
+        1371,
+        1373
+      ],
+      "slot": 0
+    },
+    {
+      "command_bar": false,
+      "expected": {
+        "action": "Recall",
+        "team_selection": {
+          "clear": true,
+          "select": [
+            1371,
+            1373
+          ]
+        }
+      },
+      "group": [
+        1371,
+        1373
+      ],
+      "last_press": {
+        "elapsed_ms": 800,
+        "slot": 0
+      },
+      "modifiers": {
+        "alt": false,
+        "ctrl": false,
+        "shift": false
+      },
+      "name": "double_tap_edge",
+      "selected": [
+        1371,
+        1373
+      ],
+      "slot": 0
+    },
+    {
+      "command_bar": false,
+      "expected": {
+        "action": "Recall",
+        "team_selection": {
+          "clear": true,
+          "select": [
+            1371,
+            1373
+          ]
+        }
+      },
+      "group": [
+        1371,
+        1373
+      ],
+      "last_press": {
+        "elapsed_ms": 100,
+        "slot": 1
+      },
+      "modifiers": {
+        "alt": false,
+        "ctrl": false,
+        "shift": false
+      },
+      "name": "double_tap_other_slot",
+      "selected": [
+        1371,
+        1373
+      ],
+      "slot": 0
+    },
+    {
+      "command_bar": false,
+      "expected": {
+        "action": "Recall",
+        "team_selection": {
+          "clear": true,
+          "select": [
+            1371,
+            1373
+          ]
+        }
+      },
+      "group": [
+        1371,
+        1373
+      ],
+      "last_press": {
+        "elapsed_ms": 100,
+        "slot": 0
+      },
+      "modifiers": {
+        "alt": false,
+        "ctrl": false,
+        "shift": false
+      },
+      "name": "double_tap_partial_selection",
+      "selected": [
+        1371
+      ],
+      "slot": 0
+    },
+    {
+      "command_bar": false,
+      "expected": {
+        "action": "Recall",
+        "team_selection": {
+          "clear": true,
+          "select": []
+        }
+      },
+      "group": [],
+      "last_press": {
+        "elapsed_ms": 10,
+        "slot": 4
+      },
+      "modifiers": {
+        "alt": false,
+        "ctrl": false,
+        "shift": false
+      },
+      "name": "double_tap_empty_group",
+      "selected": [],
+      "slot": 4
+    },
+    {
+      "command_bar": false,
+      "expected": {
+        "action": "AddToSelection",
+        "team_selection": null
+      },
+      "group": [
+        1371,
+        1373,
+        1372
+      ],
+      "last_press": null,
+      "modifiers": {
+        "alt": false,
+        "ctrl": false,
+        "shift": true
+      },
+      "name": "mixed_group_shift",
+      "selected": [
+        1371,
+        1373
+      ],
+      "slot": 0
+    },
+    {
+      "command_bar": false,
+      "expected": {
+        "action": "Center",
+        "team_selection": null
+      },
+      "group": [
+        1371,
+        1373
+      ],
+      "last_press": null,
+      "modifiers": {
+        "alt": true,
+        "ctrl": false,
+        "shift": false
+      },
+      "name": "mixed_selection_alt",
+      "selected": [
+        1371,
+        1373,
+        1372
+      ],
+      "slot": 0
+    },
+    {
+      "command_bar": false,
+      "expected": {
+        "action": "AddToSelection",
+        "team_selection": {
+          "clear": false,
+          "select": [
+            1371,
+            1373
+          ]
+        }
+      },
+      "group": [
+        1371,
+        1373
+      ],
+      "last_press": null,
+      "modifiers": {
+        "alt": false,
+        "ctrl": false,
+        "shift": true
+      },
+      "name": "shift_add_partial",
+      "selected": [
+        1371
+      ],
+      "slot": 0
+    },
+    {
+      "command_bar": false,
+      "expected": {
+        "action": "Center",
+        "team_selection": {
+          "clear": false,
+          "select": [
+            1371,
+            1373
+          ]
+        }
+      },
+      "group": [
+        1371,
+        1373
+      ],
+      "last_press": null,
+      "modifiers": {
+        "alt": true,
+        "ctrl": false,
+        "shift": false
+      },
+      "name": "alt_center_partial",
+      "selected": [
+        1371
+      ],
+      "slot": 0
+    },
+    {
+      "command_bar": false,
+      "expected": {
+        "action": "Recall",
+        "team_selection": {
+          "clear": true,
+          "select": [
+            1371,
+            1373
+          ]
+        }
+      },
+      "group": [
+        1371,
+        1373,
+        1372
+      ],
+      "last_press": null,
+      "modifiers": {
+        "alt": false,
+        "ctrl": false,
+        "shift": false
+      },
+      "name": "recall_mixed_group",
+      "selected": [
+        1371,
+        1373
+      ],
+      "slot": 0
+    },
+    {
+      "command_bar": false,
+      "expected": {
+        "action": "Center",
+        "team_selection": {
+          "clear": true,
+          "select": [
+            1371,
+            1373
+          ]
+        }
+      },
+      "group": [
+        1371,
+        1373
+      ],
+      "last_press": null,
+      "modifiers": {
+        "alt": true,
+        "ctrl": false,
+        "shift": false
+      },
+      "name": "alt_center_other_first",
+      "selected": [
+        1372
+      ],
+      "slot": 0
+    },
+    {
+      "command_bar": false,
+      "expected": {
+        "action": "Center",
+        "team_selection": null
+      },
+      "group": [
+        1371,
+        1373,
+        1372
+      ],
+      "last_press": {
+        "elapsed_ms": 100,
+        "slot": 0
+      },
+      "modifiers": {
+        "alt": false,
+        "ctrl": false,
+        "shift": false
+      },
+      "name": "double_tap_mixed_group",
+      "selected": [
+        1371,
+        1373,
+        1372
+      ],
+      "slot": 0
+    },
+    {
+      "command_bar": false,
+      "expected": {
+        "action": "AddToSelection",
+        "team_selection": {
+          "clear": false,
+          "select": [
+            1371,
+            1373
+          ]
+        }
+      },
+      "group": [
+        1371,
+        1373,
+        1372
+      ],
+      "last_press": null,
+      "modifiers": {
+        "alt": false,
+        "ctrl": false,
+        "shift": true
+      },
+      "name": "shift_mixed_group",
+      "selected": [
+        1371
+      ],
+      "slot": 0
+    },
+    {
+      "command_bar": true,
+      "expected": {
+        "action": "Assign",
+        "team_selection": null
+      },
+      "group": [],
+      "last_press": null,
+      "modifiers": {
+        "alt": false,
+        "ctrl": false,
+        "shift": false
+      },
+      "name": "command_bar_empty",
+      "selected": [
+        1371,
+        1373
+      ],
+      "slot": 0
+    },
+    {
+      "command_bar": true,
+      "expected": {
+        "action": "Center",
+        "team_selection": null
+      },
+      "group": [
+        1371,
+        1373
+      ],
+      "last_press": null,
+      "modifiers": {
+        "alt": false,
+        "ctrl": false,
+        "shift": false
+      },
+      "name": "command_bar_all_selected",
+      "selected": [
+        1371,
+        1373
+      ],
+      "slot": 0
+    },
+    {
+      "command_bar": true,
+      "expected": {
+        "action": "Recall",
+        "team_selection": {
+          "clear": true,
+          "select": [
+            1371,
+            1373
+          ]
+        }
+      },
+      "group": [
+        1371,
+        1373
+      ],
+      "last_press": null,
+      "modifiers": {
+        "alt": false,
+        "ctrl": false,
+        "shift": false
+      },
+      "name": "command_bar_partial",
+      "selected": [
+        1371
+      ],
+      "slot": 0
+    }
+  ],
+  "generator": "recorded from the pre-cutover windowed client (origin/main c1527f7f9, whose control-group functions are unchanged from 474e990b5) temporary driver over the retained LAN world of seat_interface_parity_corpus.json; group and selection lists are recorded-world entity ids, and each case runs with the owner as the current House. Refactor-parity fixtures, not native goldens: they pin the pre-move client's output so the move is shown unchanged, and make no claim about gamemd. Native behavior rests on the addresses cited beside the code.",
+  "other_name": "LiveGuest",
+  "own": [
+    1371,
+    1373,
+    1374,
+    1375,
+    1376,
+    1377,
+    1378,
+    1379,
+    1380,
+    1381,
+    1382
+  ],
+  "owner_name": "LiveHost",
+  "theirs": [
+    1372,
+    1383,
+    1384,
+    1385,
+    1386,
+    1387,
+    1388,
+    1389,
+    1390,
+    1391,
+    1392
+  ],
+  "replay": {
+    "header": {
+      "pixel_conversion_bounds": {
+        "width": 472,
+        "height": 448
+      },
+      "version": 6,
+      "tick_hz": 45,
+      "seed": 73,
+      "map_name": "XMP03T4.MAP",
+      "rules_hash": 14992519743661370683
+    },
+    "build": {
+      "game_version": "0.4.4",
+      "source_build": "951b6e175f4da4b020076186c40b65fd86bb7cf97ef34e5d6d73de26f0ec4183",
+      "engine_features": ""
+    },
+    "startup": {
+      "version": 7,
+      "asset_selection": {
+        "source_dir": null,
+        "mod_digest": null,
+        "manifest_digest": null,
+        "roots": {
+          "profile": "yr",
+          "rules": "rulesmd.ini",
+          "art": "artmd.ini",
+          "ai": "aimd.ini",
+          "sound": "soundmd.ini",
+          "eva": "evamd.ini",
+          "theater_suffix": "md",
+          "theme": "thememd.ini",
+          "battle": "BATTLEMD.INI",
+          "mission": "MISSIONMD.INI",
+          "mapsel": "MAPSELMD.INI",
+          "modes": "MPModesMD.ini",
+          "map_catalog": "missionsmd.pkt"
+        },
+        "archives": {
+          "expansion_prefix": "expandmd",
+          "map_prefix": "mapsmd",
+          "multiplayer": "multimd.mix",
+          "theme": "thememd.mix",
+          "movie_prefix": "movmd"
+        },
+        "media_mode": {
+          "Numbered": {
+            "media_index": 2
+          }
+        },
+        "ares": "Auto",
+        "kratos": "Auto",
+        "npatch": "Auto",
+        "ra2": false,
+        "ini_sources": [
+          [
+            "rulesmd.ini",
+            [
+              "3d341ef8a13a4b5ab24af2eef48ac94931ac2bb87d950fe3330a07e2d25672ef"
+            ]
+          ],
+          [
+            "artmd.ini",
+            [
+              "e1f0378394313c04ebbd5073f47785ee3e46f1b3c62d65724e8f3c310ee7ba31"
+            ]
+          ],
+          [
+            "aimd.ini",
+            [
+              "5df41eaec00a78d0760ef5eecdf27d65ae1cd537309c7eac973318266986f89d"
+            ]
+          ],
+          [
+            "soundmd.ini",
+            [
+              "0a8e85381aef1a0f97074c953bfe99504da00c6220fae1a023a1afd857023232"
+            ]
+          ],
+          [
+            "evamd.ini",
+            [
+              "e4df441ac619ba3b68e84ceee55e3eaf7c64c0410176cf2ea442085da9feeadc"
+            ]
+          ],
+          [
+            "thememd.ini",
+            [
+              "b7cf74e6bbac7a0656e4739e9158bd6e9988e867d19bb20c54706b755be23085"
+            ]
+          ],
+          [
+            "BATTLEMD.INI",
+            [
+              "7e40691a3480b1e5ffe6d1cdfccb83f67da4447157607ec3ecb5d2278acf0791"
+            ]
+          ],
+          [
+            "MISSIONMD.INI",
+            [
+              "ce170ec97fc28589ee971792a31d135e0f0510f878acde3fd0d79a7b7896a775"
+            ]
+          ],
+          [
+            "MAPSELMD.INI",
+            [
+              "074ccccd9e156d586d0ed099ceab78b3d72384c808725d8b5bee2c9799691d52"
+            ]
+          ],
+          [
+            "MPModesMD.ini",
+            [
+              "62d3b5382891ff78b2104e869be8dd0fd8cd2497292d0979774d2397347327ad"
+            ]
+          ],
+          [
+            "missionsmd.pkt",
+            [
+              "a457dd66e348a3ce53d80d1945a37842f6c60ec06480f91f17d2478fb11c223c"
+            ]
+          ],
+          [
+            "temperatmd.ini",
+            [
+              "bf656852ad19636068f2dde6f9ddd1440ecf0e13e6e4de6cd7fb179a3592549d"
+            ]
+          ],
+          [
+            "snowmd.ini",
+            [
+              "8e357795fad0d6e3ad383a1044c09a7da0f710790b5992dd987a0a09cf12980f"
+            ]
+          ],
+          [
+            "urbanmd.ini",
+            [
+              "d1ac06c81c58d4694009f036d062b10a238caeb19fa8cfac4d96c54342e6cd75"
+            ]
+          ],
+          [
+            "lunarmd.ini",
+            [
+              "fcfe324c6c95258052dd3a77d7f7fc903f325ebda87c039136ec9aa8fdb57fea"
+            ]
+          ],
+          [
+            "desertmd.ini",
+            [
+              "51011ed5e335fa966f1e8fec236e86cfc850561b2d2d5e9b9579cd9116e4d2b7"
+            ]
+          ],
+          [
+            "urbannmd.ini",
+            [
+              "fe64bd6020a24111ac8e086efe7f193912f0dbff1925dc440118b76b7646f785"
+            ]
+          ]
+        ]
+      },
+      "asset_selection_unknown": false,
+      "native_id_prefix": 0,
+      "tick_ms": 22,
+      "map_hash": 16342482737899580690,
+      "map_payload_len": 156269,
+      "map_sha256": "7a390de363f79743dd54897a49302869a795f839f3387ff03e8c0b70a519e17e",
+      "blueprint": {
+        "admitted": {
+          "seed": 73,
+          "map_name": "XMP03T4.MAP",
+          "theater": "TEMPERATE",
+          "game_mode": "Lan",
+          "multiplayer_mode_class": "Battle",
+          "rule_policy": {
+            "flags": 6341378559
+          },
+          "observers": [],
+          "network_max_ahead_frames": 10,
+          "network_command_timing": {
+            "host_house": 0,
+            "frame_send_rate": 5,
+            "frames_per_second": 30,
+            "max_max_ahead": 10,
+            "processing_millis": {
+              "0": null,
+              "1": null
+            }
+          },
+          "shared_house_sources": [],
+          "control_authority": {
+            "delegated": null
+          },
+          "view": {
+            "current_house": 2,
+            "shared_house_source": null,
+            "watching": false,
+            "observer_sidebar": false
+          },
+          "start_header": {
+            "coop_human_start_spots": 4
+          },
+          "campaign": null,
+          "campaign_map_stage": 0,
+          "input_locked": false,
+          "chrono_screen": {
+            "phase": 0,
+            "remaining": 0,
+            "duration": 0,
+            "prior_input_locked": false
+          },
+          "scenario_pause": {
+            "depth": 0,
+            "timed": false,
+            "prior_input_locked": false
+          },
+          "scenario_countdown": {
+            "timer": {
+              "start_frame": -1,
+              "duration": 0
+            },
+            "caption": "",
+            "inherit": false
+          },
+          "carry_over_money": null,
+          "carry_over_cap": 0,
+          "no_damage": false,
+          "free_radar": false,
+          "ignore_global_ai_triggers": false,
+          "train_crate": false,
+          "truck_crate": false,
+          "tiberium_death_to_visceroid": true,
+          "ice_growth": 0,
+          "vein_growth": 0,
+          "tiberium_grows_flag": true,
+          "tiberium_spreads_flag": true,
+          "harvester_immune": false,
+          "computer_slot_has_team": false,
+          "wol_tournament": 0,
+          "wol_squad_lists": [
+            [],
+            []
+          ],
+          "fixed_alliance": false,
+          "lighting": {
+            "normal": {
+              "ambient_percent": 100,
+              "red_percent": 100,
+              "green_percent": 100,
+              "blue_percent": 87,
+              "ground_units": 0,
+              "level_units": 28
+            },
+            "ion": {
+              "ambient_percent": 87,
+              "red_percent": 30,
+              "green_percent": 40,
+              "blue_percent": 75,
+              "ground_units": 0,
+              "level_units": 0
+            },
+            "dominator": {
+              "ambient_percent": 150,
+              "red_percent": 85,
+              "green_percent": 20,
+              "blue_percent": 30,
+              "ground_units": 0,
+              "level_units": 0
+            },
+            "dominator_change_rate": 1,
+            "current_ambient": 100,
+            "target_ambient": 100,
+            "selected_profile": "Normal",
+            "transition_timer": {
+              "start_frame": 0,
+              "duration": 0
+            },
+            "nuke_change_rate": 1,
+            "nuke_flash": {
+              "status": "Off",
+              "start": -1,
+              "duration": -1
+            },
+            "ambient_change_overrides": [
+              null,
+              null
+            ],
+            "ares_light": null
+          },
+          "pixel_conversion_bounds": {
+            "width": 472,
+            "height": 448
+          },
+          "map_width": 165,
+          "map_height": 165,
+          "mp_start_waypoints": {
+            "0": [
+              28,
+              88
+            ],
+            "1": [
+              88,
+              31
+            ],
+            "2": [
+              141,
+              81
+            ],
+            "3": [
+              77,
+              134
+            ]
+          },
+          "waypoints": {
+            "0": [
+              28,
+              88
+            ],
+            "1": [
+              88,
+              31
+            ],
+            "2": [
+              141,
+              81
+            ],
+            "3": [
+              77,
+              134
+            ],
+            "26": [
+              80,
+              63
+            ],
+            "27": [
+              103,
+              52
+            ],
+            "28": [
+              123,
+              59
+            ],
+            "29": [
+              67,
+              48
+            ],
+            "30": [
+              108,
+              121
+            ],
+            "31": [
+              47,
+              77
+            ],
+            "32": [
+              41,
+              95
+            ],
+            "33": [
+              54,
+              111
+            ],
+            "34": [
+              78,
+              109
+            ],
+            "35": [
+              117,
+              94
+            ],
+            "36": [
+              132,
+              87
+            ],
+            "37": [
+              80,
+              141
+            ],
+            "38": [
+              67,
+              101
+            ],
+            "39": [
+              126,
+              100
+            ],
+            "40": [
+              92,
+              43
+            ],
+            "41": [
+              76,
+              43
+            ],
+            "42": [
+              56,
+              90
+            ],
+            "43": [
+              78,
+              118
+            ],
+            "44": [
+              78,
+              76
+            ],
+            "45": [
+              79,
+              90
+            ],
+            "46": [
+              97,
+              91
+            ],
+            "47": [
+              99,
+              73
+            ],
+            "48": [
+              94,
+              61
+            ],
+            "49": [
+              117,
+              74
+            ],
+            "98": [
+              60,
+              94
+            ],
+            "99": [
+              86,
+              85
+            ],
+            "699": [
+              82,
+              82
+            ]
+          },
+          "start_slot_houses": {
+            "0": 2,
+            "1": 16
+          },
+          "victory_requested": false,
+          "defeat_requested": false,
+          "scenario_side": 0,
+          "game_options": {
+            "short_game": true,
+            "bases": true,
+            "bridges_destroyable": true,
+            "super_weapons": true,
+            "build_off_ally": true,
+            "crates": true,
+            "mcv_redeploy": true,
+            "fog_of_war": false,
+            "shroud": true,
+            "tiberium_grows": true,
+            "multi_engineer": false,
+            "harvester_truce": false,
+            "no_harvester_auto_attack": false,
+            "ally_change_allowed": true,
+            "bans": {
+              "yuri": false,
+              "france": false,
+              "spy": false,
+              "stolen_tech": false
+            },
+            "starting_credits": 10000,
+            "unit_count": 10,
+            "tech_level": 10,
+            "game_speed": 1,
+            "ai_difficulty": 0,
+            "ai_players": 0
+          },
+          "shroud_growth_timer": {
+            "start_frame": 0,
+            "duration": 0
+          },
+          "fog_regrow_timer": {
+            "start_frame": 0,
+            "duration": 0
+          },
+          "ice_growth_timer": null,
+          "tick": 0,
+          "total_sim_ms": 0,
+          "binary_frame": 0
+        },
+        "kind": "skirmish",
+        "mode": {
+          "class": "Battle",
+          "id": 1,
+          "override_file": "MPBattleMD.ini",
+          "allies_allowed": true,
+          "must_ally": false
+        },
+        "humans": [
+          {
+            "raw_slot_index": 0,
+            "name": "LiveHost",
+            "slot": {
+              "country": 0,
+              "country_random": false,
+              "color_index": 0,
+              "color_random": false,
+              "start_position": {
+                "Position": 0
+              },
+              "team": "None"
+            },
+            "role": {
+              "Player": {
+                "group": 0
+              }
+            }
+          },
+          {
+            "raw_slot_index": 1,
+            "name": "LiveGuest",
+            "slot": {
+              "country": 0,
+              "country_random": false,
+              "color_index": 1,
+              "color_random": false,
+              "start_position": {
+                "Position": 1
+              },
+              "team": "None"
+            },
+            "role": {
+              "Player": {
+                "group": 0
+              }
+            }
+          }
+        ],
+        "local_player_index": 0,
+        "opponents": [],
+        "constructor_roster": {
+          "human_nodes": [
+            {
+              "priority": 0,
+              "source_order": 0,
+              "observer": false
+            },
+            {
+              "priority": 1,
+              "source_order": 1,
+              "observer": false
+            }
+          ],
+          "ai_slots": [
+            {
+              "slot_index": 0,
+              "valid": false
+            },
+            {
+              "slot_index": 1,
+              "valid": false
+            },
+            {
+              "slot_index": 2,
+              "valid": false
+            },
+            {
+              "slot_index": 3,
+              "valid": false
+            },
+            {
+              "slot_index": 4,
+              "valid": false
+            },
+            {
+              "slot_index": 5,
+              "valid": false
+            },
+            {
+              "slot_index": 6,
+              "valid": false
+            },
+            {
+              "slot_index": 7,
+              "valid": false
+            }
+          ],
+          "fixed_tail": [
+            "Neutral",
+            "Special"
+          ]
+        },
+        "options": {
+          "short_game": true,
+          "bases": true,
+          "bridges_destroyable": true,
+          "super_weapons": true,
+          "build_off_ally": true,
+          "crates": true,
+          "mcv_redeploy": true,
+          "fog_of_war": false,
+          "shroud": true,
+          "tiberium_grows": true,
+          "multi_engineer": false,
+          "harvester_truce": false,
+          "no_harvester_auto_attack": false,
+          "ally_change_allowed": true,
+          "bans": {
+            "yuri": false,
+            "france": false,
+            "spy": false,
+            "stolen_tech": false
+          },
+          "starting_credits": 10000,
+          "unit_count": 10,
+          "tech_level": 10,
+          "game_speed": 1,
+          "ai_difficulty": 0,
+          "ai_players": 0
+        },
+        "teams": null,
+        "quick_coop_starts": false,
+        "personal_rules": {
+          "terrain_deformation": false,
+          "superweapon_limit": 0,
+          "building_production_queue": false,
+          "wasm_budget": 0,
+          "automation_allowed": false
+        }
+      },
+      "scenario_rng": {
+        "disabled": 0,
+        "index_a": 201,
+        "index_b": 54,
+        "state": [
+          164128277,
+          765433955,
+          2053866243,
+          1156266177,
+          1601683742,
+          3445762516,
+          2003903379,
+          606006861,
+          3088541654,
+          1480057235,
+          2041109839,
+          976614206,
+          266538565,
+          562791589,
+          3015785364,
+          1768407436,
+          1480277068,
+          1286484502,
+          3654585682,
+          415843368,
+          2885972513,
+          926314550,
+          1395448114,
+          3171777831,
+          3564740845,
+          2606926061,
+          3573281339,
+          3028863727,
+          3590122586,
+          2276997795,
+          3915469457,
+          1181668849,
+          1912373860,
+          1215500563,
+          1124014489,
+          965474353,
+          1754997957,
+          164404180,
+          1279213813,
+          926223760,
+          2000818919,
+          3491475893,
+          2166879244,
+          544890097,
+          458238141,
+          3189091395,
+          3464064148,
+          3848692292,
+          193049028,
+          2572684994,
+          3355704384,
+          2267826213,
+          2108348944,
+          2222105474,
+          4197633028,
+          911578364,
+          1262413568,
+          3037976949,
+          4214145528,
+          3073390707,
+          2113634155,
+          242635550,
+          3209993557,
+          3015058189,
+          3307958963,
+          1555993175,
+          3938439457,
+          1318736752,
+          153966388,
+          294397947,
+          1927760404,
+          28765374,
+          1687687973,
+          1950455971,
+          1650805689,
+          4068801500,
+          3861239143,
+          1667177394,
+          3581642021,
+          1424602733,
+          1904587641,
+          726999865,
+          3749737472,
+          669106262,
+          563485270,
+          347899247,
+          1207695235,
+          386896421,
+          464147556,
+          1094143230,
+          2971081177,
+          1873152485,
+          2032066740,
+          3923030455,
+          1268990534,
+          2190686181,
+          1277429586,
+          3378326879,
+          3371997304,
+          985619501,
+          1861073940,
+          2911872723,
+          3792689359,
+          2014768567,
+          3591253173,
+          3707301251,
+          978953267,
+          3200648067,
+          401762858,
+          348190963,
+          4191927445,
+          116941177,
+          15149912,
+          3927248425,
+          532714306,
+          1212206738,
+          3881364222,
+          1488290306,
+          2235656605,
+          125934173,
+          194893871,
+          2036554534,
+          3389512241,
+          3792052214,
+          1184885398,
+          1882096411,
+          2512344237,
+          1395292269,
+          890204206,
+          1249306970,
+          1267464680,
+          587808739,
+          1590374322,
+          540022970,
+          3994435182,
+          2707003011,
+          3129936049,
+          3028433827,
+          3559171100,
+          428362976,
+          3575103716,
+          3469869668,
+          2737254588,
+          3815987750,
+          795174527,
+          2034231937,
+          3396450924,
+          4283159715,
+          1137734249,
+          3670902375,
+          910506599,
+          742514375,
+          267816288,
+          1788419820,
+          1706077661,
+          707882851,
+          2707411504,
+          2420540850,
+          4022752694,
+          2475116744,
+          3275177679,
+          754613859,
+          4264614400,
+          4127339086,
+          4214781802,
+          2225076124,
+          370085175,
+          824991592,
+          3964837294,
+          3501956831,
+          1954194630,
+          1832658843,
+          3170321744,
+          1019996343,
+          377944662,
+          25250175,
+          929299689,
+          446095494,
+          3639670602,
+          2067530341,
+          3471802372,
+          215593988,
+          4118884350,
+          4071197398,
+          3804652340,
+          2376434199,
+          752128456,
+          178553186,
+          3488733552,
+          1445449916,
+          1787353633,
+          2621301653,
+          125642548,
+          3676730672,
+          1135816428,
+          2359102786,
+          3706691709,
+          3640764881,
+          2099222882,
+          180166084,
+          3081435649,
+          1429857344,
+          945861963,
+          1352024974,
+          2519376165,
+          2779896996,
+          1393250836,
+          1434210243,
+          2226825889,
+          248762118,
+          2975718148,
+          3547160953,
+          3996586517,
+          2539768716,
+          2165825259,
+          3947075826,
+          1056806420,
+          3091903750,
+          1365570857,
+          216426605,
+          3859614465,
+          2804355533,
+          260971063,
+          3374317483,
+          4045095503,
+          525530281,
+          2888784139,
+          2943856064,
+          730790756,
+          631365482,
+          3476686393,
+          76357148,
+          4044685738,
+          1929167392,
+          39864707,
+          1690840826,
+          4108042074,
+          3617936691,
+          3023644060,
+          86336948,
+          846681758,
+          1510291844,
+          1194828169,
+          1536501450,
+          685688195,
+          3023836699,
+          322711525,
+          3260380831,
+          337638266,
+          2836967059
+        ]
+      },
+      "main_rng": {
+        "disabled": 0,
+        "index_a": 126,
+        "index_b": 229,
+        "state": [
+          2057574398,
+          2871109321,
+          1194409920,
+          2821132380,
+          1398435848,
+          1175197527,
+          513560137,
+          3663180557,
+          3203216300,
+          52209955,
+          1900847389,
+          413669024,
+          4248774507,
+          2642959048,
+          2438360700,
+          1607608815,
+          1001389852,
+          1767151835,
+          3440133560,
+          2630260793,
+          2563263112,
+          1945551004,
+          3103652239,
+          2260079791,
+          658766554,
+          3281985314,
+          783818299,
+          1452268540,
+          2321658156,
+          2142735125,
+          3857001026,
+          897810623,
+          213312181,
+          3008637077,
+          3706408975,
+          959436386,
+          1460429806,
+          1768586648,
+          2657415594,
+          516712371,
+          1721881700,
+          741685424,
+          2929524864,
+          3470587401,
+          965079307,
+          284710742,
+          3964709045,
+          2500276656,
+          1533913181,
+          2426743877,
+          1166357813,
+          3448295793,
+          1112670804,
+          937554363,
+          1467124086,
+          2884256134,
+          1576653566,
+          2133253955,
+          4132926319,
+          4231102895,
+          768590669,
+          2153399948,
+          4009232750,
+          2116700605,
+          654722671,
+          2187371831,
+          3795021932,
+          1133094288,
+          1095010701,
+          3144466724,
+          494883039,
+          2353601945,
+          2416806175,
+          3388646216,
+          1609547464,
+          2371437936,
+          2193220636,
+          2491836324,
+          292680065,
+          3812873156,
+          1201765077,
+          2887474883,
+          1974727442,
+          131066721,
+          2795208050,
+          697771066,
+          2885425780,
+          1411177003,
+          4135177839,
+          2439842487,
+          3754455081,
+          4167985415,
+          27872937,
+          2987924417,
+          2655552377,
+          1141980240,
+          2745751031,
+          3024600446,
+          3676310657,
+          3642322521,
+          3115785625,
+          4196451788,
+          2249874624,
+          1483853384,
+          97279452,
+          1696136161,
+          3628483496,
+          62286225,
+          1341208016,
+          2467989308,
+          2431855193,
+          2165697512,
+          2962225946,
+          3691832431,
+          2232927194,
+          3958903445,
+          1472027902,
+          2620382443,
+          349409331,
+          1805337402,
+          3883437385,
+          2627785091,
+          1364914825,
+          2061860436,
+          2905143292,
+          2960218306,
+          3316480213,
+          2615121205,
+          2535002944,
+          2465516746,
+          2458591676,
+          1970646091,
+          3430600487,
+          1166454103,
+          3866827636,
+          3977173528,
+          3187876780,
+          887977724,
+          275324641,
+          447664441,
+          757740505,
+          1380678297,
+          3426429478,
+          693509018,
+          1418136953,
+          2533415991,
+          3849537599,
+          2935127294,
+          1803794390,
+          3317628549,
+          2867347726,
+          1887467080,
+          2372243812,
+          2398272067,
+          3512560073,
+          322167645,
+          1239926969,
+          904051858,
+          1357145426,
+          2006733848,
+          3036800660,
+          51681564,
+          2206501823,
+          3315748152,
+          1357826101,
+          3253447501,
+          1604107158,
+          3888993053,
+          1984698980,
+          870719279,
+          1121074094,
+          3597640469,
+          1323971648,
+          2836405884,
+          2038307426,
+          2861141555,
+          1926723252,
+          731409700,
+          3569360040,
+          1659524047,
+          3255944596,
+          1455917366,
+          1116693508,
+          4212786257,
+          86964354,
+          4123898970,
+          621007068,
+          2622103749,
+          250933536,
+          2509949383,
+          3342678231,
+          1396416552,
+          2043320936,
+          2547046625,
+          2753175034,
+          2764487366,
+          2396924044,
+          2171380123,
+          4047047555,
+          3670611749,
+          2032351257,
+          295172559,
+          1881982649,
+          3660919037,
+          3198360953,
+          938683332,
+          2405298244,
+          2876374503,
+          3170957903,
+          36970995,
+          1913125035,
+          2892527852,
+          3951937773,
+          477769004,
+          1165226474,
+          443531581,
+          3012083062,
+          1071822145,
+          2123707575,
+          739137394,
+          3949852320,
+          1767528107,
+          4006446624,
+          2806206161,
+          2153688910,
+          2508074384,
+          3616533357,
+          56740479,
+          1204452990,
+          1309186714,
+          4109742422,
+          4268157629,
+          3553937466,
+          1241189223,
+          193038173,
+          242647001,
+          2649322084,
+          2888115559,
+          2233731542,
+          4203640623,
+          739005015,
+          2666310954,
+          2072411003,
+          3272487867,
+          1713114145,
+          4074333858,
+          3371870426,
+          1167692956,
+          3583652160,
+          1757214264
+        ]
+      },
+      "mapgen_rng": {
+        "disabled": 0,
+        "index_a": 0,
+        "index_b": 103,
+        "state": [
+          2911382002,
+          94111474,
+          2670280302,
+          1918202375,
+          585883954,
+          2778028651,
+          1711997336,
+          1457435768,
+          2055940526,
+          2851902212,
+          516487172,
+          2724028475,
+          1750204745,
+          3862647108,
+          3860087863,
+          576450423,
+          3204004358,
+          695163715,
+          3522313077,
+          1491224352,
+          899866545,
+          3720346911,
+          1330044723,
+          1125870714,
+          3164368879,
+          1418071138,
+          3159151345,
+          3288660544,
+          4279508327,
+          3016574002,
+          2690877205,
+          3556285387,
+          3786946733,
+          223808313,
+          3892717299,
+          692504707,
+          1302508247,
+          1145065025,
+          3425667891,
+          3539422613,
+          1341640702,
+          2024945097,
+          966646967,
+          732937782,
+          2541194741,
+          2071715968,
+          703485488,
+          1072656574,
+          737009173,
+          499170593,
+          3413610358,
+          483768504,
+          1365369097,
+          2114337026,
+          1653618148,
+          4212008148,
+          711296742,
+          3391568343,
+          4114868851,
+          2142571024,
+          3899494005,
+          3501493945,
+          789815843,
+          565637675,
+          3234534770,
+          4096573267,
+          3520425795,
+          22781502,
+          2536188568,
+          4119262564,
+          3027193507,
+          4114024443,
+          981731116,
+          3140343292,
+          1954010092,
+          1503222232,
+          3763582931,
+          1452778032,
+          1203140791,
+          2714548160,
+          3166404228,
+          2838865473,
+          2155759432,
+          583809981,
+          986799543,
+          660854042,
+          1046926259,
+          2468471548,
+          2772594247,
+          3903295711,
+          1209575624,
+          1551135997,
+          2775577711,
+          1019622221,
+          522461922,
+          3039311827,
+          2036450002,
+          3445917031,
+          3401053518,
+          2838866144,
+          1669475684,
+          1149491381,
+          2984867588,
+          3610000908,
+          2931662907,
+          3625451950,
+          3664929371,
+          1907462458,
+          3818474812,
+          2023182289,
+          2357790581,
+          3295025666,
+          2866821671,
+          1870944537,
+          3136648859,
+          2506958370,
+          2075331468,
+          2000824907,
+          2106181272,
+          2237056282,
+          1077658520,
+          486440653,
+          3290750745,
+          2909443385,
+          2924035459,
+          4156237500,
+          3316480213,
+          2615121205,
+          2535002944,
+          2465516746,
+          2458591676,
+          1970646091,
+          3430600487,
+          1166454103,
+          3866827636,
+          3977173528,
+          3187876780,
+          887977724,
+          275324641,
+          447664441,
+          757740505,
+          1380678297,
+          3426429478,
+          693509018,
+          1418136953,
+          2533415991,
+          3849537599,
+          2935127294,
+          1803794390,
+          3317628549,
+          2867347726,
+          1887467080,
+          2372243812,
+          2398272067,
+          3512560073,
+          322167645,
+          1239926969,
+          904051858,
+          1357145426,
+          2006733848,
+          3036800660,
+          51681564,
+          2206501823,
+          3315748152,
+          1357826101,
+          3253447501,
+          1604107158,
+          3888993053,
+          1984698980,
+          870719279,
+          1121074094,
+          3597640469,
+          1323971648,
+          2836405884,
+          2038307426,
+          2861141555,
+          1926723252,
+          731409700,
+          3569360040,
+          1659524047,
+          3255944596,
+          1455917366,
+          1116693508,
+          4212786257,
+          86964354,
+          4123898970,
+          621007068,
+          2622103749,
+          250933536,
+          2509949383,
+          3342678231,
+          1396416552,
+          2043320936,
+          2547046625,
+          2753175034,
+          2764487366,
+          2396924044,
+          2171380123,
+          4047047555,
+          3670611749,
+          2032351257,
+          295172559,
+          1881982649,
+          3660919037,
+          3198360953,
+          938683332,
+          2405298244,
+          2876374503,
+          3170957903,
+          36970995,
+          1913125035,
+          2892527852,
+          3951937773,
+          477769004,
+          1165226474,
+          443531581,
+          3012083062,
+          1071822145,
+          2123707575,
+          739137394,
+          3949852320,
+          1767528107,
+          4006446624,
+          2806206161,
+          2153688910,
+          2508074384,
+          3616533357,
+          56740479,
+          1204452990,
+          1309186714,
+          4109742422,
+          4268157629,
+          3553937466,
+          1241189223,
+          193038173,
+          242647001,
+          2649322084,
+          2888115559,
+          2233731542,
+          4203640623,
+          739005015,
+          2666310954,
+          2072411003,
+          3272487867,
+          1713114145,
+          4074333858,
+          3371870426,
+          1167692956,
+          3583652160,
+          1757214264
+        ]
+      },
+      "initial_hash": 14092250987418623042,
+      "every_frame_network": false
+    },
+    "ticks": [
+      {
+        "tick": 1,
+        "commands": []
+      },
+      {
+        "tick": 2,
+        "commands": []
+      },
+      {
+        "tick": 3,
+        "commands": []
+      },
+      {
+        "tick": 4,
+        "commands": []
+      },
+      {
+        "tick": 5,
+        "commands": []
+      },
+      {
+        "tick": 6,
+        "commands": [
+          {
+            "owner": 0,
+            "execute_tick": 5,
+            "payload": {
+              "SynchronizedRecord": {
+                "record": [
+                  28,
+                  0,
+                  1,
+                  10,
+                  0,
+                  0,
+                  0,
+                  49,
+                  201,
+                  177,
+                  77,
+                  0,
+                  0,
+                  10,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ]
+              }
+            }
+          },
+          {
+            "owner": 0,
+            "execute_tick": 5,
+            "payload": {
+              "SynchronizedRecord": {
+                "record": [
+                  28,
+                  0,
+                  1,
+                  15,
+                  0,
+                  0,
+                  0,
+                  231,
+                  206,
+                  227,
+                  229,
+                  0,
+                  0,
+                  10,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ]
+              }
+            }
+          }
+        ]
+      },
+      {
+        "tick": 7,
+        "commands": []
+      },
+      {
+        "tick": 8,
+        "commands": []
+      },
+      {
+        "tick": 9,
+        "commands": []
+      },
+      {
+        "tick": 10,
+        "commands": []
+      }
+    ],
+    "ending": null
+  }
+}

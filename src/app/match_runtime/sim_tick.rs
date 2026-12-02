@@ -3473,7 +3473,8 @@ fn finish_simulation_frame(
                 | LifecycleOutput::BuildingProductionAbandoned { .. }
                 | LifecycleOutput::ConstructionYardCaptured { .. }
                 | LifecycleOutput::FollowReleased { .. }
-                | LifecycleOutput::ObjectSelected { .. } => {}
+                | LifecycleOutput::ObjectSelected { .. }
+                | LifecycleOutput::ObjectReplaced { .. } => {}
                 LifecycleOutput::ObjectPointerExpired { stable_id } => {
                     state
                         .match_state

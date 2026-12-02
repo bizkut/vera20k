@@ -6,7 +6,7 @@ use vera20k_core::sim::world::Simulation;
 
 use crate::proto;
 
-pub(super) fn control(
+pub(crate) fn control(
     sim: &Simulation,
     seat: u32,
     house: InternedId,

@@ -1,7 +1,7 @@
 # Machine API protocol
 
 How a program plays VERA20k without the window: the wire, the roles, the match's statuses and
-every request of protocol version 0.10. The design and its later phases are
+every request of protocol version 0.11. The design and its later phases are
 [RFC 0002](../rfcs/0002-machine-api-and-rl-environment.md); the messages are
 [`api/proto/vera20k_api/api.proto`](../../api/proto/vera20k_api/api.proto) and
 [`raw.proto`](../../api/proto/vera20k_api/raw.proto), whose comments describe each field. A
@@ -325,14 +325,34 @@ would not fit the frame's command list answers `ACTION_RESULT_RATE_LIMITED` whol
 `selection` is a non-spatial seat-interface action (RFC 0002 section 12). `KIND_TAGS` replaces
 (or, with `additive`, adds) the selection with exactly the named seat-owned objects; the other
 kinds run the game's own keyboard policy, moved to the core seat interface: `KIND_TYPE` is the T
-tap, `KIND_COMBATANTS` P, `KIND_NEXT`/`KIND_PREVIOUS` N/M, and `KIND_HEALTH`/`KIND_VETERANCY`
-the health and veterancy navigation. `additive` is Shift. Each action updates the seat's own
-selection owner; it is not a command, never enters the frame's command list, the replay's command
-list or the state hash, and never changes the shared simulation's local selected byte. The
-per-seat interface track records the `ActionSelection` entry. The windowed client keeps its local
-ledger and its own `Command::Select` adapter, unchanged. The spatial `SelectPoint` and
-`SelectRect` are phase 6, not this action. A headless seat has no camera yet, so its type, combatant, health and
-veterancy screen stage covers the whole map (residual until the camera chain).
+tap, `KIND_COMBATANTS` P, `KIND_NEXT`/`KIND_PREVIOUS` N/M, `KIND_HEALTH`/`KIND_VETERANCY`
+the health and veterancy navigation, and the `KIND_GROUP_*` kinds are the team keys.
+`KIND_GROUP_ASSIGN` is Ctrl+digit (the slot becomes the current selection),
+`KIND_GROUP_RECALL` the bare digit (clear and select the slot),
+`KIND_GROUP_RECALL_ADDITIVE` Shift+digit (add the slot to the selection), and
+`KIND_GROUP_ADD` appends the current selection to the slot (VERA extension: the game has no
+keyboard binding for it). `group` names the slot 0..9 for those kinds. `additive` is Shift.
+An OFFLINE match is the client's single-player case: assignment and add commit the same
+`Command::AssignControlGroup` the Ctrl+digit path schedules, with the client's slot-to-raw
+mapping, so Techno+214 receives them; recall and `control_groups` read
+`projected_control_groups`, and a conversion carries the group to its successor. A LOCKSTEP
+match keeps each seat's groups in its own list, because peers never see a player's local group
+slot. An offline action is the client's own command, so it has that command's frame ingress and
+replay retention; a lockstep action is not a command and never enters the frame, the replay or
+the state hash. Neither changes the shared local selected byte. The per-seat interface track
+records the `ActionSelection` entry. The windowed client keeps its local ledger and its
+own `Command::Select` and `Command::AssignControlGroup` adapters, unchanged. The spatial
+`SelectPoint` and `SelectRect` are phase 6, not this action. A headless seat has no camera yet,
+so its type, combatant, health and veterancy screen stage covers the whole map, and the team
+keys' centre binding is not exposed (residuals until the camera chain).
+
+`ObservationRaw.control_groups` reports a live seat's ten slots, each with its live members in
+the team walk's order. An offline seat reads the simulation's keyboard projection; a lockstep
+seat reads its own list. It is empty for a whole-map reader and an observer. During replay
+playback it is also empty as a choice, not because data is missing: an offline replay carries
+the seat's `AssignControlGroup` commands and its groups could be reconstructed by playing them,
+but the API does not present that reconstruction as the observed seat's list; a lockstep replay
+records no per-seat lists at all.
 
 A seat that joins with `InterfaceOptions.raw_affects_selection` has the admitted units of its
 last raw order in a batch become its own selection, as if the player had boxed them. Without the
@@ -513,7 +533,7 @@ ends. The windowed game writes the same file for a match it plays, and `vera20k
   one (`END_REASON_DIVERGED`: that frame is not the recorded match's, and its reports are not
   delivered).
 
-The raw-seat track captures the phase 5 selection actions and modifiers as interface entries;
+The raw-seat track captures the phase 5 selection and control-group actions and modifiers as interface entries;
 camera, order mode, the sidebar and spatial labels await later chains. Windowed-player opt-in
 recording (E12) is not built.
 
@@ -521,7 +541,9 @@ recording (E12) is not built.
 
 Field numbers and enum values never change meaning. A later version adds fields, enum values and
 request kinds; the numbers of the kinds the RFC plans are reserved in `Request` and `Response`
-now. A server answers a kind it does not know with `Response.error`. Version 0.10 adds
+now. A server answers a kind it does not know with `Response.error`. Version 0.11 adds the
+`selection` action's `KIND_GROUP_*` kinds with their `group` slot and
+`ObservationRaw.control_groups`. Version 0.10 adds
 `RequestJoinGame.interface` (`InterfaceOptions.raw_affects_selection`) and the `selection`
 action with its non-spatial kinds. Version 0.5 adds the
 lockstep topology and its barrier (`topology`, `lockstep_timing`, `seat_timeout_ms`,

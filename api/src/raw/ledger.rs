@@ -79,6 +79,23 @@ impl ActionLedger {
         }
     }
 
+    /// The control-group assignments this seat staged for its next step, in
+    /// order: an offline action is a `Command::AssignControlGroup`, and a
+    /// later batch's recall must see it before the step seals the ledger.
+    pub(crate) fn staged_control_groups(&self) -> Vec<(usize, Vec<u64>)> {
+        self.staged
+            .iter()
+            .flat_map(|(action, _)| &action.commands)
+            .filter_map(|command| match command {
+                vera20k_core::sim::command::Command::AssignControlGroup { group, entity_ids } => {
+                    vera20k_core::sim::seat_control_groups::slot_for_raw_group(*group)
+                        .map(|slot| (slot, entity_ids.clone()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
     pub(crate) fn track(&self) -> &[ReplayInterfaceEntry] {
         &self.track
     }

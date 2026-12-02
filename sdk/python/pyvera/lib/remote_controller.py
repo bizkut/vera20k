@@ -136,13 +136,24 @@ def smart_action(unit_tags: Iterable[int], *,
 
 
 def selection_action(kind: int, *, unit_tags: Iterable[int] = (),
-                     additive: bool = False) -> raw_pb2.ActionSelection:
+                     additive: bool = False,
+                     group: int = 0) -> raw_pb2.ActionSelection:
     """Build a seat-interface selection action for `RemoteController.actions`.
 
     `kind` is `raw_pb2.ActionSelection.KIND_*`; only `KIND_TAGS` reads
-    `unit_tags`, and `additive` is Shift."""
+    `unit_tags`, `additive` is Shift, and the `KIND_GROUP_*` kinds read the
+    control-group slot `group` (0..9)."""
     return raw_pb2.ActionSelection(
-        kind=kind, unit_tags=list(unit_tags), additive=additive)
+        kind=kind, unit_tags=list(unit_tags), additive=additive, group=group)
+
+
+def control_group_action(kind: int, group: int) -> raw_pb2.ActionSelection:
+    """Build a control-group action for `RemoteController.actions`.
+
+    `kind` is one of `KIND_GROUP_ASSIGN` (Ctrl+digit), `KIND_GROUP_ADD`,
+    `KIND_GROUP_RECALL` (bare digit) or `KIND_GROUP_RECALL_ADDITIVE`
+    (Shift+digit); `group` is the slot 0..9."""
+    return raw_pb2.ActionSelection(kind=kind, group=group)
 
 
 def cursor_query(unit_tags: Iterable[int], *,

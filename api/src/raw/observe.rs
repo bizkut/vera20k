@@ -68,6 +68,7 @@ pub(crate) fn observe(
             alerts: Vec::new(),
             effects: effects::effects(scenario, reader),
             projectiles,
+            control_groups: Vec::new(),
         },
     )
 }

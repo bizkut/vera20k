@@ -1,8 +1,8 @@
 //! Tests for control-group and team-key presses, assignment and team walks.
 
-use super::{
-    GroupPressAction, KeyModifiers, control_group_press_action, schedule_control_group_assignment,
-    team_walk_members,
+use super::schedule_control_group_assignment;
+use crate::sim::seat_control_groups::{
+    GroupModifiers, GroupPressAction, control_group_press_action, team_walk_members,
 };
 use std::time::Duration;
 
@@ -21,11 +21,11 @@ fn frame_for(
     )
 }
 
-fn mods(shift: bool, ctrl: bool, alt: bool) -> KeyModifiers {
-    KeyModifiers { shift, ctrl, alt }
+fn mods(shift: bool, ctrl: bool, alt: bool) -> GroupModifiers {
+    GroupModifiers { shift, ctrl, alt }
 }
 
-const BARE: KeyModifiers = KeyModifiers {
+const BARE: GroupModifiers = GroupModifiers {
     shift: false,
     ctrl: false,
     alt: false,
@@ -170,7 +170,11 @@ fn retail_bunker_docking_forgets_control_group_through_release_and_saved_view() 
         BunkerLink::None
     );
     assert_eq!(
-        team_walk_members(Some(&sim), &sim.projected_control_groups()[0]),
+        team_walk_members(
+            &sim,
+            &sim.control_projection(),
+            &sim.projected_control_groups()[0]
+        ),
         [bunker]
     );
     assert_eq!(sim.entities().get(tank).unwrap().object_group(), -1);

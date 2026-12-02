@@ -47,23 +47,29 @@ impl KeyModifiers {
         }
     }
 
-    /// No modifier held — the only state in which a bare-key binding fires.
+    // The exact-set predicates moved to `sim::seat_control_groups` with the
+    // control-group policy; only the key-modifier tests still read them here.
+    #[cfg(test)]
     pub(crate) fn none(self) -> bool {
         !self.shift && !self.ctrl && !self.alt
     }
 
+    #[cfg(test)]
     pub(crate) fn any(self) -> bool {
         !self.none()
     }
 
+    #[cfg(test)]
     pub(crate) fn only_shift(self) -> bool {
         self.shift && !self.ctrl && !self.alt
     }
 
+    #[cfg(test)]
     pub(crate) fn only_ctrl(self) -> bool {
         self.ctrl && !self.shift && !self.alt
     }
 
+    #[cfg(test)]
     pub(crate) fn only_alt(self) -> bool {
         self.alt && !self.shift && !self.ctrl
     }

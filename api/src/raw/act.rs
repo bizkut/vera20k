@@ -21,6 +21,7 @@ use vera20k_core::sim::ext_modules::client_reads::{self, ClientView};
 use vera20k_core::sim::ext_modules::{check_client_order, client_cell_ref, house_ref, type_ref};
 use vera20k_core::sim::house_diplomacy::{AlliesBoxSwitches, alliance_change_allowed, allies_box};
 use vera20k_core::sim::intern::InternedId;
+use vera20k_core::sim::seat_control_groups::{SeatControlGroups, raw_group_for_slot};
 use vera20k_core::sim::seat_pick::PickFrame;
 use vera20k_core::sim::seat_selection::{
     self, CategoryNavigation, CategoryNavigationKind, ObjectDirection, SeatSelection,
@@ -42,8 +43,9 @@ pub(crate) struct CheckedAction {
     pub units: Vec<u64>,
     /// The player commands the action becomes, in order.
     pub commands: Vec<Command>,
-    /// An action that is a valid no-op (object navigation with no candidate)
-    /// seals without a command instead of reporting a refusal.
+    /// An interface action that commits no command (a selection or control-
+    /// group membership change, or object navigation with no candidate) seals
+    /// without a refusal.
     pub no_commands_ok: bool,
 }
 
@@ -74,6 +76,7 @@ pub(crate) fn check_actions_with_staged(
     staged_commands: usize,
 ) -> Result<Vec<CheckedAction>, Vec<proto::ActionResult>> {
     let mut selection = SeatSelection::default();
+    let mut control_groups = SeatControlGroups::default();
     check_actions_with_options(
         scenario,
         seat,
@@ -81,6 +84,7 @@ pub(crate) fn check_actions_with_staged(
         staged_commands,
         false,
         &mut selection,
+        &mut control_groups,
     )
 }
 
@@ -94,6 +98,7 @@ pub(crate) fn check_actions_with_options(
     staged_commands: usize,
     raw_affects_selection: bool,
     selection: &mut SeatSelection,
+    control_groups: &mut SeatControlGroups,
 ) -> Result<Vec<CheckedAction>, Vec<proto::ActionResult>> {
     // An empty batch is the no-op (RFC 0002 section 8).
     if actions.is_empty() {
@@ -125,11 +130,12 @@ pub(crate) fn check_actions_with_options(
     // batch leaves it exactly as it was. Only a fully admitted batch commits
     // the draft.
     let mut draft = selection.clone();
+    let mut draft_groups = control_groups.clone();
     let mut outcomes: Vec<Result<CheckedAction, proto::ActionResult>> =
         Vec::with_capacity(actions.len());
     for action in actions {
         outcomes.push(
-            check_action(&context, action, &mut draft)
+            check_action(&context, action, &mut draft, &mut draft_groups)
                 .map_err(|(code, details)| result(action.action_id, code, details)),
         );
     }
@@ -185,6 +191,7 @@ pub(crate) fn check_actions_with_options(
             .collect());
     }
     *selection = draft;
+    *control_groups = draft_groups;
     Ok(outcomes.drain(..).filter_map(Result::ok).collect())
 }
 
@@ -251,6 +258,7 @@ fn check_action(
     context: &Context<'_>,
     action: &proto::Action,
     selection: &mut SeatSelection,
+    control_groups: &mut SeatControlGroups,
 ) -> Result<CheckedAction, Failure> {
     let Some(kind) = action.action.as_ref() else {
         return Err(failure(
@@ -279,7 +287,7 @@ fn check_action(
         proto::action::Action::Smart(smart) => check_smart(context, action, smart),
         proto::action::Action::Order(order) => check_raw_order(context, action, order),
         proto::action::Action::Selection(choice) => {
-            check_selection(context, action, choice, selection)
+            check_selection(context, action, choice, selection, control_groups)
         }
         // The session delivers chat itself, before this check: it is a
         // network message, never a command (RFC 0002 section 19).
@@ -378,6 +386,7 @@ fn check_selection(
     action: &proto::Action,
     selection: &proto::ActionSelection,
     owner: &mut SeatSelection,
+    control_groups: &mut SeatControlGroups,
 ) -> Result<CheckedAction, Failure> {
     use super::click;
     use proto::action_selection::Kind;
@@ -520,6 +529,18 @@ fn check_selection(
             })?
             .mutation
         }
+        Kind::GroupAssign | Kind::GroupAdd | Kind::GroupRecall | Kind::GroupRecallAdditive => {
+            return check_control_group(
+                context,
+                action,
+                &control,
+                kind,
+                selection.group,
+                &current,
+                owner,
+                control_groups,
+            );
+        }
     };
     // Native Select admission and Unselect_All run in the same core resolver
     // the windowed client calls; the result is this seat's own selection, not
@@ -542,6 +563,157 @@ fn check_selection(
         commands: Vec::new(),
         no_commands_ok: true,
     })
+}
+
+/// The control-group kinds of `ActionSelection` (RFC 0002 section 12).
+///
+/// `KIND_GROUP_ASSIGN` is Ctrl+digit and `KIND_GROUP_RECALL_ADDITIVE`
+/// Shift+digit; `KIND_GROUP_RECALL` is the bare digit. Their membership and
+/// selection effects are the windowed client's, from
+/// `sim::seat_control_groups`.
+///
+/// An OFFLINE match is the windowed client's single-player case: assignment
+/// and add commit the same `Command::AssignControlGroup` the Ctrl+digit path
+/// schedules, with the shared slot->raw mapping, so Techno+214 (what
+/// `Recruit6EAA90` and trigger action 84 read) receives the groups; recall
+/// and observation read `Simulation::projected_control_groups`. A LOCKSTEP
+/// match keeps the seat's own list, because its peers never see a player's
+/// local group slot. `KIND_GROUP_ADD` has no keyboard binding offline; it is
+/// an assign of the slot's existing members plus the selection.
+fn check_control_group(
+    context: &Context<'_>,
+    action: &proto::Action,
+    control: &vera20k_core::sim::world::ControlProjection<'_>,
+    kind: proto::action_selection::Kind,
+    slot: u32,
+    current: &[u64],
+    owner: &mut SeatSelection,
+    control_groups: &mut SeatControlGroups,
+) -> Result<CheckedAction, Failure> {
+    use proto::action_selection::Kind;
+
+    let slot = usize::try_from(slot)
+        .ok()
+        .filter(|slot| *slot < 10)
+        .ok_or_else(|| {
+            failure(
+                proto::ActionResultCode::ActionResultInvalidArgument,
+                "the control-group slot is outside 0..9",
+            )
+        })?;
+    let sim = context.sim;
+    if !sim.session().execution_topology().is_lockstep() {
+        return check_offline_control_group(
+            context,
+            action,
+            control,
+            kind,
+            slot,
+            current,
+            owner,
+            control_groups,
+        );
+    }
+    let units = match kind {
+        Kind::GroupAssign => {
+            control_groups.assign(slot, current.iter().copied());
+            current.to_vec()
+        }
+        Kind::GroupAdd => {
+            control_groups.add(slot, current.iter().copied());
+            current.to_vec()
+        }
+        Kind::GroupRecall | Kind::GroupRecallAdditive => {
+            let members = control_groups.members(sim, control, slot);
+            let effects = seat_selection::resolve_selection_mutation_for(
+                sim,
+                Some(context.rules),
+                current.to_vec(),
+                None,
+                false,
+                false,
+                Some(context.house),
+                Some(control),
+                &SelectionMutation {
+                    clear: kind == Kind::GroupRecall,
+                    select: members.clone(),
+                    ..Default::default()
+                },
+            );
+            owner.replace_for(sim, context.house, control, effects.ordered);
+            members
+        }
+        _ => unreachable!("only the control-group kinds reach here"),
+    };
+    Ok(CheckedAction {
+        action: action.clone(),
+        units,
+        commands: Vec::new(),
+        no_commands_ok: true,
+    })
+}
+
+/// The OFFLINE arm: writes are the windowed client's
+/// `Command::AssignControlGroup`, reads are the simulation projection.
+fn check_offline_control_group(
+    context: &Context<'_>,
+    action: &proto::Action,
+    control: &vera20k_core::sim::world::ControlProjection<'_>,
+    kind: proto::action_selection::Kind,
+    slot: usize,
+    current: &[u64],
+    owner: &mut SeatSelection,
+    control_groups: &mut SeatControlGroups,
+) -> Result<CheckedAction, Failure> {
+    use proto::action_selection::Kind;
+
+    let sim = context.sim;
+    match kind {
+        Kind::GroupAssign | Kind::GroupAdd => {
+            let entity_ids = if kind == Kind::GroupAssign {
+                control_groups.assign(slot, current.iter().copied());
+                current.to_vec()
+            } else {
+                // Add has no keyboard binding: assign the slot's existing
+                // members plus the selection.
+                control_groups.add(slot, current.iter().copied());
+                control_groups.group(slot).to_vec()
+            };
+            let group = raw_group_for_slot(slot).expect("the slot is inside 0..9");
+            Ok(CheckedAction {
+                action: action.clone(),
+                units: current.to_vec(),
+                commands: vec![Command::AssignControlGroup { group, entity_ids }],
+                no_commands_ok: false,
+            })
+        }
+        Kind::GroupRecall | Kind::GroupRecallAdditive => {
+            let members = control_groups.members(sim, control, slot);
+            let effects = seat_selection::resolve_selection_mutation_for(
+                sim,
+                Some(context.rules),
+                current.to_vec(),
+                None,
+                false,
+                false,
+                Some(context.house),
+                Some(control),
+                &SelectionMutation {
+                    clear: kind == Kind::GroupRecall,
+                    select: members.clone(),
+                    ..Default::default()
+                },
+            );
+            owner.replace_for(sim, context.house, control, effects.ordered);
+            Ok(CheckedAction {
+                action: action.clone(),
+                units: members,
+                commands: Vec::new(),
+                no_commands_ok: true,
+            })
+        }
+        _ => unreachable!("only the control-group kinds reach here"),
+    }
 }
 
 /// `ActionDiplomacy` (RFC 0002 section 8, "House and session actions"): the
@@ -1141,6 +1313,18 @@ mod tests {
     }
 
     /// The seat's house, its starting MCV and that MCV's cell.
+    fn group_action(id: u32, kind: proto::action_selection::Kind, slot: u32) -> proto::Action {
+        proto::Action {
+            action_id: id,
+            action: Some(proto::action::Action::Selection(proto::ActionSelection {
+                kind: kind as i32,
+                unit_tags: Vec::new(),
+                additive: false,
+                group: slot,
+            })),
+        }
+    }
+
     fn seat_state(scenario: &HeadlessScenario) -> (InternedId, u64, (u16, u16)) {
         let sim = scenario.sim();
         let house = *sim.houses().order().first().expect("a seat house");
@@ -1830,6 +2014,7 @@ mod tests {
                 kind: kind as i32,
                 unit_tags: tags.to_vec(),
                 additive,
+                group: 0,
             })),
         }
     }
@@ -1848,6 +2033,7 @@ mod tests {
                 .map(|entity| entity.stable_id())
                 .expect("the seat starts with another unit");
             let mut selection = SeatSelection::default();
+            let mut groups = SeatControlGroups::default();
             use crate::raw::click;
             selection.replace_for(
                 scenario.sim(),
@@ -1861,17 +2047,13 @@ mod tests {
                 &scenario,
                 0,
                 &[
-                    selection_action(
-                        1,
-                        proto::action_selection::Kind::Tags,
-                        &[second],
-                        false,
-                    ),
+                    selection_action(1, proto::action_selection::Kind::Tags, &[second], false),
                     invalid,
                 ],
                 0,
                 false,
                 &mut selection,
+                &mut groups,
             )
             .expect_err("the invalid row rejects the batch");
             assert_eq!(
@@ -1885,17 +2067,13 @@ mod tests {
                 &scenario,
                 0,
                 &[
-                    selection_action(
-                        3,
-                        proto::action_selection::Kind::Tags,
-                        &[second],
-                        false,
-                    ),
+                    selection_action(3, proto::action_selection::Kind::Tags, &[second], false),
                     cheer(4),
                 ],
                 usize::MAX,
                 false,
                 &mut selection,
+                &mut groups,
             )
             .expect_err("the batch exceeds the frame");
             assert_eq!(
@@ -1904,6 +2082,138 @@ mod tests {
             );
             assert_eq!(selection.ordered(), before);
         });
+    }
+
+    #[test]
+    #[ignore = "requires the retail install: set RA2_DIR to the game folder"]
+    fn offline_control_groups_write_the_clients_native_assignment() {
+        fixture::on_game_stack(|| {
+            let mut scenario = fixture::alamo();
+            let (house, mcv, _) = seat_state(&scenario);
+            let second = scenario
+                .sim()
+                .entities()
+                .values_sorted()
+                .find(|entity| entity.owner() == house && entity.stable_id() != mcv)
+                .map(|entity| entity.stable_id())
+                .expect("the seat starts with another unit");
+            let mut selection = SeatSelection::default();
+            let mut groups = SeatControlGroups::default();
+            use proto::action_selection::Kind;
+            let checked = check_actions_with_options(
+                &scenario,
+                0,
+                &[
+                    selection_action(1, Kind::Tags, &[mcv], false),
+                    group_action(2, Kind::GroupAssign, 3),
+                ],
+                0,
+                false,
+                &mut selection,
+                &mut groups,
+            )
+            .expect("the seat may group its own object");
+            // Slot3 is raw group 2, the client's Ctrl+3 (digit0 is raw9).
+            assert!(matches!(
+                checked[1].commands.as_slice(),
+                [Command::AssignControlGroup { group: 2, entity_ids }]
+                    if entity_ids == &[mcv]
+            ));
+            run_commands(&mut scenario, house, &checked[1].commands);
+            // Recruit6EAA90 and trigger action 84 read this same +214.
+            assert_eq!(
+                scenario.sim().entities().get(mcv).unwrap().object_group(),
+                2
+            );
+            assert_eq!(scenario.sim().projected_control_groups()[3], [mcv]);
+
+            let added = check_actions_with_options(
+                &scenario,
+                0,
+                &[
+                    selection_action(3, Kind::Tags, &[second], false),
+                    group_action(4, Kind::GroupAdd, 3),
+                ],
+                0,
+                false,
+                &mut selection,
+                &mut groups,
+            )
+            .expect("add is an assign of the slot plus the selection");
+            let mut expected = vec![mcv, second];
+            expected.sort_unstable();
+            assert!(matches!(
+                added[1].commands.as_slice(),
+                [Command::AssignControlGroup { group: 2, entity_ids }]
+                    if entity_ids == &expected
+            ));
+            run_commands(&mut scenario, house, &added[1].commands);
+            assert_eq!(scenario.sim().projected_control_groups()[3], expected);
+
+            let recalled = check_actions_with_options(
+                &scenario,
+                0,
+                &[
+                    selection_action(5, Kind::Tags, &[second], false),
+                    group_action(6, Kind::GroupRecallAdditive, 3),
+                    group_action(7, Kind::GroupRecall, 3),
+                ],
+                0,
+                false,
+                &mut selection,
+                &mut groups,
+            )
+            .expect("recall reads the simulation projection");
+            assert!(recalled.iter().all(|checked| checked.commands.is_empty()));
+            let mut selected = selection.ordered().to_vec();
+            selected.sort_unstable();
+            assert_eq!(selected, expected);
+
+            let before = scenario.sim().projected_control_groups()[3].clone();
+            let refused = check_actions_with_options(
+                &scenario,
+                0,
+                &[
+                    selection_action(8, Kind::Tags, &[mcv], false),
+                    group_action(9, Kind::GroupAssign, 3),
+                    group_action(10, Kind::GroupAssign, 10),
+                ],
+                0,
+                false,
+                &mut selection,
+                &mut groups,
+            )
+            .expect_err("the slot is outside the groups");
+            assert_eq!(
+                refused[1].code,
+                proto::ActionResultCode::ActionResultBatchRejected as i32
+            );
+            assert_eq!(
+                refused[2].code,
+                proto::ActionResultCode::ActionResultInvalidArgument as i32
+            );
+            assert_eq!(
+                scenario.sim().projected_control_groups()[3],
+                before,
+                "a refused batch commits no command"
+            );
+        });
+    }
+
+    /// Run an action's commands through the frame route the session uses.
+    fn run_commands(scenario: &mut HeadlessScenario, owner: InternedId, commands: &[Command]) {
+        let mut due = scenario.runtime.simulation.take_due_commands();
+        let tick = scenario.sim().session().tick() + 1;
+        due.extend(
+            commands
+                .iter()
+                .cloned()
+                .map(|payload| CommandEnvelope::new(owner, tick, payload)),
+        );
+        scenario
+            .runtime
+            .advance_frame_for_tooling(&due, SIM_TICK_MS)
+            .expect("the frame finishes");
     }
 
     #[test]
@@ -1920,6 +2230,7 @@ mod tests {
                 .map(|entity| entity.stable_id())
                 .expect("the seat starts with another unit");
             let mut selection = SeatSelection::default();
+            let mut groups = SeatControlGroups::default();
             let first = check_actions_with_options(
                 &scenario,
                 0,
@@ -1932,6 +2243,7 @@ mod tests {
                 0,
                 false,
                 &mut selection,
+                &mut groups,
             )
             .expect("the tags are the seat's");
             assert!(first[0].commands.is_empty(), "selection is never a command");
@@ -1948,6 +2260,7 @@ mod tests {
                 0,
                 false,
                 &mut selection,
+                &mut groups,
             )
             .expect("the tags are the seat's");
             assert!(added[0].commands.is_empty());
@@ -1962,6 +2275,7 @@ mod tests {
         fixture::on_game_stack(|| {
             let scenario = fixture::alamo();
             let mut selection = SeatSelection::default();
+            let mut groups = SeatControlGroups::default();
             check_actions_with_options(
                 &scenario,
                 0,
@@ -1974,6 +2288,7 @@ mod tests {
                 0,
                 false,
                 &mut selection,
+                &mut groups,
             )
             .expect("object navigation is admitted");
             assert_eq!(selection.ordered().len(), 1);
@@ -1989,6 +2304,7 @@ mod tests {
                 0,
                 false,
                 &mut selection,
+                &mut groups,
             )
             .expect("type select is admitted");
         });
@@ -2013,8 +2329,17 @@ mod tests {
                 .units(&[second])
                 .proto();
             let mut selection = SeatSelection::default();
-            check_actions_with_options(&scenario, 0, &[first, last], 0, true, &mut selection)
-                .expect("both orders are admitted");
+            let mut groups = SeatControlGroups::default();
+            check_actions_with_options(
+                &scenario,
+                0,
+                &[first, last],
+                0,
+                true,
+                &mut selection,
+                &mut groups,
+            )
+            .expect("both orders are admitted");
             assert_eq!(selection.ordered(), &[second]);
             let without = check_actions_with_options(
                 &scenario,
@@ -2023,6 +2348,7 @@ mod tests {
                 0,
                 false,
                 &mut selection,
+                &mut groups,
             )
             .expect("the order is admitted");
             assert_eq!(
