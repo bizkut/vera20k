@@ -3,83 +3,32 @@
 //! Extracted from sidebar/mod.rs for file-size limits.
 
 use crate::sim::intern::InternedId;
-use crate::sim::production::{
-    BuildOption, CameoDrawState, PRODUCTION_STEPS, ProductionCategory, QueueItemView,
-    ReadyBuildingView,
-};
+use crate::sim::production::{BuildOption, ProductionCategory, QueueItemView, ReadyBuildingView};
 use crate::sim::superweapon::SuperWeaponView;
 use crate::util::lookup_hash::LookupMap;
 
-use super::cameo_order::{CameoId, CameoRequestState, CameoStrips};
 use super::gadget_flash::SidebarGadgetState;
+use crate::sim::seat_sidebar::SidebarTab;
+use crate::sim::seat_sidebar::cameo_order::{CameoId, CameoStrips};
 
-/// Read-only drawing inputs from one retained cameo's Factory link and pending
-/// request/clock. The same Factory can appear on multiple cameos after a rearm;
-/// queue badges still use the separate House/type count.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct CameoFactoryStatus {
-    pub(crate) type_id: InternedId,
-    pub(crate) progress: u16,
-    pub(crate) is_ready: bool,
-    pub(crate) is_building: bool,
-    pub(crate) is_on_hold: bool,
-}
+#[cfg(test)]
+use crate::sim::seat_sidebar::CameoFactoryStatus;
+#[cfg(test)]
+pub(crate) use crate::sim::seat_sidebar::ObjectCameoDrawInputs;
 
-/// One retained object cameo's live inputs to `StripClass::Draw @ 0x006A9540`,
-/// gathered by the app's sidebar projection for every drawn frame.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct ObjectCameoDrawInputs {
-    /// A live Factory link, which clears the unavailable overlay (Draw6A98D3).
-    pub(crate) linked: bool,
-    /// The retained strip's request word for this entry.
-    pub(crate) request: Option<CameoRequestState>,
-    /// Draw's own `FindFactory(1, 1, 1)`, `CanBuild(type, 0, 0)` and
-    /// `CheckBuildLimit` answers.
-    pub(crate) draw: CameoDrawState,
-    /// Draw6A978C: another BuildingType entry of this strip is pending or
-    /// producing.
-    pub(crate) strip_blocks: bool,
-    /// The linked Factory's or pending request's stage, Ready and Hold.
-    pub(crate) status: Option<CameoFactoryStatus>,
-    /// The armed building placement names this type.
-    pub(crate) armed: bool,
-    /// The House's primary Factory for this type's kind holds this type,
-    /// finished or not: `StripClass::Draw` fetches it with BuildCat 0
-    /// (`0x006A9C52..0x006A9C67`,
-    /// [`primary_factory_category`](crate::sim::production::primary_factory_category))
-    /// and compares its product (`Factory+0x58`) with the entry's type
-    /// (`0x006A9CB0..0x006A9CC3`) before drawing a count of one. The cameo's
-    /// own Factory link plays no part.
-    pub(crate) primary_holds_type: bool,
-}
-
-/// The one rule for a retained object cameo's drawn state: the unavailable
-/// overlay, the build-limit gate a press reads, the clock, Ready, Hold and the
-/// armed placement. The view builder only lays entries out; rebuilt views and
-/// every later frame take these fields from here.
-/// Executed controls: tools/sidebar_oracle/draw_availability.json and
-/// factory_sale_sidebar.json.
+/// The one rule for a retained object cameo's drawn state (`StripClass::Draw
+/// @ 0x006A9540`), from the core owner; this only writes the view fields.
+#[cfg(test)]
 pub(crate) fn draw_object_cameo(item: &mut SidebarItem, inputs: &ObjectCameoDrawInputs) {
-    // Request2 darkens even an Infantry/Vehicle source until its Factory
-    // arrives. A live link still overrides.
-    item.enabled = inputs.linked
-        || inputs.request == Some(CameoRequestState::Started)
-        || (inputs.request.is_none() && inputs.draw.enabled && !inputs.strip_blocks);
-    item.at_build_limit = inputs.draw.at_build_limit;
-    // StripDraw6A9812/6A9822/6A985D reads the linked Factory, even when that
-    // Factory holds another type. Hold6A9E9C requires rate0 or suspension; a
-    // cash stall retains its running rate and displays a frozen clock.
-    let status = inputs.status.as_ref();
-    item.progress = status
-        .map_or(0.0, |status| {
-            f32::from(status.progress) / f32::from(PRODUCTION_STEPS)
-        })
-        .clamp(0.0, 1.0);
-    item.is_ready = status.is_some_and(|status| status.is_ready);
-    item.is_building_this_type = status.is_some_and(|status| status.is_building);
-    item.is_held_this_type = inputs.primary_holds_type;
-    item.is_on_hold = status.is_some_and(|status| status.is_on_hold);
-    item.is_armed = item.is_ready && inputs.armed;
+    let state = crate::sim::seat_sidebar::draw_object_cameo(inputs);
+    item.enabled = state.enabled;
+    item.at_build_limit = state.at_build_limit;
+    item.progress = state.progress;
+    item.is_ready = state.is_ready;
+    item.is_building_this_type = state.is_building_this_type;
+    item.is_held_this_type = state.is_held_this_type;
+    item.is_on_hold = state.is_on_hold;
+    item.is_armed = state.is_armed;
 }
 
 /// The armed targeting selection as the sidebar consumes it (F06): exactly
@@ -111,7 +60,7 @@ impl ArmedSidebarEntry {
 }
 use super::{
     Rect, SidebarAction, SidebarChromeLayoutSpec, SidebarFrame, SidebarItem, SidebarPart,
-    SidebarScrollButton, SidebarTab, SidebarTabButton, SidebarToggleButton, SidebarView,
+    SidebarScrollButton, SidebarTabButton, SidebarToggleButton, SidebarView,
     compute_layout_with_spec,
 };
 
@@ -387,7 +336,7 @@ fn strip_entries<'a>(
 
 /// One strip's whole retained order as cameos, for a page overlay that lists
 /// every entry itself (the browser's touch HUD). Rects are unplaced; the
-/// caller writes their drawn state (`SidebarModel::apply_cameo_draw_state`).
+/// caller writes their drawn state (`SeatSidebar::apply_cameo_draw_state`).
 #[cfg_attr(
     not(any(
         target_os = "android",
@@ -824,9 +773,10 @@ mod tests {
     #[test]
     fn retained_sale_cameos_match_executed_native_draw_decisions() {
         use super::{
-            CameoDrawState, CameoFactoryStatus, ObjectCameoDrawInputs, PRODUCTION_STEPS,
-            SidebarGadgetState, SidebarTab, build_sidebar_view, draw_object_cameo,
+            CameoFactoryStatus, ObjectCameoDrawInputs, SidebarGadgetState, SidebarTab,
+            build_sidebar_view, draw_object_cameo,
         };
+        use crate::sim::production::{CameoDrawState, PRODUCTION_STEPS};
 
         let native: serde_json::Value = serde_json::from_str(crate::test_fixture::text(
             "tools/sidebar_oracle/factory_sale_sidebar.json",

@@ -495,7 +495,7 @@ pub(super) fn resume_player_file(
     let mut input = crate::app::input::state::MatchInputState::new(Default::default());
     let mut gadgets = Default::default();
     loaded.local_view.commit_into(&mut input, &mut gadgets);
-    let tab = crate::app::sidebar_projection::loaded_active_tab(presented.sidebar_order.as_ref());
+    let tab = crate::sim::seat_sidebar::loaded_active_tab(presented.sidebar_order.as_ref());
     let mut sidebar = crate::app::sidebar_projection::SidebarProjectionState::default();
     sidebar.model.restore_order(presented.sidebar_order);
     let terrain = runtime.simulation.resolved_terrain().unwrap();

@@ -1,22 +1,24 @@
 //! Production rules/admission -> retained strip -> displayed/clicked identity.
 //! Native ordering goldens are separate from the bounded admission fixture.
+use crate::sim::seat_sidebar::SidebarTab;
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
 use serde_json::Value;
 
-use super::sidebar_projection::{SidebarModel, SidebarProjectionState, cameo_candidates};
+use super::sidebar_projection::SidebarProjectionState;
 use crate::assets::csf_file::{CsfFile, test_csf};
 use crate::rules::ruleset::RuleSet;
 use crate::sim::house_state::HouseState;
 use crate::sim::intern::InternedId;
 use crate::sim::production::{BuildOption, all_build_options_for_owner};
+use crate::sim::seat_sidebar::cameo_candidates;
+use crate::sim::seat_sidebar::cameo_order::{CameoId, CameoReconcile};
 use crate::sim::world::{LifecycleOutput, Simulation};
-use crate::ui::sidebar::cameo_order::{Cameo, CameoId, CameoReconcile};
 use crate::ui::sidebar::gadget_flash::SidebarGadgetState;
 use crate::ui::sidebar::{
-    ArmedSidebarEntry, SidebarAction, SidebarChromeLayoutSpec, SidebarTab, SidebarView,
+    ArmedSidebarEntry, SidebarAction, SidebarChromeLayoutSpec, SidebarView,
     build_sidebar_view_with_spec, hit_test_item,
 };
 use crate::util::save_codec;
@@ -32,34 +34,6 @@ fn frame_for(
     sim.session_mut_for_test()
         .set_current_house_for_test(Some(owner));
     crate::app::presentation::frame::PresentationFrame::of_test(&sim, rules)
-}
-
-impl SidebarModel {
-    /// Strip/projection fixtures below supply their admitted identities;
-    /// real Building admission is exercised separately through production.
-    pub(super) fn reconcile_fixture(
-        &mut self,
-        owner: InternedId,
-        candidates: &[Cameo],
-        rows: usize,
-        ares: bool,
-    ) -> CameoReconcile {
-        let additions: Vec<_> = candidates
-            .iter()
-            .filter_map(|item| match item.id {
-                CameoId::Object(id) if item.available => Some(id),
-                _ => None,
-            })
-            .collect();
-        for &type_id in &additions {
-            self.apply_lifecycle_output(
-                &LifecycleOutput::SidebarConstructionOption { owner, type_id },
-                Some(owner),
-                ares,
-            );
-        }
-        self.reconcile_cameos(owner, candidates, rows, &additions, ares)
-    }
 }
 
 fn world(rules: &RuleSet, factories: &[&str]) -> (Simulation, InternedId) {
@@ -337,7 +311,9 @@ fn trigger_cameo_flash_reaches_view_and_survives_projection_save_lifecycle() {
         .collect();
     let candidates = cameo_candidates(&sim, &rules, Some(&csf), owner, &options, &[]);
     let mut projection = SidebarProjectionState::default();
-    projection.model.reconcile_fixture(owner, &candidates, 3, false);
+    projection
+        .model
+        .reconcile_fixture(owner, &candidates, 3, false);
     let control = &native["flash_controls"][0];
     let requested = rules.object("HTNK").unwrap();
     projection.model.flash_cameo(
@@ -350,10 +326,14 @@ fn trigger_cameo_flash_reaches_view_and_survives_projection_save_lifecycle() {
         sim.interner(),
         &rules,
     );
-    projection.model.set_cameo_frame(control["frame"].as_i64().unwrap() as i32);
+    projection
+        .model
+        .set_cameo_frame(control["frame"].as_i64().unwrap() as i32);
     // Projection key refresh must not clobber entry+88. Native's numeric-only
     // index collision flashes ORCA rather than the requested HTNK.
-    projection.model.reconcile_fixture(owner, &candidates, 3, false);
+    projection
+        .model
+        .reconcile_fixture(owner, &candidates, 3, false);
     let vehicle_view = view(&sim, &options, &projection, SidebarTab::Vehicle, 600.);
     assert_eq!(
         vehicle_view
@@ -368,7 +348,7 @@ fn trigger_cameo_flash_reaches_view_and_survives_projection_save_lifecycle() {
     let bytes = save_codec::serialize(&saved).unwrap();
     let saved: crate::sim::snapshot::SavedSidebarOrder = save_codec::deserialize(&bytes).unwrap();
     let restored =
-        super::sidebar_projection::prepare_saved_order(Some(saved.clone()), &sim, &rules).unwrap();
+        crate::sim::seat_sidebar::prepare_saved_order(Some(saved.clone()), &sim, &rules).unwrap();
     let mut loaded = SidebarProjectionState::default();
     loaded.model.restore_order(restored);
     loaded.model.set_cameo_frame(123);
@@ -445,7 +425,9 @@ fn original_post_removal_scroll_reaches_view_and_hit_test() {
         .collect();
     let mut candidates = cameo_candidates(&sim, &rules, Some(&csf), owner, &options, &[]);
     let mut projection = SidebarProjectionState::default();
-    projection.model.reconcile_fixture(owner, &candidates, 3, false);
+    projection
+        .model
+        .reconcile_fixture(owner, &candidates, 3, false);
     projection.model.set_scroll_row(SidebarTab::Vehicle, 1);
     for candidate in &mut candidates {
         let CameoId::Object(id) = candidate.id else {
@@ -462,7 +444,9 @@ fn original_post_removal_scroll_reaches_view_and_hit_test() {
         Some(owner),
         false,
     );
-    projection.model.reconcile_fixture(owner, &candidates, 3, false);
+    projection
+        .model
+        .reconcile_fixture(owner, &candidates, 3, false);
     let view = view(&sim, &options, &projection, SidebarTab::Vehicle, 430.);
     assert_eq!(view.layout.side2_tile_count, 3);
     assert_eq!(
@@ -552,13 +536,15 @@ fn native_order_reaches_localized_views_scrolling_and_click_identity() {
     let mut projection = SidebarProjectionState::default();
     assert!(
         !projection
-            .model.reconcile_fixture(owner, &candidates, 3, false)
+            .model
+            .reconcile_fixture(owner, &candidates, 3, false)
             .build_inserted(),
         "scenario seeding is silent"
     );
     assert!(
         !projection
-            .model.reconcile_fixture(owner, &candidates, 3, false)
+            .model
+            .reconcile_fixture(owner, &candidates, 3, false)
             .build_inserted(),
         "retained identities are not insertions"
     );
@@ -632,12 +618,14 @@ fn only_an_accepted_new_object_in_the_same_house_announces_construction_options(
         let mut projection = SidebarProjectionState::default();
         assert!(
             !projection
-                .model.reconcile_fixture(owner, &initial, 3, false)
+                .model
+                .reconcile_fixture(owner, &initial, 3, false)
                 .build_inserted()
         );
         assert!(
             !projection
-                .model.reconcile_fixture(owner, &candidates, 3, false)
+                .model
+                .reconcile_fixture(owner, &candidates, 3, false)
                 .build_inserted(),
             "a refresh does not add ordinary entries without a House pass"
         );
@@ -648,12 +636,14 @@ fn only_an_accepted_new_object_in_the_same_house_announces_construction_options(
         );
         assert!(
             projection
-                .model.reconcile_fixture(owner, &candidates, 3, false)
+                .model
+                .reconcile_fixture(owner, &candidates, 3, false)
                 .build_inserted()
         );
         assert!(
             !projection
-                .model.reconcile_fixture(owner, &candidates, 3, false)
+                .model
+                .reconcile_fixture(owner, &candidates, 3, false)
                 .build_inserted()
         );
         projection.model.apply_lifecycle_output(
@@ -663,7 +653,8 @@ fn only_an_accepted_new_object_in_the_same_house_announces_construction_options(
         );
         assert!(
             !projection
-                .model.reconcile_fixture(owner, &initial, 3, false)
+                .model
+                .reconcile_fixture(owner, &initial, 3, false)
                 .build_inserted(),
             "removal is silent"
         );
@@ -674,14 +665,16 @@ fn only_an_accepted_new_object_in_the_same_house_announces_construction_options(
         );
         assert!(
             projection
-                .model.reconcile_fixture(owner, &candidates, 3, false)
+                .model
+                .reconcile_fixture(owner, &candidates, 3, false)
                 .build_inserted(),
             "a later accepted reinsertion announces again"
         );
         let other = sim.interner().get("TESTBUILD").unwrap();
         assert!(
             !projection
-                .model.reconcile_fixture(other, &candidates, 3, false)
+                .model
+                .reconcile_fixture(other, &candidates, 3, false)
                 .build_inserted(),
             "local-house replacement seeds silently"
         );
@@ -723,7 +716,9 @@ fn building_production_darkens_other_cameos_until_cancelled() {
         let options = all_build_options_for_owner(&sim, &rules, "Americans");
         let candidates = cameo_candidates(&sim, &rules, None, owner, &options, &[]);
         let mut projection = SidebarProjectionState::default();
-        projection.model.reconcile_fixture(owner, &candidates, 12, false);
+        projection
+            .model
+            .reconcile_fixture(owner, &candidates, 12, false);
         let drawn = view(&sim, &options, &projection, SidebarTab::Building, 1200.0);
         projection.replace_view(Some(drawn));
         assert!(
@@ -738,7 +733,9 @@ fn building_production_darkens_other_cameos_until_cancelled() {
             .is_ok()
         );
         for output in sim.take_lifecycle_outputs_for_test() {
-            projection.model.apply_lifecycle_output(&output, Some(owner), ares_way);
+            projection
+                .model
+                .apply_lifecycle_output(&output, Some(owner), ares_way);
         }
         projection.model.reconcile_factory_links(&sim, owner);
         projection.refresh_cameo_draw_state(
@@ -817,7 +814,9 @@ fn building_production_darkens_other_cameos_until_cancelled() {
                 )
                 .unwrap();
             for output in &frame.lifecycle_outputs {
-                projection.model.apply_lifecycle_output(output, Some(owner), ares_way);
+                projection
+                    .model
+                    .apply_lifecycle_output(output, Some(owner), ares_way);
             }
             projection.refresh_cameo_draw_state(
                 &sim,
@@ -859,7 +858,9 @@ fn building_production_darkens_other_cameos_until_cancelled() {
             &mut crate::sim::world::FrameEffects::default(),
         ));
         for output in sim.take_lifecycle_outputs_for_test() {
-            projection.model.apply_lifecycle_output(&output, Some(owner), ares_way);
+            projection
+                .model
+                .apply_lifecycle_output(&output, Some(owner), ares_way);
         }
         projection.model.reconcile_factory_links(&sim, owner);
         projection.refresh_cameo_draw_state(
@@ -923,7 +924,9 @@ fn busy_strip_draw_matches_native_pending_and_linked_controls() {
             let options = all_build_options_for_owner(&sim, &rules, "Americans");
             let candidates = cameo_candidates(&sim, &rules, None, owner, &options, &[]);
             let mut projection = SidebarProjectionState::default();
-            projection.model.reconcile_fixture(owner, &candidates, 12, false);
+            projection
+                .model
+                .reconcile_fixture(owner, &candidates, 12, false);
             let source = control["source"].as_str().unwrap();
             if state == "idle" {
                 // A scripted future order must not lock today's strip. The
@@ -960,27 +963,31 @@ fn busy_strip_draw_matches_native_pending_and_linked_controls() {
                 let category =
                     crate::sim::production::category_for_object(rules.object(source).unwrap());
                 let type_id = sim.interner().get(source).unwrap();
-                let click = crate::app::input::sidebar_eva::cameo_click(
+                let click = crate::sim::seat_sidebar::click::cameo_click(
                     &[],
                     category,
                     Some(type_id),
                     None,
                     projection.model.cameo_request(type_id),
-                    crate::app::input::sidebar_eva::CameoPress::Left,
+                    crate::sim::seat_sidebar::click::CameoPress::Left,
                     false,
                 );
-                projection.model.record_cameo_click(&sim, &rules, owner, type_id, click);
+                projection
+                    .model
+                    .record_cameo_click(&sim, &rules, owner, type_id, click);
                 if state == "pending_hold" {
-                    let click = crate::app::input::sidebar_eva::cameo_click(
+                    let click = crate::sim::seat_sidebar::click::cameo_click(
                         &[],
                         category,
                         Some(type_id),
                         None,
                         projection.model.cameo_request(type_id),
-                        crate::app::input::sidebar_eva::CameoPress::Right { shift: false },
+                        crate::sim::seat_sidebar::click::CameoPress::Right { shift: false },
                         false,
                     );
-                    projection.model.record_cameo_click(&sim, &rules, owner, type_id, click);
+                    projection
+                        .model
+                        .record_cameo_click(&sim, &rules, owner, type_id, click);
                 }
             } else if state == "building" {
                 assert!(
@@ -997,7 +1004,9 @@ fn busy_strip_draw_matches_native_pending_and_linked_controls() {
                 );
             }
             for output in sim.take_lifecycle_outputs_for_test() {
-                projection.model.apply_lifecycle_output(&output, Some(owner), ares_way);
+                projection
+                    .model
+                    .apply_lifecycle_output(&output, Some(owner), ares_way);
             }
             projection.model.reconcile_factory_links(&sim, owner);
             let tab = SidebarTab::all()[control["tab"].as_u64().unwrap() as usize];
@@ -1069,7 +1078,9 @@ fn a_retained_cameo_darkens_on_the_frame_its_restriction_appears() {
     let options = all_build_options_for_owner(&sim, &rules, "Americans");
     let candidates = cameo_candidates(&sim, &rules, None, owner, &options, &[]);
     let mut projection = SidebarProjectionState::default();
-    projection.model.reconcile_fixture(owner, &candidates, 12, false);
+    projection
+        .model
+        .reconcile_fixture(owner, &candidates, 12, false);
     // Retail `BuildLimit=1` types on both factory kinds: the Chronosphere on
     // the Buildings factory and Tanya on the house's Infantry factory.
     let drawn_state = |projection: &SidebarProjectionState, type_id: &str| {
@@ -1135,7 +1146,8 @@ fn retail_rules_admission_and_csf_names_keep_the_same_identity_in_every_view() {
     let mut projection = SidebarProjectionState::default();
     assert!(
         !projection
-            .model.reconcile_fixture(owner, &candidates, 3, false)
+            .model
+            .reconcile_fixture(owner, &candidates, 3, false)
             .build_inserted()
     );
     let visible: HashSet<_> = options
@@ -1196,9 +1208,12 @@ fn superweapon_retained_cameo_keeps_identity_through_hold_and_recovery() {
     ) -> (crate::ui::sidebar::SidebarItem, CameoReconcile) {
         let sw_views = superweapon_views_for_owner(sim, rules, &owner);
         let candidates = cameo_candidates(sim, rules, None, owner, &[], &sw_views);
-        let change = projection.model.reconcile_cameos(owner, &candidates, 3, &[], false);
+        let change = projection
+            .model
+            .reconcile_cameos(owner, &candidates, 3, &[], false);
         let ids: Vec<_> = projection
-            .model.cameo_strips()
+            .model
+            .cameo_strips()
             .items(SidebarTab::Defense)
             .iter()
             .map(|entry| entry.id)
@@ -1234,7 +1249,7 @@ fn superweapon_retained_cameo_keeps_identity_through_hold_and_recovery() {
         // The per-frame receiver must restore the live Super display without
         // rebuilding membership; drain transitions use this same receiver.
         sidebar.items[0].super_weapon_display = None;
-        projection.model.apply_cameo_draw_state(
+        projection.apply_cameo_states(
             &mut sidebar,
             sim,
             &frame_for(sim, rules, owner),

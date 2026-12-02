@@ -1,7 +1,7 @@
 # Machine API protocol
 
 How a program plays VERA20k without the window: the wire, the roles, the match's statuses and
-every request of protocol version 0.12. The design and its later phases are
+every request of protocol version 0.13. The design and its later phases are
 [RFC 0002](../rfcs/0002-machine-api-and-rl-environment.md); the messages are
 [`api/proto/vera20k_api/api.proto`](../../api/proto/vera20k_api/api.proto) and
 [`raw.proto`](../../api/proto/vera20k_api/raw.proto), whose comments describe each field. A
@@ -366,6 +366,29 @@ that enables Repair, Sell or Power clears the seat's selection as the game does.
 placement, building placement, superweapon targeting and the cursor clicks in those modes are
 the phase 6 spatial actions; beacons stay with the client's out-of-band owner.
 
+`sidebar_tab`, `sidebar_scroll` and `cameo_click` are the sidebar's own input (RFC 0002
+section 12), moved to `sim::seat_sidebar`. Each API seat keeps its own active tab, scroll rows
+and retained cameo strip; `sidebar_tab` runs the strip's `HasEntries` gate and does nothing for
+an empty tab, `sidebar_scroll` queues rows (positive down) that move one per frame, and
+`cameo_click` presses cameo `index` of `tab` with the game's own `SelectClass::Action
+0x006AAD00`; `index` addresses the whole retained strip, because scroll is presentation
+only for an API seat. Left builds, resumes, arms a ready building or places a finished mobile; right
+holds the running build and then cancels, as the mouse. The commands are the windowed client's
+native records — PRODUCE (event 14), SUSPEND (15), ABANDON (16/46) and PLACE11 — built by the
+same `encoded_production_command` and click owner the client uses. A press with no event (build
+limit, an unlinked cameo, a refused structure strip) answers success with no command. API seats
+use native click defaults: VERA's ShiftQueue modifiers are not exposed yet. `Observation.ui`
+carries `sidebar` with the active tab, scroll row, and each strip's cameos in game order with
+type, enabled, build limit, progress, queued count, building, held, ready and armed. It is
+absent for a whole-map reader, an observer and replay playback, whose strips are not recorded.
+Residuals: (1) a headless seat also visits a factory its retained strip has no cameo for, after
+the strip's own entries, so a raw semantic production ordered before the cameo reconciles (or
+after it is gone) still yields its unit or ready building; frequency follows raw orders against
+the strip's membership. The windowed client never takes this fallback, and raw rows do not use
+the sidebar, so it is kept until raw orders consult the seat strip at issue. (2) `cameo_click`'s
+index is the whole strip's; API seats have no visible window, so scroll changes presentation
+only. (3) VERA's ShiftQueue click modifiers are not exposed.
+
 `ObservationRaw.control_groups` reports a live seat's ten slots, each with its live members in
 the team walk's order. An offline seat reads the simulation's keyboard projection; a lockstep
 seat reads its own list. It is empty for a whole-map reader and an observer. During replay
@@ -554,14 +577,16 @@ ends. The windowed game writes the same file for a match it plays, and `vera20k
   delivered).
 
 The raw-seat track captures the phase 5 selection, control-group, order-mode and plan actions as
-interface entries; the camera, the sidebar and spatial labels await later chains. Windowed-player opt-in
+interface entries; the camera and spatial labels await later chains. Windowed-player opt-in
 recording (E12) is not built.
 
 ## Changing the protocol
 
 Field numbers and enum values never change meaning. A later version adds fields, enum values and
 request kinds; the numbers of the kinds the RFC plans are reserved in `Request` and `Response`
-now. A server answers a kind it does not know with `Response.error`. Version 0.12 adds the `plan` action (`ActionRawPlan` and its nodes) and the
+now. A server answers a kind it does not know with `Response.error`. Version 0.13 adds the sidebar: `ActionSidebarTab`, `ActionSidebarScroll`, `ActionCameoClick`,
+and `Observation.ui` (`ObservationUI.sidebar`) with each strip's cameo order and per-cameo
+state. Version 0.12 adds the `plan` action (`ActionRawPlan` and its nodes) and the
 `mode` action (`ActionToggleMode`): order-mode state in the core seat interface, and Planning
 Mode's append, loop, delete and commit. Version 0.11 adds the
 `selection` action's `KIND_GROUP_*` kinds with their `group` slot and

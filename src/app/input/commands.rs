@@ -32,7 +32,7 @@ fn intern_in_sim(sim_runtime: &mut SimHost, s: &str) -> InternedId {
 
 /// Queue `repeat` builds of `type_id` as `repeat` ordinary PRODUCE events.
 ///
-/// `repeat` comes from [`crate::app::input::sidebar_eva::shift_queue_repeat`],
+/// `repeat` comes from [`crate::sim::seat_sidebar::click::shift_queue_repeat`],
 /// which reads the configured `[VERA] ShiftQueueCount=`; its default lives with
 /// the profile that owns the setting.
 ///
@@ -76,89 +76,6 @@ pub(crate) fn queue_build_by_type(
         owner,
         type_id,
         repeat.max(1)
-    );
-}
-
-pub(crate) fn suspend_build(
-    platform: &PlatformState,
-    renderer: &RendererState,
-    diag: &DiagnosticsState,
-    frontend: &FrontendState,
-    match_state: &mut MatchState,
-    process_assets: &ProcessAssets,
-    sfx_player: &mut Option<SfxPlayer>,
-    persistence: &PersistenceState,
-    type_id: &str,
-) {
-    let Some(owner) = preferred_command_owner(&match_state.sim_runtime) else {
-        return;
-    };
-    let record = match_state.sim_runtime.runtime().and_then(|runtime| {
-        let sim = &runtime.simulation;
-        sim.encode_production_record(
-            sim.interner().get(&owner)?,
-            crate::sim::command::ProductionEvent::Suspend,
-            sim.interner().get(type_id)?,
-            &runtime.resources.rules,
-        )
-    });
-    if let Some(record) = record {
-        schedule_command(
-            platform,
-            renderer,
-            diag,
-            frontend,
-            match_state,
-            process_assets,
-            sfx_player,
-            persistence,
-            &owner,
-            Command::SynchronizedRecord { record },
-        );
-    }
-    log::info!(
-        "Build hold command queued: owner={} type={} issue_frame=current",
-        owner,
-        type_id
-    );
-}
-
-pub(crate) fn cancel_build_by_type(
-    platform: &PlatformState,
-    renderer: &RendererState,
-    diag: &DiagnosticsState,
-    frontend: &FrontendState,
-    match_state: &mut MatchState,
-    process_assets: &ProcessAssets,
-    sfx_player: &mut Option<SfxPlayer>,
-    persistence: &PersistenceState,
-    type_id: &str,
-    all: bool,
-) {
-    let Some(owner) = preferred_command_owner(&match_state.sim_runtime) else {
-        return;
-    };
-    let type_interned = intern_in_sim(&mut match_state.sim_runtime, type_id);
-    schedule_command(
-        platform,
-        renderer,
-        diag,
-        frontend,
-        match_state,
-        process_assets,
-        sfx_player,
-        persistence,
-        &owner,
-        Command::CancelProductionByType {
-            type_id: type_interned,
-            all,
-        },
-    );
-    log::info!(
-        "Build cancel-by-type queued: owner={} type={} all={} issue_frame=current",
-        owner,
-        type_id,
-        all
     );
 }
 
@@ -646,7 +563,7 @@ pub(crate) fn place_ready_building_at_cell(
         // placement_render documents the Cell draw/admission boundary.
         crate::app::input::dispatch::push_local_eva(
             &mut match_state.match_audio,
-            crate::app::input::sidebar_eva::EVA_CANNOT_DEPLOY_HERE,
+            crate::sim::seat_sidebar::click::EVA_CANNOT_DEPLOY_HERE,
         );
         return;
     }

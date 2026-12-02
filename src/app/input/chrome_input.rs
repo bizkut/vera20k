@@ -41,6 +41,7 @@
 //!
 //! ## Dependency rules
 //! - Part of the app layer — may depend on everything.
+use crate::sim::seat_sidebar::SidebarTab;
 
 use vera20k_gui::{
     DialogId, Gui, InputEvent, InputResult, MouseButton as GuiButton, NodeId, NodeKind, Prop, Rect,
@@ -64,7 +65,7 @@ use crate::app::renderer_state::RendererState;
 use crate::audio::sfx::SfxPlayer;
 use crate::render::retained_hud::PICTURE;
 use crate::ui::game_screen::GameScreen;
-use crate::ui::sidebar::{self, SidebarAction, SidebarPart, SidebarTab, SidebarView};
+use crate::ui::sidebar::{self, SidebarAction, SidebarPart, SidebarView};
 
 /// gamemd sidebar button IDs (study §2.5 live-population table).
 pub(crate) const ID_TAB_BASE: u16 = 0x00CB; // tabs 0xCB..=0xCE, Kind 2 latch-ON
@@ -1381,7 +1382,7 @@ fn apply_result(state: &mut AppState, id: u16, right: bool) {
         ID_SCROLL_DOWN | ID_SCROLL_UP => {
             let presentation = &mut state.match_state.match_presentation;
             let queued = presentation.sidebar_projection.model.queue_scroll(
-                presentation.active_sidebar_tab,
+                presentation.sidebar_projection.model.active_tab(),
                 id == ID_SCROLL_DOWN,
                 side2_tiles,
                 side2_tiles,
@@ -1802,7 +1803,7 @@ mod tests {
                         Some(scroll),
                         Some(scroll),
                         [Some(top); 2],
-                        &sidebar::cameo_order::CameoStrips::default(),
+                        &crate::sim::seat_sidebar::cameo_order::CameoStrips::default(),
                     );
                     let (mut gui, nodes) = test_layer();
                     let hits: Vec<(NodeId, Rect)> = PRESS_ORDER

@@ -11,7 +11,7 @@ use crate::map::houses::HouseRoster;
 use crate::render::radar::minimap::MinimapRenderer;
 use crate::render::selection_overlay::SelectionOverlay;
 use crate::ui::game_screen::GameScreen;
-use crate::ui::sidebar::SidebarTab;
+use crate::sim::seat_sidebar::SidebarTab;
 
 use crate::app::AppState;
 
@@ -864,7 +864,12 @@ pub(crate) fn apply_map_load_result(state: &mut AppState, result: init::MapLoadR
         result.scenario.opening_view_cell,
     );
     state.match_state.input.reset_targeting_for_new_world();
-    state.match_state.match_presentation.active_sidebar_tab = SidebarTab::default_active_tab();
+    state
+        .match_state
+        .match_presentation
+        .sidebar_projection
+        .model
+        .set_active_tab(SidebarTab::default_active_tab());
     // The match's chrome: the sidebar's and the command bar's nodes, which
     // take their clicks and draw them, until the match ends.
     crate::app::input::chrome_input::build_for_match(&mut state.match_state.match_presentation);

@@ -16,6 +16,7 @@ use crate::app::diagnostics::state::DiagnosticsState;
 use crate::app::input::commands::preferred_local_owner_name;
 use crate::app::sidebar_projection::SidebarViewInputs;
 use crate::sim::production;
+use crate::sim::seat_sidebar::SidebarTab;
 use crate::ui::sidebar::{self, ArtKey, SidebarPart, SidebarView};
 
 // Re-export instance builders so callers don't need to know about the split.
@@ -155,11 +156,11 @@ pub(crate) fn advance_sidebar_credits(
 /// `StripClass::HasEntries` gate, see `SidebarProjectionState::selectable_tab`).
 /// No strip populated leaves the active tab alone.
 fn apply_cameo_transitions(
-    transitions: crate::ui::sidebar::cameo_order::CameoTransitions,
-    active_tab: &mut sidebar::SidebarTab,
+    transitions: crate::sim::seat_sidebar::cameo_order::CameoTransitions,
+    active_tab: &mut SidebarTab,
     gadgets: &mut crate::ui::sidebar::gadget_flash::SidebarGadgetState,
 ) {
-    for tab in sidebar::SidebarTab::all() {
+    for tab in SidebarTab::all() {
         if let Some(disabled) = transitions.tab_button_disabled(tab) {
             gadgets.set_tab_disabled(tab.tab_index(), disabled);
         }
@@ -558,16 +559,18 @@ fn refresh_projection(
         .advance_cameo_requests(sim, owner);
     {
         let presentation = &mut match_state.match_presentation;
+        let mut tab = presentation.sidebar_projection.model.active_tab();
         apply_cameo_transitions(
             reconciled.transitions(),
-            &mut presentation.active_sidebar_tab,
+            &mut tab,
             &mut presentation.sidebar_gadget_state,
         );
+        presentation.sidebar_projection.model.set_active_tab(tab);
     }
     if reconciled.build_inserted() {
         crate::app::input::dispatch::push_local_eva(
             &mut match_state.match_audio,
-            crate::app::input::sidebar_eva::EVA_NEW_CONSTRUCTION_OPTIONS,
+            crate::sim::seat_sidebar::click::EVA_NEW_CONSTRUCTION_OPTIONS,
         );
         crate::app::input::messages::post_eva_new_construction(
             platform,
@@ -628,7 +631,7 @@ fn refresh_projection(
     let view_inputs = SidebarViewInputs {
         spec: match_state.match_presentation.sidebar_layout_spec,
         frame: sidebar_frame,
-        tab: match_state.match_presentation.active_sidebar_tab,
+        tab: match_state.match_presentation.sidebar_projection.model.active_tab(),
         credits: display_credits,
         sim: inputs,
         button_sizes: [
@@ -827,8 +830,7 @@ fn build_view(
         match_state
             .match_presentation
             .sidebar_projection
-            .model
-            .apply_cameo_draw_state(
+            .apply_cameo_states(
                 &mut view,
                 sim,
                 frame,
@@ -1627,8 +1629,8 @@ mod tests {
     use super::shows_alt_cameo;
     use crate::sim::house_state::HouseState;
     use crate::sim::intern::StringInterner;
-    use crate::ui::sidebar::SidebarTab;
-    use crate::ui::sidebar::cameo_order::{Cameo, CameoId, CameoKey, CameoStrips};
+    use crate::sim::seat_sidebar::SidebarTab;
+    use crate::sim::seat_sidebar::cameo_order::{Cameo, CameoId, CameoKey, CameoStrips};
     use crate::ui::sidebar::gadget_flash::SidebarGadgetState;
 
     #[test]
@@ -1708,7 +1710,7 @@ mod tests {
         let mut gadgets = SidebarGadgetState::default();
         gadgets.set_tab_disabled(SidebarTab::Infantry.tab_index(), true);
         let prepared =
-            crate::app::sidebar_projection::prepare_saved_order(Some(order.clone()), &sim, &rules)
+            crate::sim::seat_sidebar::prepare_saved_order(Some(order.clone()), &sim, &rules)
                 .unwrap();
         outgoing.model.restore_order(prepared);
         let reconciled = outgoing
@@ -1935,7 +1937,7 @@ pub(crate) struct UiFrame {
     sidebar: Option<std::sync::Arc<crate::app::sidebar_projection::SidebarSimInputs>>,
     /// The object types those inputs answer: what the sidebar had asked when
     /// the frame was captured (`SimHost::ask_sidebar_types`).
-    sidebar_types: crate::app::sidebar_projection::SidebarTypes,
+    sidebar_types: crate::sim::seat_sidebar::SidebarTypes,
     /// `production::cameo_draw_state` of each of those build options' types:
     /// what `StripClass::Draw` asks of every entry it draws.
     cameo_draw: std::collections::HashMap<
@@ -2051,7 +2053,7 @@ impl UiFrame {
 
     /// The object types [`Self::sidebar`] and [`Self::cameo_draw_state`]
     /// answer.
-    pub(crate) fn sidebar_types(&self) -> &crate::app::sidebar_projection::SidebarTypes {
+    pub(crate) fn sidebar_types(&self) -> &crate::sim::seat_sidebar::SidebarTypes {
         &self.sidebar_types
     }
 

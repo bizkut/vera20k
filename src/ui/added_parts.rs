@@ -127,7 +127,7 @@ pub enum AddedKind {
     /// rows of `columns` pictures (the sidebar's own count when `None`),
     /// scrolled by the wheel.
     CameoGrid {
-        tab: crate::ui::sidebar::SidebarTab,
+        tab: crate::sim::seat_sidebar::SidebarTab,
         columns: Option<usize>,
         rows: usize,
     },

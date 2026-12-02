@@ -865,8 +865,8 @@ pub(crate) fn post_eva_production_start(
     type_key: &str,
 ) {
     let label = match eva_line {
-        crate::app::input::sidebar_eva::EVA_BUILDING => "VERA:EvaBuildingStarted",
-        crate::app::input::sidebar_eva::EVA_TRAINING => "VERA:EvaTrainingStarted",
+        crate::sim::seat_sidebar::click::EVA_BUILDING => "VERA:EvaBuildingStarted",
+        crate::sim::seat_sidebar::click::EVA_TRAINING => "VERA:EvaTrainingStarted",
         _ => return,
     };
     post_eva_type_line(

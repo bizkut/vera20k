@@ -1440,9 +1440,9 @@ fn read_added_part(
         }
     } else if is("CameoGrid") {
         // The four tabs, by the names of the tab commands' strips.
-        let tabs: Vec<(&str, crate::ui::sidebar::SidebarTab)> = GRID_TABS
+        let tabs: Vec<(&str, crate::sim::seat_sidebar::SidebarTab)> = GRID_TABS
             .into_iter()
-            .zip(crate::ui::sidebar::SidebarTab::all())
+            .zip(crate::sim::seat_sidebar::SidebarTab::all())
             .collect();
         let tab = reader.value(node, "Tab", one_of(&tabs, LayoutProblemKind::UnknownValue));
         let columns = reader.value(node, "Columns", |text| number_in(text, 1, 8));
@@ -1641,14 +1641,15 @@ fn read_leftovers(reader: &mut Reader) {
 
 #[cfg(all(test, tests_ui))]
 mod tests {
+    use crate::sim::seat_sidebar::SidebarTab;
     use super::*;
     use crate::rules::object_type::ObjectCategory;
     use crate::sim::intern::StringInterner;
     use crate::sim::production::{BuildOption, ProductionCategory};
-    use crate::ui::sidebar::cameo_order::CameoStrips;
+    use crate::sim::seat_sidebar::cameo_order::CameoStrips;
     use crate::ui::sidebar::gadget_flash::SidebarGadgetState;
     use crate::ui::sidebar::{
-        SidebarFrame, SidebarTab, SidebarTheme, SidebarView, build_sidebar_view_with_spec,
+        SidebarFrame, SidebarTheme, SidebarView, build_sidebar_view_with_spec,
     };
 
     /// `count` buildings to offer, each a cameo of the Building strip.

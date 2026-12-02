@@ -29,6 +29,7 @@ use vera20k_core::sim::seat_selection::{
     self, CategoryNavigation, CategoryNavigationKind, ObjectDirection, SeatSelection,
     SelectionMutation,
 };
+use vera20k_core::sim::seat_sidebar::{CameoPress, SeatSidebar, encoded_production_command};
 use vera20k_core::sim::world::Simulation;
 use vera20k_wasm_ext::{NAME_SUPER_WEAPON, NAME_TECHNO_TYPE, Order, Status};
 
@@ -92,6 +93,7 @@ pub(crate) fn check_actions_with_staged(
         &mut order_modes,
         &mut planning,
         &PlanReservation::default(),
+        &mut SeatSidebar::default(),
     )
 }
 
@@ -109,6 +111,7 @@ pub(crate) fn check_actions_with_options(
     order_modes: &mut SeatOrderModes,
     planning: &mut SeatPlanningMode,
     plan_reservation: &PlanReservation,
+    sidebar: &mut SeatSidebar,
 ) -> Result<Vec<CheckedAction>, Vec<proto::ActionResult>> {
     // An empty batch is the no-op (RFC 0002 section 8).
     if actions.is_empty() {
@@ -144,6 +147,7 @@ pub(crate) fn check_actions_with_options(
     let mut draft_modes = *order_modes;
     let mut draft_planning = planning.clone();
     let mut draft_reservation = plan_reservation.clone();
+    let mut draft_sidebar = sidebar.clone();
     let mut outcomes: Vec<Result<CheckedAction, proto::ActionResult>> =
         Vec::with_capacity(actions.len());
     for action in actions {
@@ -156,6 +160,7 @@ pub(crate) fn check_actions_with_options(
                 &mut draft_modes,
                 &mut draft_planning,
                 &mut draft_reservation,
+                &mut draft_sidebar,
             )
             .map_err(|(code, details)| result(action.action_id, code, details)),
         );
@@ -215,6 +220,7 @@ pub(crate) fn check_actions_with_options(
     *control_groups = draft_groups;
     *order_modes = draft_modes;
     *planning = draft_planning;
+    *sidebar = draft_sidebar;
     Ok(outcomes.drain(..).filter_map(Result::ok).collect())
 }
 
@@ -291,6 +297,7 @@ fn check_action(
     order_modes: &mut SeatOrderModes,
     planning: &mut SeatPlanningMode,
     plan_reservation: &mut PlanReservation,
+    sidebar: &mut SeatSidebar,
 ) -> Result<CheckedAction, Failure> {
     let Some(kind) = action.action.as_ref() else {
         return Err(failure(
@@ -331,6 +338,13 @@ fn check_action(
         proto::action::Action::Plan(plan) => check_plan(context, action, plan, plan_reservation),
         proto::action::Action::Mode(mode) => {
             check_toggle_mode(context, action, mode, selection, order_modes, planning)
+        }
+        proto::action::Action::SidebarTab(tab) => check_sidebar_tab(context, action, tab, sidebar),
+        proto::action::Action::SidebarScroll(scroll) => {
+            check_sidebar_scroll(context, action, scroll, sidebar)
+        }
+        proto::action::Action::CameoClick(click) => {
+            check_cameo_click(context, action, click, sidebar)
         }
         // The session delivers chat itself, before this check: it is a
         // network message, never a command (RFC 0002 section 19).
@@ -1274,6 +1288,129 @@ fn check_toggle_mode(
     })
 }
 
+fn sidebar_tab(tab: i32) -> Option<vera20k_core::sim::seat_sidebar::SidebarTab> {
+    use vera20k_core::sim::seat_sidebar::SidebarTab as Tab;
+    Some(match proto::SidebarTab::try_from(tab).ok()? {
+        proto::SidebarTab::Unspecified => return None,
+        proto::SidebarTab::Building => Tab::Building,
+        proto::SidebarTab::Defense => Tab::Defense,
+        proto::SidebarTab::Infantry => Tab::Infantry,
+        proto::SidebarTab::Vehicle => Tab::Vehicle,
+    })
+}
+
+/// `ActionSidebarTab`: the tab key; a strip with no entry refuses silently
+/// (`StripClass::HasEntries 0x006ABAC0`). Interface state only.
+fn check_sidebar_tab(
+    _context: &Context<'_>,
+    action: &proto::Action,
+    tab: &proto::ActionSidebarTab,
+    sidebar: &mut SeatSidebar,
+) -> Result<CheckedAction, Failure> {
+    let Some(tab) = sidebar_tab(tab.tab) else {
+        return Err(failure(
+            proto::ActionResultCode::ActionResultInvalidArgument,
+            "the action names no sidebar tab",
+        ));
+    };
+    if sidebar
+        .selectable_tab(i32::try_from(tab.tab_index()).unwrap_or(0))
+        .is_some()
+    {
+        sidebar.set_active_tab(tab);
+    }
+    Ok(CheckedAction {
+        action: action.clone(),
+        units: Vec::new(),
+        commands: Vec::new(),
+        no_commands_ok: true,
+    })
+}
+
+/// `ActionSidebarScroll`: rows to scroll on the active strip, one per frame.
+fn check_sidebar_scroll(
+    _context: &Context<'_>,
+    action: &proto::Action,
+    scroll: &proto::ActionSidebarScroll,
+    sidebar: &mut SeatSidebar,
+) -> Result<CheckedAction, Failure> {
+    if scroll.rows == 0 {
+        return Err(failure(
+            proto::ActionResultCode::ActionResultInvalidArgument,
+            "scroll names no rows",
+        ));
+    }
+    let rows = scroll.rows.unsigned_abs() as usize;
+    sidebar.queue_scroll(
+        sidebar.active_tab(),
+        scroll.rows > 0,
+        vera20k_core::sim::seat_sidebar::DEFAULT_VISIBLE_ROWS,
+        rows.min(usize::from(u16::MAX)),
+    );
+    Ok(CheckedAction {
+        action: action.clone(),
+        units: Vec::new(),
+        commands: Vec::new(),
+        no_commands_ok: true,
+    })
+}
+
+/// `ActionCameoClick`: the game's own cameo press, producing the client's
+/// native PRODUCE/SUSPEND/ABANDON/PLACE records.
+fn check_cameo_click(
+    context: &Context<'_>,
+    action: &proto::Action,
+    click: &proto::ActionCameoClick,
+    sidebar: &mut SeatSidebar,
+) -> Result<CheckedAction, Failure> {
+    let Some(tab) = sidebar_tab(click.tab) else {
+        return Err(failure(
+            proto::ActionResultCode::ActionResultInvalidArgument,
+            "the cameo names no sidebar tab",
+        ));
+    };
+    let button = proto::CameoButton::try_from(click.button).ok();
+    let press = match button {
+        Some(proto::CameoButton::Left) => CameoPress::Left,
+        Some(proto::CameoButton::Right) => CameoPress::Right { shift: false },
+        _ => {
+            return Err(failure(
+                proto::ActionResultCode::ActionResultInvalidArgument,
+                "the cameo names no button",
+            ));
+        }
+    };
+    let options = vera20k_core::sim::seat_sidebar::CameoClickOptions {
+        building_production_queue: context.rules.general.building_production_queue,
+        shift_queue: false,
+        shift_queue_count: 1,
+        ares: context.rules.ares(),
+        shift: false,
+        front: false,
+    };
+    let index = usize::try_from(click.index).unwrap_or(usize::MAX);
+    match sidebar.press_cameo(
+        context.sim,
+        context.rules,
+        context.house,
+        tab,
+        index,
+        press,
+        options,
+    ) {
+        Ok(outcome) => Ok(CheckedAction {
+            action: action.clone(),
+            units: Vec::new(),
+            commands: outcome.commands,
+            no_commands_ok: true,
+        }),
+        Err(_) => Err(failure(
+            proto::ActionResultCode::ActionResultInvalidTarget,
+            "no cameo at that index in the seat's strip",
+        )),
+    }
+}
+
 fn check_raw_order(
     context: &Context<'_>,
     action: &proto::Action,
@@ -1358,6 +1495,7 @@ fn check_raw_order(
             "the order names a type this match does not have",
         ));
     };
+
     // Every admitted action must have something for the receiver to run: the
     // ledger counts an action's commands and would otherwise wait for ever.
     // The table's rows all become at least one command today; this keeps a
@@ -1752,6 +1890,7 @@ mod tests {
             &mut order_modes,
             &mut planning,
             &PlanReservation::default(),
+            &mut SeatSidebar::default(),
         )
     }
 
@@ -2088,6 +2227,109 @@ mod tests {
     /// protocol's own code; then `DeployMcv`, `QueueProduction` and
     /// `PlaceReadyBuilding` run through the receiver, and a placement with
     /// nothing ready reports the receiver's refusal.
+    /// The sidebar's own press policy produces the client's native records,
+    /// and the observation reports the same strip.
+    #[test]
+    #[ignore = "requires the retail install: set RA2_DIR to the game folder"]
+    fn sidebar_click_and_observation_follow_the_strip() {
+        fixture::on_game_stack(|| {
+            use vera20k_core::sim::seat_sidebar::{
+                CameoId, DEFAULT_VISIBLE_ROWS, SeatSidebar, SidebarTab as Tab,
+            };
+            let scenario = fixture::alamo();
+            let (house, _mcv, _cell) = seat_state(&scenario);
+            let sim = scenario.sim();
+            let rules = &scenario.runtime.resources.rules;
+            let gapowr = sim
+                .interner()
+                .get("GAPOWR")
+                .expect("retail America's power plant");
+            let mut sidebar = SeatSidebar::default();
+            let options = vec![vera20k_core::sim::production::BuildOption {
+                type_id: gapowr,
+                cost: 800,
+                object_category: vera20k_core::rules::object_type::ObjectCategory::Building,
+                queue_category: ProductionCategory::Building,
+                enabled: true,
+                at_build_limit: false,
+                reason: None,
+            }];
+            let candidates = vera20k_core::sim::seat_sidebar::cameo_candidates(
+                sim,
+                rules,
+                None,
+                house,
+                &options,
+                &[],
+            );
+            sidebar.reconcile_cameos(
+                house,
+                &candidates,
+                DEFAULT_VISIBLE_ROWS,
+                &[gapowr],
+                rules.ares(),
+            );
+            let (tab, type_id, index) = Tab::all()
+                .into_iter()
+                .find_map(|tab| {
+                    sidebar
+                        .cameo_strips()
+                        .items(tab)
+                        .iter()
+                        .position(|cameo| matches!(cameo.id, CameoId::Object(_)))
+                        .map(|index| {
+                            let CameoId::Object(type_id) =
+                                sidebar.cameo_strips().items(tab)[index].id
+                            else {
+                                unreachable!()
+                            };
+                            (tab, type_id, index)
+                        })
+                })
+                .expect("the seat starts with a build cameo");
+            let click = |id: u32, button: proto::CameoButton| proto::Action {
+                action_id: id,
+                action: Some(proto::action::Action::CameoClick(proto::ActionCameoClick {
+                    tab: crate::session::sidebar_tab_proto(tab) as i32,
+                    index: index as u32,
+                    button: button as i32,
+                })),
+            };
+            let mut selection = SeatSelection::default();
+            let mut groups = SeatControlGroups::default();
+            let mut modes = SeatOrderModes::default();
+            let mut planning = SeatPlanningMode::default();
+            let checked = check_actions_with_options(
+                &scenario,
+                0,
+                &[click(1, proto::CameoButton::Left)],
+                0,
+                false,
+                &mut selection,
+                &mut groups,
+                &mut modes,
+                &mut planning,
+                &PlanReservation::default(),
+                &mut sidebar,
+            )
+            .expect("the cameo press is admitted");
+            assert_eq!(checked[0].commands.len(), 1);
+            let Command::SynchronizedRecord { record } = &checked[0].commands[0] else {
+                panic!("a cameo press sends a native production record");
+            };
+            // EventClass type 14 is PRODUCE.
+            assert_eq!(record.bytes().first(), Some(&14));
+            let observed = sidebar
+                .observe(sim, rules, house, DEFAULT_VISIBLE_ROWS)
+                .expect("the seat's strip is observable");
+            assert!(
+                observed.strips[tab.tab_index()]
+                    .iter()
+                    .any(|cameo| matches!(cameo.id, CameoId::Object(_)))
+            );
+        });
+    }
+
     #[test]
     #[ignore = "requires the retail install: set RA2_DIR to the game folder"]
     fn order_table() {
@@ -2991,6 +3233,7 @@ mod tests {
                 &mut modes,
                 &mut planning,
                 &PlanReservation::default(),
+                &mut SeatSidebar::default(),
             )
             .expect("entering is admitted");
             assert!(checked[0].commands.is_empty());
@@ -3014,6 +3257,7 @@ mod tests {
                 &mut modes,
                 &mut planning,
                 &PlanReservation::default(),
+                &mut SeatSidebar::default(),
             )
             .expect("the append is admitted");
             let leave = proto::Action {
@@ -3033,6 +3277,7 @@ mod tests {
                 &mut modes,
                 &mut planning,
                 &PlanReservation::default(),
+                &mut SeatSidebar::default(),
             )
             .expect("leaving is admitted");
             assert!(!planning.active());
@@ -3115,6 +3360,7 @@ mod tests {
                 &mut modes,
                 &mut planning,
                 &mut reservation,
+                &mut SeatSidebar::default(),
             )
             .expect("the planning click is admitted");
             assert!(planning.active());
@@ -3173,6 +3419,7 @@ mod tests {
                 &mut modes,
                 &mut planning,
                 &mut reservation,
+                &mut SeatSidebar::default(),
             )
             .expect("the self-click is consumed");
             assert!(planning.active());
@@ -3220,6 +3467,7 @@ mod tests {
                 &mut modes,
                 &mut planning,
                 &mut reservation,
+                &mut SeatSidebar::default(),
             )
             .expect_err("the smart click passes the node bound");
             assert_eq!(

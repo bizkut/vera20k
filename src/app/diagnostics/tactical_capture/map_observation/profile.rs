@@ -440,8 +440,8 @@ pub(super) enum MapSidebarTarget {
     Sell {},
 }
 
-pub(super) fn sidebar_tab_name(tab: crate::ui::sidebar::SidebarTab) -> &'static str {
-    use crate::ui::sidebar::SidebarTab;
+pub(super) fn sidebar_tab_name(tab: crate::sim::seat_sidebar::SidebarTab) -> &'static str {
+    use crate::sim::seat_sidebar::SidebarTab;
     match tab {
         SidebarTab::Building => "building",
         SidebarTab::Defense => "defense",
@@ -852,7 +852,7 @@ impl MapCaptureProfile {
                 );
                 match target {
                     MapSidebarTarget::Tab { tab } => ensure!(
-                        crate::ui::sidebar::SidebarTab::all()
+                        crate::sim::seat_sidebar::SidebarTab::all()
                             .into_iter()
                             .any(|candidate| sidebar_tab_name(candidate) == tab.as_str()),
                         "unknown sidebar tab"

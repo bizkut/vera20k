@@ -210,7 +210,10 @@ fn authored_computer_barracks_is_captured_and_delivers_paid_e2() {
         .cost_of(local, fixture.rules.object("E2").unwrap(), &fixture.rules);
     let click = press_cameo(&mut fixture, "E2", SidebarTab::Infantry, CameoPress::Left);
     assert_eq!(click.order, Some(CameoOrder::Produce));
-    assert_eq!(click.eva, Some(sidebar_eva::EVA_TRAINING));
+    assert_eq!(
+        click.eva,
+        Some(crate::sim::seat_sidebar::click::EVA_TRAINING)
+    );
     let owner_name = fixture.sim.resolve(local).to_owned();
     assert!(
         crate::app::input::commands::schedule_command_in_sim(

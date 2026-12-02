@@ -1,6 +1,7 @@
 //! Keyboard command dispatch: TypeSelect key edges, one-shot hotkey presses,
 //! sidebar tab and ready-building commands, window commands, super weapon and
 //! command-bar buttons, the pause and options menus, and the home-camera jump.
+use crate::sim::seat_sidebar::SidebarTab;
 
 #[cfg(feature = "dev-overlays")]
 use super::KeyModifiers;
@@ -28,7 +29,6 @@ use crate::app::input::entity_pick::{
     compute_type_select_tap_with_playfield, map_entity_creation_order,
 };
 use crate::app::input::hotkeys::{HotkeyCommand, HotkeyFallback, HotkeyResolution};
-use crate::app::input::sidebar_eva;
 use crate::app::match_runtime::sim_host::SimWrite;
 use crate::app::match_runtime::state::MatchState;
 use crate::app::persistence::PersistenceState;
@@ -39,7 +39,7 @@ use crate::app::renderer_state::RendererState;
 use crate::audio::sfx::SfxPlayer;
 use crate::sim::seat_control_groups::GroupPressAction;
 use crate::sim::seat_cursor::OrderMode;
-use crate::ui::sidebar::{SidebarAction, SidebarTab};
+use crate::ui::sidebar::{SidebarAction};
 use winit::event::ElementState;
 
 /// Handle one-shot gameplay hotkeys (called on key press, not held).
@@ -278,7 +278,7 @@ fn handle_hotkey_pressed_inner(
 /// `StripClass::HasEntries` 6ABAC0 gates the switch: a strip with no retained
 /// entry refuses the command outright, so the active tab does not move — VERA
 /// reaches the same gate through the retained strip that also drives
-/// `SidebarModel::selectable_tab`. Structures and Defense then run
+/// `SeatSidebar::selectable_tab`. Structures and Defense then run
 /// their completed-building tail; a tab that is already active still runs it,
 /// because native only skips the switch, not the tail.
 fn select_sidebar_tab_command(
@@ -303,7 +303,11 @@ fn select_sidebar_tab_command(
     else {
         return;
     };
-    match_state.match_presentation.active_sidebar_tab = tab;
+    match_state
+        .match_presentation
+        .sidebar_projection
+        .model
+        .set_active_tab(tab);
     if matches!(tab, SidebarTab::Building | SidebarTab::Defense) {
         place_ready_building_for_tab(
             platform,
@@ -1240,7 +1244,7 @@ pub(super) fn press_super_weapon(
                     .and_then(|rules| rules.super_weapon(section))
                     .and_then(|sw| sw.select_target_eva.clone())
             } else {
-                Some(sidebar_eva::EVA_SELECT_TARGET.to_owned())
+                Some(crate::sim::seat_sidebar::click::EVA_SELECT_TARGET.to_owned())
             };
             if let Some(cue) = cue {
                 push_local_eva(&mut match_state.match_audio, &cue);

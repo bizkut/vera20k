@@ -40,7 +40,7 @@ use crate::render::bit_font::BitFont;
 use crate::render::gpu::GpuContext;
 use crate::rules::overlay_types::OverlayTypeRegistry;
 use crate::ui::game_screen::GameScreen;
-use crate::ui::sidebar::{SidebarChromeLayoutSpec, SidebarTab};
+use crate::ui::sidebar::{SidebarChromeLayoutSpec};
 use crate::ui::skirmish_shell::{SavedSeedBrowserState, SavedSeedMode};
 use crate::util::config::GameConfig;
 

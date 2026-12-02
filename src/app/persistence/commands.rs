@@ -281,7 +281,7 @@ fn prepare_save<'a>(
         .saved();
     sinking_waterlines.retain(|(id, _)| sim.entities().contains(*id));
     let presentation = &match_state.match_presentation;
-    let active_tab = saved_active_tab(presentation.active_sidebar_tab);
+    let active_tab = saved_active_tab(presentation.sidebar_projection.model.active_tab());
     let sidebar_order = presentation
         .sidebar_projection
         .model
@@ -391,7 +391,7 @@ fn prepare_save<'a>(
 /// strips; every save path carries it ([`SavedSidebarOrder::active_tab`]).
 ///
 /// [`SavedSidebarOrder::active_tab`]: crate::sim::snapshot::SavedSidebarOrder::active_tab
-pub(crate) fn saved_active_tab(tab: crate::ui::sidebar::SidebarTab) -> u8 {
+pub(crate) fn saved_active_tab(tab: crate::sim::seat_sidebar::SidebarTab) -> u8 {
     tab.tab_index() as u8
 }
 

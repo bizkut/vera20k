@@ -302,6 +302,7 @@ pub(crate) fn enqueue_selected<'k>(
         publish_cameo_factory_link(
             &sim.production,
             &sim.session,
+            &sim.houses,
             &mut sim.lifecycle_outputs,
             owner_id,
             category,
@@ -468,6 +469,7 @@ pub(super) fn start_active_production(
         publish_cameo_factory_link(
             &sim.production,
             &sim.session,
+            &sim.houses,
             &mut sim.lifecycle_outputs,
             owner,
             category,
@@ -483,12 +485,13 @@ pub(super) fn start_active_production(
 fn publish_cameo_factory_link(
     production: &ProductionState,
     session: &ScenarioSession,
+    houses: &crate::sim::houses::Houses,
     lifecycle_outputs: &mut FrameChannel<LifecycleOutput>,
     owner: InternedId,
     category: ProductionCategory,
     type_id: InternedId,
 ) {
-    if session.current_house() != Some(owner) {
+    if !crate::sim::seat_sidebar::sidebar_fact_house(session, houses, owner) {
         return;
     }
     if let Some(factory) = production.factories().view(owner, category) {

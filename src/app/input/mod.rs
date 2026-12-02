@@ -41,7 +41,6 @@ pub(crate) mod pause_menu;
 pub(crate) mod planning_mode;
 pub(crate) mod precedence;
 pub(crate) mod radar;
-pub(crate) mod sidebar_eva;
 pub(crate) mod state;
 pub(crate) mod superweapon_cameo;
 pub(crate) mod taunt;

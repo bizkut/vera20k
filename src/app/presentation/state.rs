@@ -24,7 +24,7 @@ use crate::render::sprite_atlas::SpriteAtlas;
 use crate::render::tile_atlas::TileAtlas;
 use crate::render::unit_atlas::UnitAtlas;
 use crate::rules::house_colors::{HouseColorIndex, RELATION_ALLY, RELATION_ENEMY, RELATION_SELF};
-use crate::ui::sidebar::{SidebarChromeLayoutSpec, SidebarTab};
+use crate::ui::sidebar::{SidebarChromeLayoutSpec};
 
 pub(crate) struct MatchPresentationState {
     pub(crate) unit_motion: super::unit_motion::UnitMotion,
@@ -277,8 +277,6 @@ pub(crate) struct MatchPresentationState {
     /// Retained immutable sidebar view plus its per-owner animated credit state.
     /// Consumers read the snapshot; explicit transitions rebuild it.
     pub(crate) sidebar_projection: crate::app::sidebar_projection::SidebarProjectionState,
-    /// Active tab for the custom in-game sidebar.
-    pub(crate) active_sidebar_tab: SidebarTab,
     /// The side's sidebar geometry in sidebar pixels: the original's, with
     /// the numbers the side's `veraui.ini` layout changes.
     pub(crate) sidebar_layout_spec: SidebarChromeLayoutSpec,

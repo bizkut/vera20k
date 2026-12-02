@@ -37,8 +37,8 @@ pub(crate) struct Capture<'a> {
     pub(crate) observer: Option<&'a str>,
     pub(crate) observer_id: Option<InternedId>,
     /// The object types the local sidebar asks
-    /// ([`crate::app::sidebar_projection::SidebarTypes`]).
-    pub(crate) sidebar_types: &'a crate::app::sidebar_projection::SidebarTypes,
+    /// ([`crate::sim::seat_sidebar::SidebarTypes`]).
+    pub(crate) sidebar_types: &'a crate::sim::seat_sidebar::SidebarTypes,
     /// Whether VERA's Convenience Help is on, so the observer's and its
     /// allies' objects capture their status rows (`HudFacts::capture`).
     pub(crate) status_rows: bool,
@@ -1476,7 +1476,7 @@ impl PresentationFrame {
     /// `sidebar_types`.
     pub(crate) fn capture(
         runtime: &SimRuntime,
-        sidebar_types: &crate::app::sidebar_projection::SidebarTypes,
+        sidebar_types: &crate::sim::seat_sidebar::SidebarTypes,
         status_rows: bool,
     ) -> Self {
         Self::capture_with_looks(
@@ -1491,7 +1491,7 @@ impl PresentationFrame {
     /// [`Self::capture`] with the client modules' local looks of objects.
     pub(crate) fn capture_with_looks(
         runtime: &SimRuntime,
-        sidebar_types: &crate::app::sidebar_projection::SidebarTypes,
+        sidebar_types: &crate::sim::seat_sidebar::SidebarTypes,
         status_rows: bool,
         local_looks: &LocalLooks,
         status_amounts: bool,
@@ -1721,7 +1721,7 @@ impl PresentationFrame {
             interner.intern(&format!("TEST-FILLER-{filler}"));
         }
         let types =
-            crate::app::sidebar_projection::SidebarTypes::every_rules_type(&simulation, rules);
+            crate::sim::seat_sidebar::SidebarTypes::every_rules_type(&simulation, rules);
         let runtime = SimRuntime {
             simulation,
             resources: std::sync::Arc::new(crate::sim::runtime::SimResources::new(rules.clone())),

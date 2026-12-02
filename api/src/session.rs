@@ -311,6 +311,10 @@ struct SeatBook {
     /// The seat's Planning Mode editing state (active, retained highlight,
     /// help counters). The plan itself is the simulation's shared state.
     planning: vera20k_core::sim::seat_planning::SeatPlanningMode,
+    /// The seat's own sidebar: tab, scroll, retained cameo order, requests,
+    /// Factory links, prediction gates and ready buildings. Interface state,
+    /// never the shared simulation's and never hashed.
+    sidebar: vera20k_core::sim::seat_sidebar::SeatSidebar,
     /// Sealed offline commands the frame applies at its ingress, waiting for
     /// the frame their `execute_tick` names. `advance_offline` passes them on
     /// that frame only; a step may end before they are due, and a quick save
@@ -409,6 +413,9 @@ struct Game {
     /// A lockstep match's per-seat command ingress. `None` offline and in a
     /// replay, whose frames carry one process's commands.
     exchange: Option<SeatExchange>,
+    /// The game's string table, loaded once, for the seats' sidebar cameo
+    /// keys (`ra2md.csf`, the same table `available_maps` reads).
+    csf: Option<CsfFile>,
     /// When the barrier began waiting for a seat that has not stepped.
     barrier_since: Option<Instant>,
 }
@@ -1410,7 +1417,7 @@ impl Session {
         // The seats' events are the simulation events RFC 0001 forwards to a
         // player's client modules; forwarding changes nothing simulated.
         raw::events::enable(&mut scenario);
-        let seats = {
+        let mut seats = {
             let sim = scenario.sim();
             if setup.topology == proto::Topology::Lockstep {
                 let mut seats = Vec::with_capacity(resolved.humans.len());
@@ -1471,12 +1478,27 @@ impl Session {
             .lockstep_timing
             .map(|timing| SeatExchange::new(timing.policy, timing.max_ahead_frames));
         let frame = raw::start::cell_frame(&scenario);
+        let csf = self
+            .assets()
+            .ok()
+            .and_then(|assets| assets.get_with_source(STRING_TABLE))
+            .and_then(|(bytes, _)| CsfFile::from_bytes(&bytes).ok());
         let mut start_raw = raw::start::start_raw(&scenario, frame);
         if let Some(listing) = &setup.listing {
             start_raw.map_name = listing.display_name.clone();
             start_raw.min_players = listing.min_players.unwrap_or(start_raw.min_players);
             start_raw.max_players = listing.max_players.unwrap_or(start_raw.max_players);
             start_raw.modes = listing.game_modes.clone();
+        }
+        for seat in &mut seats {
+            let rules = &scenario.runtime.resources.rules;
+            seat.book.sidebar.reconcile_from_sim(
+                scenario.sim(),
+                rules,
+                csf.as_ref(),
+                seat.house,
+                vera20k_core::sim::seat_sidebar::DEFAULT_VISIBLE_ROWS,
+            );
         }
         Ok(Game {
             scenario,
@@ -1493,6 +1515,7 @@ impl Session {
             recording,
             playback: None,
             exchange,
+            csf,
             barrier_since: None,
         })
     }
@@ -1907,6 +1930,7 @@ impl Session {
                 &mut book.order_modes,
                 &mut book.planning,
                 &reservation,
+                &mut book.sidebar,
             )
         } else {
             Ok(Vec::new())
@@ -2424,13 +2448,7 @@ impl Session {
             let strip = game
                 .seats
                 .first()
-                .map(|first| {
-                    game.scenario
-                        .sim()
-                        .production()
-                        .factories()
-                        .strip_visits(first.house)
-                })
+                .map(|first| seat_strip_visits(game.scenario.sim(), first))
                 .unwrap_or_default();
             let mut clear_request = |_: vera20k_core::sim::intern::InternedId| {};
             let mut effects = FrameEffects::default()
@@ -3324,12 +3342,19 @@ impl Game {
         };
         raw_data.events = delivery.events;
         raw_data.alerts = delivery.alerts;
+        let ui = if self.playback.is_none() {
+            view.and_then(|index| self.seats.get(index))
+                .and_then(|seat| sidebar_ui(&self.scenario, seat))
+        } else {
+            None
+        };
         proto::ResponseObservation {
             observation: Some(proto::Observation {
                 game_loop: self.game_loop(),
                 score,
                 player_common,
                 raw_data: Some(raw_data),
+                ui,
             }),
             player_result,
             end_reason: end_reason as i32,
@@ -3424,6 +3449,7 @@ impl Game {
                 score,
                 player_common,
                 raw_data: Some(raw_data),
+                ui: None,
             }),
             player_result,
             end_reason: end_reason as i32,
@@ -3559,6 +3585,93 @@ impl Game {
     }
 }
 
+/// A seat's strip visits: its retained cameo links in game order, then any
+/// factory the strip has no cameo for, so a headless seat still leaves a
+/// finished unit as the window's lend did. A human's strip never visits an
+/// unlinked factory (`LinkFactory 0x006A6140`); the fallback covers a raw
+/// semantic production ordered before its cameo reconciles, or after it is
+/// gone. The windowed client never takes it.
+fn seat_strip_visits(
+    sim: &vera20k_core::sim::world::Simulation,
+    seat: &Seat,
+) -> Vec<vera20k_core::sim::production::ProductionFactoryVisit> {
+    let mut visits = seat
+        .book
+        .sidebar
+        .production_factory_visits(sim, Some(seat.house));
+    for visit in sim.production().factories().strip_visits(seat.house) {
+        if !visits.iter().any(|found| {
+            found.type_id == visit.type_id
+                && found.category == visit.category
+                && found.construction_order == visit.construction_order
+        }) {
+            visits.push(visit);
+        }
+    }
+    visits
+}
+
+pub(crate) fn sidebar_tab_proto(
+    tab: vera20k_core::sim::seat_sidebar::SidebarTab,
+) -> proto::SidebarTab {
+    use vera20k_core::sim::seat_sidebar::SidebarTab as Tab;
+    match tab {
+        Tab::Building => proto::SidebarTab::Building,
+        Tab::Defense => proto::SidebarTab::Defense,
+        Tab::Infantry => proto::SidebarTab::Infantry,
+        Tab::Vehicle => proto::SidebarTab::Vehicle,
+    }
+}
+
+/// The seat's sidebar panel (RFC 0002 section 12) from its own retained
+/// strip.
+fn sidebar_ui(scenario: &HeadlessScenario, seat: &Seat) -> Option<proto::ObservationUi> {
+    let sim = scenario.sim();
+    let rules = &scenario.runtime.resources.rules;
+    let observed = seat.book.sidebar.observe(
+        sim,
+        rules,
+        seat.house,
+        vera20k_core::sim::seat_sidebar::DEFAULT_VISIBLE_ROWS,
+    )?;
+    let active = observed.active_tab.tab_index();
+    let strips = observed
+        .strips
+        .iter()
+        .enumerate()
+        .map(|(index, cameos)| proto::SidebarStrip {
+            tab: sidebar_tab_proto(vera20k_core::sim::seat_sidebar::SidebarTab::all()[index])
+                as i32,
+            cameos: cameos
+                .iter()
+                .map(|cameo| proto::SidebarCameo {
+                    r#type: cameo.type_name.clone(),
+                    superweapon: matches!(
+                        cameo.id,
+                        vera20k_core::sim::seat_sidebar::CameoId::SuperWeapon(_)
+                    ),
+                    enabled: cameo.enabled,
+                    at_build_limit: cameo.at_build_limit,
+                    progress: cameo.progress,
+                    queued_count: cameo.queued_count,
+                    building: cameo.building,
+                    held: cameo.held,
+                    ready: cameo.ready,
+                    armed: cameo.armed,
+                })
+                .collect(),
+        })
+        .collect();
+    Some(proto::ObservationUi {
+        sidebar: Some(proto::SidebarPanel {
+            active_tab: sidebar_tab_proto(observed.active_tab) as i32,
+            scroll_row: observed.scroll_rows[active] as u32,
+            max_scroll_rows: observed.max_scroll_rows[active] as u32,
+            strips,
+        }),
+    })
+}
+
 /// The frame a send policy next transfers a seat's queue: the committed
 /// frame itself when it sends every frame, else the next boundary.
 fn next_send_frame(policy: NetworkSendPolicy, frame: u32) -> u32 {
@@ -3624,6 +3737,17 @@ fn keep_seat_frame(
         reached,
     );
     let events = raw::events::frame_events(&mut book.events, scenario, player_id, outbox, reached);
+    // The seat's own sidebar follows the frame's House and Sidebar facts.
+    let sidebar_house = seat.house;
+    let ares = scenario.runtime.resources.rules.ares();
+    for fact in &output.lifecycle_outputs {
+        book.sidebar
+            .apply_lifecycle_output(fact, Some(sidebar_house), ares);
+    }
+    // One Sidebar Action per simulation frame moves one queued scroll row,
+    // exactly as the windowed client's strip AI does.
+    book.sidebar
+        .step_pending_scroll(vera20k_core::sim::seat_sidebar::DEFAULT_VISIBLE_ROWS, 1);
     // A conversion carried native +214 to its successor; the seat's own group
     // list follows (RFC 0002 section 12).
     for fact in &output.lifecycle_outputs {
@@ -3675,17 +3799,28 @@ fn advance_offline(game: &mut Game, frames: u64) -> Result<u64, String> {
                 }
             }
         }
-        // The seat's sidebar strip, as one that lists every factory it runs:
-        // completion is announced and a finished unit leaves its factory as
-        // the window's strip makes it. The API keeps no cameo requests, so a
-        // cleared one needs no bookkeeping.
-        let strip = game
-            .scenario
-            .sim()
-            .production()
-            .factories()
-            .strip_visits(game.seats[0].house);
-        let mut clear_request = |_: InternedId| {};
+        // The seat's own retained strip, reconciled with this frame's House
+        // facts; completion and a finished unit's departure follow its cameo
+        // order exactly as the windowed client's strip.
+        let strip = {
+            let Game {
+                scenario,
+                seats,
+                csf,
+                ..
+            } = &mut *game;
+            let seat = &mut seats[0];
+            seat.book.sidebar.reconcile_from_sim(
+                scenario.sim(),
+                &scenario.runtime.resources.rules,
+                csf.as_ref(),
+                seat.house,
+                vera20k_core::sim::seat_sidebar::DEFAULT_VISIBLE_ROWS,
+            );
+            seat_strip_visits(scenario.sim(), seat)
+        };
+        let mut cleared = Vec::new();
+        let mut clear_request = |type_id: InternedId| cleared.push(type_id);
         let seats = &mut game.seats;
         let mut observe_outcome =
             |command: &CommandEnvelope, from_player: bool, outcome: Result<(), CommandRefusal>| {
@@ -3728,6 +3863,9 @@ fn advance_offline(game: &mut Game, frames: u64) -> Result<u64, String> {
             reached,
         );
         game.end = game.ended();
+        for type_id in cleared.drain(..) {
+            game.seats[0].book.sidebar.clear_production_request(type_id);
+        }
     }
     Ok(game.game_loop())
 }
@@ -3745,20 +3883,45 @@ fn advance_lockstep(game: &mut Game, frames: u64) -> Result<u64, String> {
         // next transfer. A detached seat has no client and no strip: its
         // house's production waits, as no one would take it.
         let mut strips = Vec::with_capacity(game.seats.len());
-        for seat in &game.seats {
-            if seat.detached {
-                continue;
+        {
+            let Game {
+                scenario,
+                seats,
+                csf,
+                ..
+            } = &mut *game;
+            for seat in seats.iter_mut() {
+                if seat.detached {
+                    continue;
+                }
+                seat.book.sidebar.reconcile_from_sim(
+                    scenario.sim(),
+                    &scenario.runtime.resources.rules,
+                    csf.as_ref(),
+                    seat.house,
+                    vera20k_core::sim::seat_sidebar::DEFAULT_VISIBLE_ROWS,
+                );
+                let visits = {
+                    // Reborrow for the helper while the sidebar is not
+                    // mutably borrowed.
+                    let sim = scenario.sim();
+                    seat_strip_visits(sim, seat)
+                };
+                strips.push((seat.house, visits));
             }
-            let visits = game
-                .scenario
-                .sim()
-                .production()
-                .factories()
-                .strip_visits(seat.house);
-            strips.push((seat.house, visits));
         }
         for (house, visits) in strips {
-            let mut clear_request = |_: InternedId| {};
+            let index = game
+                .seats
+                .iter()
+                .position(|seat| seat.house == house)
+                .expect("a seat's own strip");
+            let mut clear_request = |type_id: InternedId| {
+                game.seats[index]
+                    .book
+                    .sidebar
+                    .clear_production_request(type_id);
+            };
             let runtime = &mut game.scenario.runtime;
             let rules = &runtime.resources.rules;
             game.exchange
@@ -6336,6 +6499,178 @@ mod tests {
         });
     }
 
+    /// A lockstep seat that is not the local house still receives its own
+    /// sidebar facts (construction options and Factory links), and its queued
+    /// scroll rows move one per simulation frame.
+    #[test]
+    #[ignore = "requires the retail install: two seats and a stock map"]
+    fn a_non_local_seat_gains_sidebar_facts() {
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            let row = |name: &str, color: u32| PlayerSetup {
+                r#type: PlayerType::Participant as i32,
+                name: name.to_owned(),
+                country: Some(0),
+                color: Some(color),
+                ..Default::default()
+            };
+            let created = match send(
+                &mut session,
+                true,
+                request::Request::CreateGame(RequestCreateGame {
+                    map: Some(request_create_game::Map::InstalledMap(
+                        "XMP29U2.MAP".to_owned(),
+                    )),
+                    player_setup: vec![row("Host", 0), row("Guest", 1)],
+                    random_seed: Some(23),
+                    allow_debug: true,
+                    topology: proto::Topology::Lockstep as i32,
+                    action_delay_frames: 3,
+                    ..Default::default()
+                }),
+            )
+            .response
+            {
+                Some(response::Response::CreateGame(created)) => created,
+                other => panic!("create_game was refused: {other:?}"),
+            };
+            let (_first, second) = join_two(&mut session, &created);
+            step_both(&mut session, 60);
+            let panel = |session: &mut Session| {
+                observe_on(session, SEAT_B)
+                    .observation
+                    .and_then(|observation| observation.ui)
+                    .and_then(|ui| ui.sidebar)
+                    .expect("the seat's sidebar panel")
+            };
+            let observed = observe_on(&mut session, SEAT_B);
+            let mcv = observed
+                .observation
+                .as_ref()
+                .unwrap()
+                .raw_data
+                .as_ref()
+                .unwrap()
+                .units
+                .iter()
+                .find(|unit| unit.owner == second && unit.unit_type.ends_with("MCV"))
+                .map(|unit| unit.tag)
+                .expect("the second seat's MCV");
+            let order = |id: u32, command: u32, value: Option<proto::action_raw_order::Value>| {
+                proto::Action {
+                    action_id: id,
+                    action: Some(proto::action::Action::Order(proto::ActionRawOrder {
+                        command,
+                        value,
+                        unit_tags: if command == 6 { vec![mcv] } else { Vec::new() },
+                        ..Default::default()
+                    })),
+                }
+            };
+            action_on(&mut session, SEAT_B, order(1, 6, None));
+            step_both(&mut session, 150);
+            let cameos = panel(&mut session)
+                .strips
+                .iter()
+                .flat_map(|strip| strip.cameos.iter())
+                .filter(|cameo| !cameo.superweapon)
+                .count();
+            assert!(cameos > 0, "the deployed yard's options reach the seat");
+            action_on(
+                &mut session,
+                SEAT_B,
+                order(
+                    2,
+                    9,
+                    Some(proto::action_raw_order::Value::Type("GAPOWR".to_owned())),
+                ),
+            );
+            step_both(&mut session, 5);
+            let gapowr = panel(&mut session)
+                .strips
+                .iter()
+                .flat_map(|strip| strip.cameos.iter())
+                .find(|cameo| cameo.r#type == "GAPOWR")
+                .cloned()
+                .expect("GAPOWR's cameo");
+            assert!(
+                gapowr.building || gapowr.held || gapowr.ready || gapowr.progress > 0.0,
+                "the seat's Factory link feeds the cameo's live state"
+            );
+        });
+    }
+
+    /// The API's per-frame sidebar step advances one queued scroll row.
+    #[test]
+    #[ignore = "requires the retail install: a stock map"]
+    fn an_api_frame_steps_one_sidebar_scroll_row() {
+        use vera20k_core::sim::seat_sidebar::{Cameo, CameoId, CameoKey, SidebarTab};
+        let mut scenario = crate::raw::fixture::alamo();
+        let house = *scenario.sim().houses().order().first().expect("a house");
+        let mut seat = Seat {
+            token: String::new(),
+            house,
+            player_id: 0,
+            connection: None,
+            detached: false,
+            pledge: None,
+            step_answer: None,
+            book: SeatBook::default(),
+        };
+        let ids: Vec<_> = (0..24)
+            .map(|offset| vera20k_core::sim::intern::InternedId::from_index(70_000 + offset))
+            .collect();
+        let candidates: Vec<_> = ids
+            .iter()
+            .enumerate()
+            .map(|(offset, &type_id)| Cameo {
+                id: CameoId::Object(type_id),
+                tab: SidebarTab::Building,
+                available: true,
+                key: CameoKey::Techno {
+                    own_side: true,
+                    considered_aircraft: false,
+                    naval: false,
+                    tech_level: 1,
+                    cost: 100,
+                    name: format!("TEST{offset}"),
+                },
+            })
+            .collect();
+        seat.book.sidebar.reconcile_cameos(
+            house,
+            &candidates,
+            vera20k_core::sim::seat_sidebar::DEFAULT_VISIBLE_ROWS,
+            &ids,
+            false,
+        );
+        assert!(seat.book.sidebar.queue_scroll(
+            SidebarTab::Building,
+            true,
+            vera20k_core::sim::seat_sidebar::DEFAULT_VISIBLE_ROWS,
+            1,
+        ));
+        let output = scenario
+            .runtime
+            .advance_frame(
+                &[],
+                SIM_TICK_MS,
+                vera20k_core::sim::world::TickLane::Ordinary,
+                &mut vera20k_core::sim::world::FrameEffects::default(),
+            )
+            .expect("the frame finishes");
+        keep_seat_frame(
+            &scenario,
+            &mut seat,
+            &vera20k_core::sim::ext_modules::ClientOutbox::default(),
+            &output,
+            Vec::new(),
+            Vec::new(),
+            scenario.sim().session().tick(),
+        );
+        assert_eq!(seat.book.sidebar.scroll_row(SidebarTab::Building), 1);
+    }
+
     #[test]
     #[ignore = "requires the retail install: plays two seats of a stock map"]
     fn lockstep_seats_keep_separate_control_groups() {
@@ -6824,8 +7159,14 @@ mod tests {
                     _ => None,
                 })
                 .collect();
-            assert_eq!(records.len(), 1, "one PLACE for the one trained unit");
-            let place = vera20k_core::sim::command::PlaceRecord::decode(&records[0])
+            // The raw PRODUCE is the client's native record too; exactly one
+            // of those records is the strip's mobile PLACE.
+            let places: Vec<_> = records
+                .iter()
+                .filter(|record| vera20k_core::sim::command::PlaceRecord::decode(record).is_some())
+                .collect();
+            assert_eq!(places.len(), 1, "one PLACE for the one trained unit");
+            let place = vera20k_core::sim::command::PlaceRecord::decode(places[0])
                 .expect("the strip's record is a PLACE");
             assert_eq!(place.house_id, second as i8);
             assert!(place.rtti > 0, "a mobile PLACE names its RTTI");

@@ -237,7 +237,7 @@ pub(crate) struct PreparedLoad {
     sinking_waterlines: Vec<(u64, i16)>,
     anim_intensities: Vec<(u64, i32)>,
     tactical_view: Option<crate::sim::snapshot::SavedTacticalView>,
-    sidebar_order: Option<crate::app::sidebar_projection::PreparedSidebarOrder>,
+    sidebar_order: Option<crate::sim::seat_sidebar::PreparedSidebarOrder>,
 }
 
 /// Presentation changes released only after the validated world commits.
@@ -246,7 +246,7 @@ pub(crate) struct CommittedLoadPresentation {
     pub(crate) sinking_waterlines: Vec<(u64, i16)>,
     pub(crate) anim_intensities: Vec<(u64, i32)>,
     pub(crate) tactical_view: Option<crate::sim::snapshot::SavedTacticalView>,
-    pub(crate) sidebar_order: Option<crate::app::sidebar_projection::PreparedSidebarOrder>,
+    pub(crate) sidebar_order: Option<crate::sim::seat_sidebar::PreparedSidebarOrder>,
 }
 
 /// Fixture adapter for snapshots without a production resource record.
@@ -374,7 +374,7 @@ impl PreparedLoad {
         // MouseLoad5BDF70 preserves the four strip lists; no-init5BE9B0
         // resets their progress only. Hydration is fallible and borrows no
         // outgoing projection, so a rejected save cannot replace its order.
-        let sidebar_order = crate::app::sidebar_projection::prepare_saved_order(
+        let sidebar_order = crate::sim::seat_sidebar::prepare_saved_order(
             saved_sidebar_order,
             &simulation,
             rules,

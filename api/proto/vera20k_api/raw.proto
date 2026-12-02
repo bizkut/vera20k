@@ -578,9 +578,49 @@ message Action {
     ActionSelection selection = 11;
     ActionRawPlan plan = 9;
     ActionToggleMode mode = 12;
+    ActionSidebarTab sidebar_tab = 13;
+    ActionSidebarScroll sidebar_scroll = 14;
+    ActionCameoClick cameo_click = 15;
   }
   // beacon 7, camera_move 8 (phase 6).
   reserved 7, 8;
+}
+
+// The sidebar's four tabs (RFC 0002 section 12). `SidebarTab` changes the
+// active strip; the Structures and Defense keys' ready-building tail is the
+// phase 6 placement action.
+message ActionSidebarTab {
+  SidebarTab tab = 1;
+}
+
+enum SidebarTab {
+  SIDEBAR_TAB_UNSPECIFIED = 0;
+  SIDEBAR_TAB_BUILDING = 1;
+  SIDEBAR_TAB_DEFENSE = 2;
+  SIDEBAR_TAB_INFANTRY = 3;
+  SIDEBAR_TAB_VEHICLE = 4;
+}
+
+// Scroll the active strip. Positive rows scroll down, negative up; the game
+// moves one queued row per Sidebar visit (one per frame).
+message ActionSidebarScroll {
+  int32 rows = 1;
+}
+
+// A press on a build cameo `index` of `tab`, in the strip's game order.
+// `index` addresses the whole retained strip, not the scrolled rows: scroll
+// is presentation only for an API seat. Left is build/resume/arm/place;
+// right is hold then cancel, as the mouse.
+message ActionCameoClick {
+  SidebarTab tab = 1;
+  uint32 index = 2;
+  CameoButton button = 3;
+}
+
+enum CameoButton {
+  CAMEO_BUTTON_UNSPECIFIED = 0;
+  CAMEO_BUTTON_LEFT = 1;
+  CAMEO_BUTTON_RIGHT = 2;
 }
 
 // A seat-interface selection action (RFC 0002 section 12, `ActionUI`). The

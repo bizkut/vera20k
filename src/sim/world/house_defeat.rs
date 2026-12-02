@@ -278,8 +278,10 @@ impl Simulation {
             .get_mut(&owner)
             .is_some_and(|house| house.take_tech_recheck())
         {
-            if control_projection(&self.session, &self.houses).local_command_house() == Some(owner)
-            {
+            // Sidebar facts go to every sidebar this session runs (the local
+            // house offline, every human seat in a lockstep match). Consumers
+            // filter to the sidebar they own.
+            if crate::sim::seat_sidebar::sidebar_fact_house(&self.session, &self.houses, owner) {
                 for type_id in
                     crate::sim::production::construction_options_for_owner(self, rules, owner)
                 {
@@ -288,10 +290,13 @@ impl Simulation {
                 }
                 self.lifecycle_outputs
                     .emit(super::LifecycleOutput::SidebarRecalculated { owner });
-                // HouseClass::Update004F8440 (4F9265..4F92E2) calls the sidebar
-                // only for PlayerPtr. Other humans receive its ABANDON records;
-                // they must not publish their own copy of that player's strip.
-                // Source: original gamemd.exe instructions.
+            }
+            // HouseClass::Update004F8440 (4F9265..4F92E2) runs the strip
+            // recalculation only for PlayerPtr. Its ABANDON records go out as
+            // real synchronized commands, so only the owner's own client may
+            // generate them; another peer would duplicate them.
+            if control_projection(&self.session, &self.houses).local_command_house() == Some(owner)
+            {
                 generated.extend(crate::sim::production::recalculate_strips(
                     &self.substrate.entities,
                     &self.interner,
