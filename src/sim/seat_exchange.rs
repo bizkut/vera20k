@@ -27,6 +27,7 @@ use crate::sim::world::Simulation;
 #[derive(Debug)]
 struct SeatQueue {
     house: InternedId,
+    source: Option<i8>,
     /// Staged in the order the seat sent them.
     pending: VecDeque<CommandEnvelope>,
 }
@@ -58,6 +59,12 @@ impl SeatExchange {
         self.max_ahead
     }
 
+    /// Follow the timing admitted by the simulation at this frame boundary.
+    pub fn update_policy(&mut self, policy: NetworkSendPolicy, max_ahead_frames: u32) {
+        self.policy = policy;
+        self.max_ahead = max_ahead_frames;
+    }
+
     /// Stage one seat's sealed commands at the committed frame. The seat's
     /// order is the order of its calls; a seat cannot name another House
     /// because the exchange stamps the sender when it transfers the batch.
@@ -65,7 +72,7 @@ impl SeatExchange {
         if commands.is_empty() {
             return;
         }
-        let index = self.seat_index(house);
+        let index = self.seat_index(house, None);
         for command in commands {
             if self.seats[index].pending.len() >= NETWORK_SOURCE_COMMAND_CAPACITY {
                 continue;
@@ -87,6 +94,22 @@ impl SeatExchange {
             house,
             vec![CommandEnvelope::synchronized(record, issue_tick)],
         );
+    }
+
+    /// Stage a recorded sender independently of other sources sharing its House.
+    pub(crate) fn stage_source_record(
+        &mut self,
+        house: InternedId,
+        source: i8,
+        record: crate::sim::command::CommandRecord,
+        issue_tick: u64,
+    ) {
+        let index = self.seat_index(house, Some(source));
+        if self.seats[index].pending.len() < NETWORK_SOURCE_COMMAND_CAPACITY {
+            self.seats[index]
+                .pending
+                .push_back(CommandEnvelope::synchronized(record, issue_tick));
+        }
     }
 
     /// Run one seat's sidebar strip at this frame boundary, as that client's
@@ -142,11 +165,18 @@ impl SeatExchange {
             .collect();
         order.sort_by_key(|&index| {
             let seat = &self.seats[index];
-            (houses.index_of(seat.house).unwrap_or(usize::MAX), index)
+            let sender_order = seat.source.map_or_else(
+                || houses.index_of(seat.house).unwrap_or(usize::MAX),
+                |source| usize::try_from(source).unwrap_or(usize::MAX),
+            );
+            (sender_order, index)
         });
         for index in order {
             let seat = &mut self.seats[index];
-            let Some(source) = seat_source(sim.session(), houses, seat.house) else {
+            let Some(source) = seat
+                .source
+                .or_else(|| seat_source(sim.session(), houses, seat.house))
+            else {
                 seat.pending.clear();
                 continue;
             };
@@ -176,12 +206,17 @@ impl SeatExchange {
         self.seats.iter().map(|seat| seat.pending.len()).sum()
     }
 
-    fn seat_index(&mut self, house: InternedId) -> usize {
-        match self.seats.iter().position(|seat| seat.house == house) {
+    fn seat_index(&mut self, house: InternedId, source: Option<i8>) -> usize {
+        match self
+            .seats
+            .iter()
+            .position(|seat| seat.house == house && seat.source == source)
+        {
             Some(index) => index,
             None => {
                 self.seats.push(SeatQueue {
                     house,
+                    source,
                     pending: VecDeque::new(),
                 });
                 self.seats.len() - 1
