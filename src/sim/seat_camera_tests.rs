@@ -216,11 +216,11 @@ fn follow_centres_then_releases_a_dead_or_deselected_object() {
     let (mut sim, _rules, _house, id) = unit_fixture();
     let mut camera = SeatCamera::default();
     camera.toggle_follow(&sim, &[id]);
-    assert!(camera.update_follow(&sim, &[id], &[]));
+    assert!(camera.update_follow(&sim, &[id], &[], None));
     assert_eq!(camera.centre_cell(&sim), Some((10, 5)));
 
     // Deselected by the seat: release, no move.
-    assert!(!camera.update_follow(&sim, &[], &[]));
+    assert!(!camera.update_follow(&sim, &[], &[], None));
     assert_eq!(camera.follow_target(), None);
 
     // Dead while still selected: release, no move.
@@ -232,7 +232,7 @@ fn follow_centres_then_releases_a_dead_or_deselected_object() {
         .set_object_alive_for_test(false);
     camera.toggle_follow(&sim, &[id]);
     assert_eq!(camera.follow_target(), None);
-    assert!(!camera.update_follow(&sim, &[id], &[]));
+    assert!(!camera.update_follow(&sim, &[id], &[], None));
 }
 
 #[test]
@@ -245,7 +245,7 @@ fn home_releases_follow_even_without_a_coordinate_and_the_next_frame_stays_put()
     assert_eq!(camera.follow_target(), None, "Home releases Follow");
     let before = camera.position();
     // The next frame with the object still selected does not re-latch.
-    assert!(!camera.update_follow(&sim, &[id], &[]));
+    assert!(!camera.update_follow(&sim, &[id], &[], None));
     assert_eq!(camera.follow_target(), None);
     assert_eq!(camera.position(), before);
 }
@@ -256,7 +256,7 @@ fn a_follow_released_output_releases_a_still_selected_object() {
     let mut camera = SeatCamera::default();
     camera.toggle_follow(&sim, &[id]);
     let released = [crate::sim::world::LifecycleOutput::FollowReleased { stable_id: id }];
-    assert!(!camera.update_follow(&sim, &[id], &released));
+    assert!(!camera.update_follow(&sim, &[id], &released, None));
     assert_eq!(
         camera.follow_target(),
         None,
@@ -267,7 +267,7 @@ fn a_follow_released_output_releases_a_still_selected_object() {
     let mut camera = SeatCamera::default();
     camera.toggle_follow(&sim, &[id]);
     let other = [crate::sim::world::LifecycleOutput::FollowReleased { stable_id: id + 1 }];
-    assert!(camera.update_follow(&sim, &[id], &other));
+    assert!(camera.update_follow(&sim, &[id], &other, None));
     assert_eq!(camera.follow_target(), Some(id));
 }
 
@@ -301,4 +301,69 @@ pub(super) fn parity_corpus() {
     a_seat_camera_centres_a_lepton_point_and_keeps_the_z_lift();
     a_seat_camera_clamps_a_target_off_the_map_to_the_bound_it_never_refuses();
     the_stock_view_is_the_original_1024_by_768_layout();
+}
+
+#[test]
+fn a_scroll_against_the_edge_commits_at_most_one_revision() {
+    let bounds = PlayfieldBounds::from_normalized_local_size(10, 0, 0, 40, 40);
+    let mut camera = SeatCamera::default();
+    // One combined move to the far bound: the unclamped target and its
+    // correction are committed once.
+    camera.focus_on_world_clamped((100_000.0, 100_000.0), Some(bounds));
+    let settled = (camera.position(), camera.revision());
+    assert_ne!(settled.0, (0.0, 0.0));
+    // Pushing further into the edge moves nothing and counts nothing.
+    for _ in 0..5 {
+        camera.scroll(1_000.0, 1_000.0, Some(bounds));
+        assert_eq!((camera.position(), camera.revision()), settled);
+    }
+    // A real move counts exactly once.
+    camera.scroll(-50.0, 0.0, Some(bounds));
+    assert_eq!(camera.revision(), settled.1 + 1);
+    assert_ne!(camera.position(), settled.0);
+}
+
+#[test]
+fn a_clamped_focus_counts_once_and_a_repeat_counts_nothing() {
+    let bounds = PlayfieldBounds::from_normalized_local_size(10, 0, 0, 40, 40);
+    let mut camera = SeatCamera::default();
+    // Far outside the map: the clamp lands on the bound in the same commit.
+    camera.focus_on_lepton_clamped([100_000_000, 100_000_000, 0], Some(bounds));
+    assert_eq!(camera.revision(), 1);
+    camera.focus_on_lepton_clamped([100_000_000, 100_000_000, 0], Some(bounds));
+    assert_eq!(camera.revision(), 1);
+    // A second target inside the map counts one more.
+    camera.focus_on_cell_clamped(5, 5, 0, Some(bounds));
+    assert_eq!(camera.revision(), 2);
+}
+
+#[test]
+fn the_revision_can_be_raised_across_a_restore_and_never_lowered() {
+    let mut camera = SeatCamera::default();
+    camera.set_position((10.0, 10.0));
+    assert_eq!(camera.revision(), 1);
+    camera.ensure_revision_at_least(0);
+    assert_eq!(camera.revision(), 1);
+    camera.ensure_revision_at_least(5);
+    assert_eq!(camera.revision(), 5);
+    assert!(!camera.admits_revision(4));
+    assert!(camera.admits_revision(5));
+}
+
+#[test]
+fn following_at_the_map_edge_counts_one_move_then_stays_put() {
+    let (sim, _rules, _house, id) = unit_fixture();
+    // An oversized viewport on a small map: every follow frame clamps to the
+    // same centred position.
+    let bounds = Some(PlayfieldBounds::from_normalized_local_size(10, 0, 0, 4, 4));
+    let mut camera = SeatCamera::default();
+    camera.toggle_follow(&sim, &[id]);
+    assert!(camera.update_follow(&sim, &[id], &[], bounds));
+    let settled = camera.revision();
+    assert_ne!(camera.position(), (0.0, 0.0));
+    for _ in 0..5 {
+        assert!(!camera.update_follow(&sim, &[id], &[], bounds));
+        assert_eq!(camera.revision(), settled);
+        assert_eq!(camera.follow_target(), Some(id));
+    }
 }

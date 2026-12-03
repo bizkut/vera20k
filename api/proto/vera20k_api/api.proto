@@ -323,13 +323,33 @@ message RequestJoinGame {
 }
 
 // What a joining seat's interface does (RFC 0002 sections 10 and 11). The
-// spatial, feature-layer and UI interfaces remain later chains; only the
-// seating option the phase 5 raw interface needs is here.
+// feature-layer and UI interfaces remain later chains; only the seating
+// options the raw and spatial interfaces need are here.
 message InterfaceOptions {
   // With this on, the admitted units of a raw order become the seat's
   // selection through the game's own `Command::Select`, as if the player had
   // boxed them (RFC 0002 section 8, "Selection").
   bool raw_affects_selection = 1;
+  // The seat's spatial layer grid and tactical viewport (RFC 0002 section
+  // 11). Absent: the stock setup. A join with a refused setup is answered
+  // INVALID_INTERFACE.
+  SpatialCameraSetup spatial = 2;
+}
+
+// A seat's spatial layer grid (RFC 0002 section 11). Each dimension is in
+// layer pixels; the viewport is in tactical pixels. A field left out keeps
+// the stock value: 64 × 64 screen and minimap layers over the stock
+// 856 × 736 tactical viewport. A pair given one side only, a zero dimension,
+// or one larger than 4096 is refused at join.
+message SpatialCameraSetup {
+  optional uint32 screen_width = 1;
+  optional uint32 screen_height = 2;
+  optional uint32 minimap_width = 3;
+  optional uint32 minimap_height = 4;
+  // The part of the tactical projection the screen layers cover; this is
+  // the seat camera's viewport.
+  optional uint32 viewport_width = 5;
+  optional uint32 viewport_height = 6;
 }
 
 // A lockstep match starts when every participant has joined. A join before
@@ -345,6 +365,9 @@ message ResponseJoinGame {
     ALREADY_JOINED = 3;
     // The match has as many observers as it admits.
     TOO_MANY_OBSERVERS = 4;
+    // The seat's `InterfaceOptions.spatial` names a zero, incomplete or
+    // absurd dimension.
+    INVALID_INTERFACE = 5;
   }
   Error error = 1;
   string error_details = 2;

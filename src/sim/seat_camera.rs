@@ -94,6 +94,11 @@ pub struct SeatCamera {
     /// state only; `update_follow` clears it when the object dies or leaves
     /// the selection.
     follow_target: Option<u64>,
+    /// RFC 0002 section 11's camera revision: counts every committed change of
+    /// [`Self::position`] or [`Self::view`]. An observation reports it and a
+    /// spatial action names the revision it was aimed with; a stale stamp is
+    /// refused. Unhashed interface state, never a command or a frame.
+    revision: u64,
 }
 
 impl Default for SeatCamera {
@@ -103,6 +108,7 @@ impl Default for SeatCamera {
             view: CameraView::stock(),
             bookmarks: [None; 4],
             follow_target: None,
+            revision: 0,
         }
     }
 }
@@ -201,12 +207,11 @@ impl SeatCamera {
     ) -> Self {
         let mut camera = Self::new(view);
         if let Some((coord, _)) = opening_view(sim, house) {
-            camera.focus_on_lepton(coord);
+            camera.focus_on_lepton_clamped(coord, bounds);
         } else if let Some(bounds) = bounds {
             let (x, y, width, height) = tactical_scroll_rect(bounds);
-            camera.focus_on_world((x + width / 2.0, y + height / 2.0));
+            camera.focus_on_world_clamped((x + width / 2.0, y + height / 2.0), Some(bounds));
         }
-        camera.clamp(bounds);
         camera
     }
 
@@ -214,10 +219,45 @@ impl SeatCamera {
         self.position
     }
 
+    /// The committed camera revision (RFC 0002 section 11): 0 before the
+    /// first move, and one more for every committed change of the position
+    /// or the viewport.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Whether a spatial action stamped with `revision` may run: an unstamped
+    /// action (0) names no revision and is always admitted; a stamped one
+    /// only while the camera has not moved since the observation that
+    /// supplied it.
+    pub fn admits_revision(&self, revision: u64) -> bool {
+        revision == 0 || revision == self.revision
+    }
+
+    /// Keep the revision monotonic across a discontinuity in the interface
+    /// state itself (a restart or a quick load rebuilds or restores the
+    /// camera): the restored camera is one move past the revision the seat
+    /// had before, so a stamp from before the discontinuity is stale.
+    pub fn ensure_revision_at_least(&mut self, revision: u64) {
+        self.revision = self.revision.max(revision);
+    }
+
+    /// Commit a position and view as one change: identical values leave the
+    /// revision alone, anything else counts once.
+    fn commit(&mut self, position: (f32, f32), view: CameraView) -> bool {
+        if position == self.position && view == self.view {
+            return false;
+        }
+        self.position = position;
+        self.view = view;
+        self.revision = self.revision.wrapping_add(1);
+        true
+    }
+
     /// An absolute view change (`SetViewToCoordInstant 0x006D6070`): the
     /// committed position is replaced whole.
     pub fn set_position(&mut self, position: (f32, f32)) {
-        self.position = position;
+        self.commit(position, self.view);
     }
 
     pub fn view(&self) -> CameraView {
@@ -225,7 +265,14 @@ impl SeatCamera {
     }
 
     pub fn set_view(&mut self, view: CameraView) {
-        self.view = view;
+        self.commit(self.position, view);
+    }
+
+    /// Replace the view ahead of the clamp, committing the final position and
+    /// view once: joining or restarting with a new viewport is one change.
+    pub fn set_view_clamped(&mut self, view: CameraView, bounds: Option<PlayfieldBounds>) {
+        let position = self.clamped_position(self.position, view, bounds);
+        self.commit(position, view);
     }
 
     /// The world point at the battlefield's top-left corner: the stored
@@ -264,9 +311,20 @@ impl SeatCamera {
     /// Put `world` at the centre of the tactical view
     /// (`UpdateViewport6D8B30`'s forward conversion).
     pub fn focus_on_world(&mut self, world: (f32, f32)) {
+        let position = self.top_left_for_world(world);
+        self.commit(position, self.view);
+    }
+
+    fn top_left_for_world(&self, world: (f32, f32)) -> (f32, f32) {
         let (width, height) = self.view.centring_size();
-        self.position =
-            tactical_camera_top_left(world, width as f32, height as f32, self.view.zoom);
+        tactical_camera_top_left(world, width as f32, height as f32, self.view.zoom)
+    }
+
+    /// [`Self::focus_on_world`] then [`Self::clamp`], as one committed
+    /// change: a target past the bound lands on it without counting twice.
+    pub fn focus_on_world_clamped(&mut self, world: (f32, f32), bounds: Option<PlayfieldBounds>) {
+        let position = self.clamped_position(self.top_left_for_world(world), self.view, bounds);
+        self.commit(position, self.view);
     }
 
     /// Put an absolute lepton coordinate at the centre of the tactical view.
@@ -277,9 +335,26 @@ impl SeatCamera {
         self.focus_on_world(world);
     }
 
+    /// [`Self::focus_on_lepton`] then [`Self::clamp`], as one committed move.
+    pub fn focus_on_lepton_clamped(&mut self, coord: [i32; 3], bounds: Option<PlayfieldBounds>) {
+        let world = crate::util::lepton::absolute_leptons_to_screen(coord[0], coord[1], coord[2]);
+        self.focus_on_world_clamped(world, bounds);
+    }
+
     /// Put a cell's projected cell centre at the centre of the tactical view.
     pub fn focus_on_cell(&mut self, rx: u16, ry: u16, z: u8) {
         self.focus_on_world(cell_centre_world_point(rx, ry, z));
+    }
+
+    /// [`Self::focus_on_cell`] then [`Self::clamp`], as one committed move.
+    pub fn focus_on_cell_clamped(
+        &mut self,
+        rx: u16,
+        ry: u16,
+        z: u8,
+        bounds: Option<PlayfieldBounds>,
+    ) {
+        self.focus_on_world_clamped(cell_centre_world_point(rx, ry, z), bounds);
     }
 
     /// Clamp the committed position to the map's scroll bounds exactly as the
@@ -288,22 +363,33 @@ impl SeatCamera {
     /// is centred rather than alternating. A target off the map lands on the
     /// bound; it is never refused.
     pub fn clamp(&mut self, bounds: Option<PlayfieldBounds>) {
+        let position = self.clamped_position(self.position, self.view, bounds);
+        self.commit(position, self.view);
+    }
+
+    /// The committed position a view would clamp to, without committing it.
+    /// One owner for the clamp arithmetic, so a move that ends inside the
+    /// bounds counts as one change rather than an unclamped step plus a
+    /// correction.
+    fn clamped_position(
+        &self,
+        position: (f32, f32),
+        view: CameraView,
+        bounds: Option<PlayfieldBounds>,
+    ) -> (f32, f32) {
         let Some(bounds) = bounds else {
-            return;
+            return position;
         };
-        let zoom = self.view.zoom;
-        let inset = (
-            self.view.origin.0 as f32 / zoom,
-            self.view.origin.1 as f32 / zoom,
-        );
-        let point = (self.position.0 + inset.0, self.position.1 + inset.1);
+        let zoom = view.zoom;
+        let inset = (view.origin.0 as f32 / zoom, view.origin.1 as f32 / zoom);
+        let point = (position.0 + inset.0, position.1 + inset.1);
         let point = clamp_camera_point_to_local_bounds(
             point,
             bounds,
-            (self.view.tactical.0 as f32, self.view.tactical.1 as f32),
+            (view.tactical.0 as f32, view.tactical.1 as f32),
             zoom,
         );
-        self.position = (point.0 - inset.0, point.1 - inset.1);
+        (point.0 - inset.0, point.1 - inset.1)
     }
 
     /// Put the selection's native view centre (`0x004AE290`: plain centroid,
@@ -319,6 +405,26 @@ impl SeatCamera {
             return false;
         };
         self.focus_on_lepton([centre.0, centre.1, centre.2]);
+        true
+    }
+
+    /// [`Self::focus_on_selection`] then [`Self::clamp`], as one committed
+    /// move. `false` with nothing to centre on.
+    pub fn focus_on_selection_clamped(
+        &mut self,
+        sim: &Simulation,
+        ids: &[u64],
+        bounds: Option<PlayfieldBounds>,
+    ) -> bool {
+        let coords: Vec<(i32, i32, i32)> = ids
+            .iter()
+            .filter_map(|id| sim.entities().get(*id))
+            .map(|entity| entity_lepton_coord(sim, entity))
+            .collect();
+        let Some(centre) = selection_view_centre_leptons(&coords) else {
+            return false;
+        };
+        self.focus_on_lepton_clamped([centre.0, centre.1, centre.2], bounds);
         true
     }
 
@@ -389,8 +495,7 @@ impl SeatCamera {
             .resolved_terrain()
             .and_then(|terrain| terrain.cell(rx, ry))
             .map_or(0, |cell| cell.level);
-        self.focus_on_cell(rx, ry, z);
-        self.clamp(bounds);
+        self.focus_on_cell_clamped(rx, ry, z, bounds);
         true
     }
 
@@ -412,8 +517,7 @@ impl SeatCamera {
         let Some(coord) = home.coord else {
             return false;
         };
-        self.focus_on_lepton(coord);
-        self.clamp(bounds);
+        self.focus_on_lepton_clamped(coord, bounds);
         true
     }
 
@@ -450,6 +554,7 @@ impl SeatCamera {
         sim: &Simulation,
         selected: &[u64],
         outputs: &[crate::sim::world::LifecycleOutput],
+        bounds: Option<PlayfieldBounds>,
     ) -> bool {
         let Some(id) = self.follow_target else {
             return false;
@@ -460,8 +565,11 @@ impl SeatCamera {
                 false
             }
             FollowStep::Centre(coord) => {
+                // One commit with the final clamped view: a target near the
+                // bound does not count its unclamped step and correction
+                // separately, and a frame that stays put counts nothing.
                 let before = self.position;
-                self.focus_on_lepton(coord);
+                self.focus_on_lepton_clamped(coord, bounds);
                 self.position != before
             }
         }
@@ -471,8 +579,9 @@ impl SeatCamera {
     /// clamp (`Scroll_Map 0x004A9840 -> 0x006D8530`). The caller drives the
     /// held direction once per frame; a zero delta still services the clamp.
     pub fn scroll(&mut self, dx: f32, dy: f32, bounds: Option<PlayfieldBounds>) {
-        self.position = (self.position.0 + dx, self.position.1 + dy);
-        self.clamp(bounds);
+        let moved = (self.position.0 + dx, self.position.1 + dy);
+        let position = self.clamped_position(moved, self.view, bounds);
+        self.commit(position, self.view);
     }
 
     /// The display order's objects whose anchors fall inside the battlefield,

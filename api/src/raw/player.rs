@@ -512,6 +512,7 @@ mod tests {
     ) -> proto::Action {
         proto::Action {
             action_id: id,
+            camera_revision: 0,
             action: Some(proto::action::Action::Order(proto::ActionRawOrder {
                 command,
                 unit_tags,

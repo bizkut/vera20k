@@ -465,6 +465,7 @@ mod tests {
             let seat_mcv = mcv(&scenario);
             let deploy = proto::Action {
                 action_id: 1,
+                camera_revision: 0,
                 action: Some(proto::action::Action::Order(proto::ActionRawOrder {
                     command: 6,
                     unit_tags: vec![seat_mcv],

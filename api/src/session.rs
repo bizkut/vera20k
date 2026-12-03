@@ -306,6 +306,10 @@ struct SeatBook {
     /// InterfaceOptions.raw_affects_selection: the admitted units of a raw
     /// order become this seat's selection (RFC 0002 section 8, "Selection").
     raw_affects_selection: bool,
+    /// The seat's spatial layer grid and tactical viewport (RFC 0002 section
+    /// 11). Interface state; it sets the camera's viewport and is reported
+    /// with every camera. Cloned by a quick save.
+    spatial: vera20k_core::sim::seat_spatial::SpatialCameraSetup,
     /// The seat's own selection. UI/API state, never the shared simulation's
     /// local byte and never a command.
     selection: vera20k_core::sim::seat_selection::SeatSelection,
@@ -371,6 +375,24 @@ fn opening_seat_book(
         camera,
         ..SeatBook::default()
     }
+}
+
+/// A join's `InterfaceOptions.spatial` as the core setup. A pair given one
+/// side only, a zero dimension, or one over the core bound is refused so the
+/// join is too (RFC 0002 section 11).
+fn spatial_setup_from_proto(
+    setup: &proto::SpatialCameraSetup,
+) -> Result<vera20k_core::sim::seat_spatial::SpatialCameraSetup, String> {
+    use vera20k_core::sim::seat_spatial::SpatialCameraSetup;
+    let pair = |width: Option<u32>, height: Option<u32>| match (width, height) {
+        (None, None) => Ok(None),
+        (Some(width), Some(height)) => Ok(Some((width, height))),
+        _ => Err("a width and its height must be given together".to_owned()),
+    };
+    let screen = pair(setup.screen_width, setup.screen_height)?;
+    let minimap = pair(setup.minimap_width, setup.minimap_height)?;
+    let viewport = pair(setup.viewport_width, setup.viewport_height)?;
+    SpatialCameraSetup::with_overrides(screen, minimap, viewport).map_err(|error| error.to_string())
 }
 
 /// One seat of a match: the house a connection plays and its bookkeeping. A
@@ -1607,6 +1629,29 @@ impl Session {
             ));
         }
         let token = request.seat_token.as_str();
+        // The interface's spatial setup is checked before the seat changes: a
+        // refused join leaves the seat exactly as it was.
+        let spatial = match request
+            .interface
+            .as_ref()
+            .and_then(|interface| interface.spatial.as_ref())
+        {
+            None => vera20k_core::sim::seat_spatial::SpatialCameraSetup::stock(),
+            Some(setup) => match spatial_setup_from_proto(setup) {
+                Ok(setup) => setup,
+                Err(error_details) => {
+                    return Handled::Reply(self.reply(
+                        id,
+                        response::Response::JoinGame(proto::ResponseJoinGame {
+                            error: Error::InvalidInterface as i32,
+                            error_details,
+                            player_id: 0,
+                            observer: false,
+                        }),
+                    ));
+                }
+            },
+        };
         let Some(index) = game
             .seats
             .iter()
@@ -1657,6 +1702,12 @@ impl Session {
             .interface
             .as_ref()
             .is_some_and(|interface| interface.raw_affects_selection);
+        // The spatial setup sets the seat's camera viewport (RFC 0002 section
+        // 11); the position is kept and re-clamped for the new view.
+        let bounds = game.scenario.runtime.view().playfield_authority().0;
+        let book = &mut game.seats[index].book;
+        book.spatial = spatial;
+        book.camera.set_view_clamped(spatial.camera_view(), bounds);
         // A lockstep match starts when every participant has joined; a join
         // before that parks until the last one does. A Skirmish's one seat
         // always starts it, and a match with no participant is already
@@ -1756,12 +1807,29 @@ impl Session {
         // options across the same seats.
         let interface: Vec<_> = seats
             .iter()
-            .map(|seat| seat.book.raw_affects_selection)
+            .map(|seat| {
+                (
+                    seat.book.raw_affects_selection,
+                    seat.book.spatial,
+                    seat.book.camera.revision(),
+                )
+            })
             .collect();
         let response = match self.load_game(setup, tokens, connections, true) {
             Ok(mut game) => {
-                for (seat, raw_affects_selection) in game.seats.iter_mut().zip(interface) {
+                let bounds = game.scenario.runtime.view().playfield_authority().0;
+                for (seat, (raw_affects_selection, spatial, revision)) in
+                    game.seats.iter_mut().zip(interface)
+                {
                     seat.book.raw_affects_selection = raw_affects_selection;
+                    seat.book.spatial = spatial;
+                    seat.book.camera.set_view_clamped(spatial.camera_view(), bounds);
+                    // A restart is a new interface lifetime for the camera:
+                    // the revision stays monotonic, so a stamp from before
+                    // the restart is stale.
+                    seat.book
+                        .camera
+                        .ensure_revision_at_least(revision.wrapping_add(1));
                 }
                 // The match is the same match again: it stays started even
                 // while a seat's connection is away, and its observers keep
@@ -2481,8 +2549,20 @@ impl Session {
         if let Some(exchange) = game.exchange.as_mut() {
             exchange.clear();
         }
-        for (seat, book) in game.seats.iter_mut().zip(&saved.books) {
+        // The camera revision stays monotonic across a load: the restored
+        // camera is one move past what the seat had, so a stamp from before
+        // the load is stale even when the restored view is identical.
+        let revisions: Vec<u64> = game
+            .seats
+            .iter()
+            .map(|seat| seat.book.camera.revision())
+            .collect();
+        for (seat, (book, revision)) in game.seats.iter_mut().zip(saved.books.iter().zip(revisions))
+        {
             seat.book = book.clone();
+            seat.book
+                .camera
+                .ensure_revision_at_least(revision.wrapping_add(1));
         }
         // A step parked before the load answers at the loaded frame: the
         // connection waits for it, and the match it pledged into is gone.
@@ -3442,13 +3522,21 @@ impl Game {
             && let Some(player) = raw_data.player.as_mut()
         {
             let camera = &self.seats[index].book.camera;
+            let spatial = self.seats[index].book.spatial;
             let (x, y) = camera.world_origin();
             let (width, height) = camera.world_size();
+            let (screen_width, screen_height) = spatial.screen();
+            let (minimap_width, minimap_height) = spatial.minimap();
             player.camera = Some(proto::Camera {
                 x,
                 y,
                 width: width.round() as u32,
                 height: height.round() as u32,
+                revision: camera.revision(),
+                screen_width,
+                screen_height,
+                minimap_width,
+                minimap_height,
             });
         }
         let color = view.map(|index| self.seat_color(index)).unwrap_or_default();
@@ -3967,10 +4055,18 @@ fn keep_seat_frame(
             .map(|control| book.selection.members(sim, seat.house, &control))
             .unwrap_or_default()
     };
-    book.camera
-        .update_follow(scenario.sim(), &follow_selected, &output.lifecycle_outputs);
-    book.camera
-        .clamp(scenario.runtime.view().playfield_authority().0);
+    let bounds = scenario.runtime.view().playfield_authority().0;
+    book.camera.update_follow(
+        scenario.sim(),
+        &follow_selected,
+        &output.lifecycle_outputs,
+        bounds,
+    );
+    // The follow frame commits its clamped view itself; a frame without a
+    // follow still services a map-bound change.
+    if book.camera.follow_target().is_none() {
+        book.camera.clamp(bounds);
+    }
     book.formation_locks
         .retain(|id| scenario.sim().entities().get(id).is_some_and(|entity| entity.is_alive()));
     // A deleted plan node clears or hands on this seat's highlight
@@ -4503,6 +4599,70 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_join_spatial_setup_is_checked_and_defaults_to_stock() {
+        use vera20k_core::sim::seat_spatial::SpatialCameraSetup;
+        assert_eq!(
+            spatial_setup_from_proto(&proto::SpatialCameraSetup::default()).unwrap(),
+            SpatialCameraSetup::stock()
+        );
+        let full = proto::SpatialCameraSetup {
+            screen_width: Some(320),
+            screen_height: Some(240),
+            minimap_width: Some(32),
+            minimap_height: Some(24),
+            viewport_width: Some(400),
+            viewport_height: Some(300),
+        };
+        let setup = spatial_setup_from_proto(&full).unwrap();
+        assert_eq!(setup.screen(), (320, 240));
+        assert_eq!(setup.minimap(), (32, 24));
+        assert_eq!(setup.viewport(), (400, 300));
+        // One side of a pair names nothing the setup can use.
+        let half = proto::SpatialCameraSetup {
+            screen_width: Some(64),
+            ..Default::default()
+        };
+        assert!(
+            spatial_setup_from_proto(&half)
+                .unwrap_err()
+                .contains("together")
+        );
+        let zero = proto::SpatialCameraSetup {
+            screen_width: Some(0),
+            screen_height: Some(64),
+            ..Default::default()
+        };
+        assert!(spatial_setup_from_proto(&zero).unwrap_err().contains("zero"));
+        let large = proto::SpatialCameraSetup {
+            viewport_width: Some(5000),
+            viewport_height: Some(300),
+            ..Default::default()
+        };
+        assert!(
+            spatial_setup_from_proto(&large)
+                .unwrap_err()
+                .contains("larger")
+        );
+    }
+
+    /// Two observations of the same simulation differ only in the seat camera
+    /// revision, which is monotonic across a quick load by contract.
+    fn without_camera_revision(
+        mut observation: proto::ResponseObservation,
+    ) -> proto::ResponseObservation {
+        if let Some(raw) = observation
+            .observation
+            .as_mut()
+            .and_then(|observation| observation.raw_data.as_mut())
+            && let Some(player) = raw.player.as_mut()
+            && let Some(camera) = player.camera.as_mut()
+        {
+            camera.revision = 0;
+        }
+        observation
+    }
+
     fn skirmish(seed: u32) -> request::Request {
         let row = |kind: PlayerType, difficulty: proto::Difficulty| PlayerSetup {
             r#type: kind as i32,
@@ -4778,6 +4938,7 @@ mod tests {
                 .tag;
             let deploy = proto::Action {
                 action_id: 41,
+                camera_revision: 0,
                 action: Some(proto::action::Action::Order(proto::ActionRawOrder {
                     command: 6,
                     unit_tags: vec![mcv],
@@ -4873,6 +5034,7 @@ mod tests {
             unit_tags.extend(second);
             let plan = proto::Action {
                 action_id: 51,
+                camera_revision: 0,
                 action: Some(proto::action::Action::Plan(proto::ActionRawPlan {
                     unit_tags,
                     nodes: vec![proto::ActionRawPlanNode {
@@ -5094,6 +5256,7 @@ mod tests {
                 false,
                 join(Some(proto::InterfaceOptions {
                     raw_affects_selection: true,
+                    spatial: None,
                 })),
             );
             assert!(matches!(
@@ -5140,6 +5303,138 @@ mod tests {
         });
     }
 
+    /// A join's spatial setup sets the seat camera's viewport and layer grid,
+    /// and an absurd one is refused before the seat changes.
+    #[test]
+    #[ignore = "requires the retail install: creates a stock match"]
+    fn join_spatial_setup_sets_the_camera_viewport_and_refuses_an_absurd_one() {
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            let request::Request::CreateGame(create) = skirmish(14) else {
+                unreachable!()
+            };
+            let Some(response::Response::CreateGame(created)) =
+                send(&mut session, true, request::Request::CreateGame(create)).response
+            else {
+                panic!("create_game was refused");
+            };
+            let token = created.seat_tokens[0].clone();
+            let spatial = proto::SpatialCameraSetup {
+                screen_width: Some(320),
+                screen_height: Some(240),
+                minimap_width: Some(32),
+                minimap_height: Some(24),
+                viewport_width: Some(400),
+                viewport_height: Some(300),
+            };
+            let joined = send(
+                &mut session,
+                false,
+                request::Request::JoinGame(proto::RequestJoinGame {
+                    seat_token: token.clone(),
+                    interface: Some(proto::InterfaceOptions {
+                        raw_affects_selection: false,
+                        spatial: Some(spatial),
+                    }),
+                }),
+            );
+            assert!(matches!(
+                joined.response,
+                Some(response::Response::JoinGame(_))
+            ));
+            {
+                let game = session.game.as_ref().unwrap();
+                assert_eq!(game.seats[0].book.spatial.screen(), (320, 240));
+                assert_eq!(game.seats[0].book.camera.view().tactical, (400, 300));
+                assert_eq!(game.seats[0].book.camera.view().origin, (0, 0));
+            }
+            // A zero viewport is refused, and the seat keeps its setup.
+            let absurd = proto::SpatialCameraSetup {
+                viewport_width: Some(0),
+                viewport_height: Some(300),
+                ..Default::default()
+            };
+            let refused = session.handle(
+                2,
+                false,
+                proto::Request {
+                    id: 9,
+                    request: Some(request::Request::JoinGame(proto::RequestJoinGame {
+                        seat_token: token,
+                        interface: Some(proto::InterfaceOptions {
+                            raw_affects_selection: false,
+                            spatial: Some(absurd),
+                        }),
+                    })),
+                },
+            );
+            let Handled::Reply(refused) = refused else {
+                panic!("a join always replies");
+            };
+            let Some(response::Response::JoinGame(refused)) = refused.response else {
+                panic!("the join reply is a join reply");
+            };
+            assert_eq!(
+                refused.error,
+                proto::response_join_game::Error::InvalidInterface as i32
+            );
+            assert!(refused.error_details.contains("zero"), "{refused:?}");
+            let game = session.game.as_ref().unwrap();
+            assert_eq!(game.seats[0].book.spatial.screen(), (320, 240));
+            assert_eq!(game.seats[0].book.camera.view().tactical, (400, 300));
+        });
+    }
+
+    /// A quick load restores the saved camera, and the revision stays
+    /// monotonic: the restored camera is one move past the saved revision, so
+    /// a stamp from before the load is stale.
+    #[test]
+    #[ignore = "requires the retail install: creates a stock match"]
+    fn quick_load_keeps_the_camera_revision_monotonic() {
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            let request::Request::CreateGame(create) = skirmish(15) else {
+                unreachable!()
+            };
+            let Some(response::Response::CreateGame(created)) =
+                send(&mut session, true, request::Request::CreateGame(create)).response
+            else {
+                panic!("create_game was refused");
+            };
+            let joined = send(
+                &mut session,
+                false,
+                request::Request::JoinGame(proto::RequestJoinGame {
+                    seat_token: created.seat_tokens[0].clone(),
+                    interface: None,
+                }),
+            );
+            assert!(matches!(
+                joined.response,
+                Some(response::Response::JoinGame(_))
+            ));
+            let saved = session.game.as_ref().unwrap().seats[0]
+                .book
+                .camera
+                .revision();
+            let save = send(
+                &mut session,
+                true,
+                request::Request::QuickSave(proto::RequestQuickSave {}),
+            );
+            assert!(save.response.is_some(), "{save:?}");
+            let load = send(
+                &mut session,
+                true,
+                request::Request::QuickLoad(proto::RequestQuickLoad {}),
+            );
+            assert!(load.response.is_some(), "{load:?}");
+            let camera = &session.game.as_ref().unwrap().seats[0].book.camera;
+            assert!(camera.revision() > saved);
+            assert!(!camera.admits_revision(saved));
+        });
+    }
+
     /// A restart rebuilds each seat's book from the setup, but the join-time
     /// `InterfaceOptions` belong to the connection, not the match: they
     /// survive the restart like the seat and its token do.
@@ -5163,6 +5458,13 @@ mod tests {
                     seat_token: created.seat_tokens[0].clone(),
                     interface: Some(proto::InterfaceOptions {
                         raw_affects_selection: true,
+                        spatial: Some(proto::SpatialCameraSetup {
+                            screen_width: Some(128),
+                            screen_height: Some(96),
+                            viewport_width: Some(400),
+                            viewport_height: Some(300),
+                            ..Default::default()
+                        }),
                     }),
                 }),
             );
@@ -5170,17 +5472,24 @@ mod tests {
                 joined.response,
                 Some(response::Response::JoinGame(_))
             ));
+            let before = session.game.as_ref().unwrap().seats[0]
+                .book
+                .camera
+                .revision();
             let restart = send(
                 &mut session,
                 true,
                 request::Request::RestartGame(proto::RequestRestartGame::default()),
             );
             assert!(restart.error.is_empty(), "{:?}", restart.error);
-            assert!(
-                session.game.as_ref().unwrap().seats[0]
-                    .book
-                    .raw_affects_selection
-            );
+            let game = session.game.as_ref().unwrap();
+            assert!(game.seats[0].book.raw_affects_selection);
+            assert_eq!(game.seats[0].book.spatial.screen(), (128, 96));
+            assert_eq!(game.seats[0].book.camera.view().tactical, (400, 300));
+            // The revision stays monotonic across the restart, so a stamp
+            // from before it is stale.
+            assert!(game.seats[0].book.camera.revision() > before);
+            assert!(!game.seats[0].book.camera.admits_revision(before));
         });
     }
 
@@ -5224,6 +5533,7 @@ mod tests {
                 .expect("the seat's MCV");
             let deploy = proto::Action {
                 action_id: 5,
+                camera_revision: 0,
                 action: Some(proto::action::Action::Order(proto::ActionRawOrder {
                     command: 6,
                     unit_tags: vec![mcv.tag],
@@ -5304,7 +5614,13 @@ mod tests {
             assert_eq!(state_hash(&mut session), saved.state_hash);
             let (again, again_observations) = play(&mut session);
             assert_eq!(again, hashes, "every frame hashes as before the load");
-            assert_eq!(again_observations, observations);
+            let strip = |observations: Vec<proto::ResponseObservation>| {
+                observations
+                    .into_iter()
+                    .map(without_camera_revision)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(strip(again_observations), strip(observations));
         });
     }
 
@@ -5399,7 +5715,17 @@ mod tests {
                 request::Request::QuickLoad(proto::RequestQuickLoad {}),
             );
             assert_eq!(state_hash(&mut session), saved.state_hash);
-            assert_eq!(play(&mut session), first, "every frame as before the load");
+            let strip = |frames: Vec<(u64, proto::ResponseObservation)>| {
+                frames
+                    .into_iter()
+                    .map(|(hash, observation)| (hash, without_camera_revision(observation)))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(
+                strip(play(&mut session)),
+                strip(first),
+                "every frame as before the load"
+            );
         });
     }
 
@@ -5815,6 +6141,7 @@ mod tests {
         let act = request::Request::Action(proto::RequestAction {
             actions: vec![proto::Action {
                 action_id: 41,
+                camera_revision: 0,
                 action: Some(proto::action::Action::Order(proto::ActionRawOrder {
                     command: 6,
                     unit_tags: vec![mcv],
@@ -6071,6 +6398,7 @@ mod tests {
                     let act = request::Request::Action(proto::RequestAction {
                         actions: vec![proto::Action {
                             action_id: 1,
+                            camera_revision: 0,
                             action: Some(proto::action::Action::Order(proto::ActionRawOrder {
                                 command: 9,
                                 value: Some(proto::action_raw_order::Value::Type(kind.into())),
@@ -6406,6 +6734,7 @@ mod tests {
             assert!(opening.x.is_finite() && opening.y.is_finite());
             let move_to = proto::Action {
                 action_id: 1,
+                camera_revision: 0,
                 action: Some(proto::action::Action::CameraMove(proto::ActionCameraMove {
                     target: Some(proto::action_camera_move::Target::Center(proto::Point {
                         x: 40 * 256 + 128,
@@ -6457,6 +6786,7 @@ mod tests {
             request: Some(request::Request::Action(proto::RequestAction {
                 actions: vec![proto::Action {
                     action_id,
+                    camera_revision: 0,
                     action: Some(proto::action::Action::Selection(proto::ActionSelection {
                         kind: proto::action_selection::Kind::Tags as i32,
                         unit_tags: vec![tag],
@@ -6493,6 +6823,7 @@ mod tests {
             request: Some(request::Request::Action(proto::RequestAction {
                 actions: vec![proto::Action {
                     action_id,
+                    camera_revision: 0,
                     action: Some(proto::action::Action::Selection(proto::ActionSelection {
                         kind: kind as i32,
                         unit_tags: Vec::new(),
@@ -6534,6 +6865,7 @@ mod tests {
             request: Some(request::Request::Action(proto::RequestAction {
                 actions: vec![proto::Action {
                     action_id,
+                    camera_revision: 0,
                     action: Some(proto::action::Action::Order(proto::ActionRawOrder {
                         command,
                         unit_tags: vec![tag],
@@ -6930,6 +7262,7 @@ mod tests {
             let order = |id: u32, command: u32, value: Option<proto::action_raw_order::Value>| {
                 proto::Action {
                     action_id: id,
+                    camera_revision: 0,
                     action: Some(proto::action::Action::Order(proto::ActionRawOrder {
                         command,
                         value,
@@ -7474,6 +7807,7 @@ mod tests {
                 SEAT_B,
                 proto::Action {
                     action_id: 7,
+                    camera_revision: 0,
                     action: Some(proto::action::Action::Order(proto::ActionRawOrder {
                         command: 9,
                         value: Some(proto::action_raw_order::Value::Type("E1".to_owned())),
@@ -8089,6 +8423,7 @@ mod tests {
     ) -> proto::Action {
         proto::Action {
             action_id,
+            camera_revision: 0,
             action: Some(proto::action::Action::Chat(proto::ActionChat {
                 message: message.to_owned(),
                 scope: scope as i32,
@@ -8650,6 +8985,7 @@ mod tests {
     fn taunt_action(action_id: u32, number: u32) -> proto::Action {
         proto::Action {
             action_id,
+            camera_revision: 0,
             action: Some(proto::action::Action::Taunt(proto::ActionTaunt { number })),
         }
     }
@@ -8884,6 +9220,7 @@ mod tests {
                 request: Some(request::Request::Action(proto::RequestAction {
                     actions: vec![proto::Action {
                         action_id: 1,
+                        camera_revision: 0,
                         action: Some(proto::action::Action::Selection(proto::ActionSelection {
                             kind: proto::action_selection::Kind::Tags as i32,
                             unit_tags: vec![mcv.tag, dog, engineer],
@@ -9253,6 +9590,7 @@ mod tests {
     fn auto_load_action(action_id: u32) -> proto::Action {
         proto::Action {
             action_id,
+            camera_revision: 0,
             action: Some(proto::action::Action::AutoLoad(proto::ActionAutoLoad {})),
         }
     }
@@ -9260,6 +9598,7 @@ mod tests {
     fn beacon_action(action_id: u32) -> proto::Action {
         proto::Action {
             action_id,
+            camera_revision: 0,
             action: Some(proto::action::Action::Mode(proto::ActionToggleMode {
                 mode: proto::action_toggle_mode::Mode::Beacon as i32,
             })),

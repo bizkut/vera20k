@@ -1715,6 +1715,48 @@ superweapon's shared-selector launch are the phase 6 spatial actions;
 that need private type gates (PlantC4, Ares archive) and wall/ready-building
 rows are omitted as named residuals.
 
+### Phase 6, chain 1 as built (protocol 0.17)
+
+The first spatial chain builds the projection metadata and the camera revision, without
+layers or spatial actions. `SpatialCameraSetup` rides on `RequestJoinGame.interface.spatial`
+and is per seat: screen `(W, H)` and minimap resolutions in layer pixels and the viewport in
+tactical pixels. Every field is optional; an absent pair keeps the default. The viewport
+becomes the seat camera's `CameraView` (stock frame corner, zoom 1), so the clamp and the
+screen-scoped selection stage use it. Zero, incomplete and absurd dimensions (over 4096)
+refuse the join with `INVALID_INTERFACE` before the seat changes; a restart carries the setup
+with the seat like `raw_affects_selection`.
+
+`sim::seat_spatial` is the one owner of the projection. A screen bin's half-open tactical-pixel
+rectangle, its centre sample and the world sample through the camera window are computed there;
+the cell is the game's own `screen_to_cell_tactical_inverse` (`0x006D6590`). A minimap layer
+pixel is resampled onto the radar's generated primary surface and resolved by
+`RenderCellPixel 0x00655CB8`; for a camera move the radar click's viewport clamp
+(`0x00653D7A..0x00653E66`) moved from `render/radar/interaction.rs` into
+`sim::seat_radar::geometry`, and `focus_camera_on_radar_pixel`/`radar_click_camera_target` are
+the shared centring owner (`Get_Center_Coords 0x00480A30`, ground Z, then the camera clamp). The
+windowed client's radar camera path calls `radar_click_camera_target` for the same cell and lepton
+coordinate, then applies it to its presentation camera; `focus_camera_on_radar_pixel` is the
+headless-seat composition with `SeatCamera`. The client's presentation camera, zoom, tracker and
+drawing stay in the client.
+
+`SeatCamera` carries a revision that counts every committed change of the position or the
+viewport: a `camera_move`, Home, a follow step, a group centre, a bookmark recall, a scroll, and
+a clamp that moves after the map bounds change. A move that a bound corrects is committed once,
+so pushing against the edge counts nothing and a real move counts exactly once. Identical values
+do not count, and the revision is unhashed interface state. It is monotonic per seat across
+interface discontinuities: a restart and a quick load restore the camera one move past the
+revision the seat had, so a stamp from before either is stale. `PlayerRaw.camera` reports it beside the origin, viewport and the
+screen and minimap layer sizes. The action envelope has `Action.camera_revision` (absent/0: no
+stamp); `SeatCamera::admits_revision` is the stale check, tested in core and wired by the
+spatial-actions chain.
+
+Ambiguities resolved here: the RFC names the default viewport (the stock 856 × 736 battlefield)
+but not the default layer sizes; the screen and minimap default to pysc2's 64 × 64, and the
+client may ask any checked size. The RFC does not name a refusal code for a stale stamp; the
+check returns a boolean and the spatial-actions chain picks the wire code. Residuals: the feature
+layers, the spatial actions (including `CameraMove{minimap_point}`) and the radar's own dots and
+beacons layer remain later phase 6 chains.
+
 ## Risks
 
 | Risk | Effect | Answer |
@@ -1758,6 +1800,7 @@ rows are omitted as named residuals.
 
 | Version | Date | Change |
 | --- | --- | --- |
+| 0.21.0 | 2026-12-03 | Phase 6 begins: `SpatialCameraSetup` on the join, the spatial projection owner (`sim::seat_spatial`), the radar click clamp and camera centring moved to core, and the per-seat camera revision with `PlayerRaw.camera` reporting it and `Action.camera_revision` (protocol 0.17). Layers and spatial actions remain later chains. |
 | 0.20.0 | 2026-12-03 | Phase 5 acceptance: `seat_interface_parity` as one suite over every part, `keyboard_catalog_test`, the remaining `ActionUI` kinds, the `abilities` query and `Observation.abilities`, and the windowed-game-unchanged LAN comparison. Protocol 0.16. |
 | 0.19.0 | 2026-12-03 | Phase 5 completes section 10: radar projection, per-viewer visibility and event admission in core (`sim::seat_radar`), the client switched, per-seat radar events and deduped alerts, `QueryRadar`, and the pre-move parity corpora; phase 5's remaining acceptance items are named. |
 | 0.18.0 | 2026-12-02 | Phase 5 continues: the camera position and clamp in core (`sim::seat_camera`), the client switched, per-seat cameras, `ActionCameraMove`, `KIND_GROUP_CENTER`, `PlayerRaw.camera`, and the screen-scoped selection stage closed. |

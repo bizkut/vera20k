@@ -76,6 +76,7 @@ pub(crate) fn labels(
                 game_loop,
                 action: action.map(|action| proto::Action {
                     action_id: 0,
+                    camera_revision: 0,
                     action: Some(action),
                 }),
                 unit_tags: units,

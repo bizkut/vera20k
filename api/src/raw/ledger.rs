@@ -387,6 +387,7 @@ mod tests {
             vec![CheckedAction {
                 action: proto::Action {
                     action_id: 9,
+                    camera_revision: 0,
                     action: Some(proto::action::Action::Selection(proto::ActionSelection {
                         kind: proto::action_selection::Kind::Next as i32,
                         ..Default::default()
@@ -415,6 +416,7 @@ mod tests {
             vec![CheckedAction {
                 action: proto::Action {
                     action_id: 5,
+                    camera_revision: 0,
                     action: None,
                 },
                 units: vec![11, 12],
@@ -447,6 +449,7 @@ mod tests {
             vec![CheckedAction {
                 action: proto::Action {
                     action_id: 7,
+                    camera_revision: 0,
                     action: Some(proto::action::Action::Smart(proto::ActionSmart::default())),
                 },
                 units: vec![11],

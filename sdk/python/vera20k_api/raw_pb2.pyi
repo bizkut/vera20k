@@ -553,16 +553,26 @@ class PlayerRaw(_message.Message):
     def __init__(self, production: _Optional[_Iterable[_Union[Production, _Mapping]]] = ..., build_options: _Optional[_Iterable[_Union[BuildOption, _Mapping]]] = ..., ready_buildings: _Optional[_Iterable[str]] = ..., superweapons: _Optional[_Iterable[_Union[SuperWeaponState, _Mapping]]] = ..., superweapon_timers: _Optional[_Iterable[_Union[SuperWeaponTimer, _Mapping]]] = ..., relations: _Optional[_Iterable[_Union[Relation, _Mapping]]] = ..., type_counts: _Optional[_Iterable[_Union[TypeCount, _Mapping]]] = ..., category_counts: _Optional[_Iterable[_Union[CategoryCount, _Mapping]]] = ..., factories: _Optional[_Iterable[_Union[FactoryCount, _Mapping]]] = ..., harvesters: _Optional[int] = ..., refineries: _Optional[int] = ..., idle_harvesters: _Optional[int] = ..., idle_factories: _Optional[int] = ..., camera: _Optional[_Union[Camera, _Mapping]] = ...) -> None: ...
 
 class Camera(_message.Message):
-    __slots__ = ("x", "y", "width", "height")
+    __slots__ = ("x", "y", "width", "height", "revision", "screen_width", "screen_height", "minimap_width", "minimap_height")
     X_FIELD_NUMBER: _ClassVar[int]
     Y_FIELD_NUMBER: _ClassVar[int]
     WIDTH_FIELD_NUMBER: _ClassVar[int]
     HEIGHT_FIELD_NUMBER: _ClassVar[int]
+    REVISION_FIELD_NUMBER: _ClassVar[int]
+    SCREEN_WIDTH_FIELD_NUMBER: _ClassVar[int]
+    SCREEN_HEIGHT_FIELD_NUMBER: _ClassVar[int]
+    MINIMAP_WIDTH_FIELD_NUMBER: _ClassVar[int]
+    MINIMAP_HEIGHT_FIELD_NUMBER: _ClassVar[int]
     x: float
     y: float
     width: int
     height: int
-    def __init__(self, x: _Optional[float] = ..., y: _Optional[float] = ..., width: _Optional[int] = ..., height: _Optional[int] = ...) -> None: ...
+    revision: int
+    screen_width: int
+    screen_height: int
+    minimap_width: int
+    minimap_height: int
+    def __init__(self, x: _Optional[float] = ..., y: _Optional[float] = ..., width: _Optional[int] = ..., height: _Optional[int] = ..., revision: _Optional[int] = ..., screen_width: _Optional[int] = ..., screen_height: _Optional[int] = ..., minimap_width: _Optional[int] = ..., minimap_height: _Optional[int] = ...) -> None: ...
 
 class CategoryCount(_message.Message):
     __slots__ = ("category", "owned", "on_map")
@@ -931,8 +941,9 @@ class RequestAction(_message.Message):
     def __init__(self, actions: _Optional[_Iterable[_Union[Action, _Mapping]]] = ...) -> None: ...
 
 class Action(_message.Message):
-    __slots__ = ("action_id", "order", "cheer", "resign", "diplomacy", "chat", "smart", "selection", "plan", "mode", "sidebar_tab", "sidebar_scroll", "cameo_click", "camera_move", "camera", "ui_mode", "taunt", "delete_marked", "fire_tactical_sw", "auto_load")
+    __slots__ = ("action_id", "camera_revision", "order", "cheer", "resign", "diplomacy", "chat", "smart", "selection", "plan", "mode", "sidebar_tab", "sidebar_scroll", "cameo_click", "camera_move", "camera", "ui_mode", "taunt", "delete_marked", "fire_tactical_sw", "auto_load")
     ACTION_ID_FIELD_NUMBER: _ClassVar[int]
+    CAMERA_REVISION_FIELD_NUMBER: _ClassVar[int]
     ORDER_FIELD_NUMBER: _ClassVar[int]
     CHEER_FIELD_NUMBER: _ClassVar[int]
     RESIGN_FIELD_NUMBER: _ClassVar[int]
@@ -953,6 +964,7 @@ class Action(_message.Message):
     FIRE_TACTICAL_SW_FIELD_NUMBER: _ClassVar[int]
     AUTO_LOAD_FIELD_NUMBER: _ClassVar[int]
     action_id: int
+    camera_revision: int
     order: ActionRawOrder
     cheer: ActionCheer
     resign: ActionResign
@@ -972,7 +984,7 @@ class Action(_message.Message):
     delete_marked: ActionDeleteMarked
     fire_tactical_sw: ActionFireTacticalSw
     auto_load: ActionAutoLoad
-    def __init__(self, action_id: _Optional[int] = ..., order: _Optional[_Union[ActionRawOrder, _Mapping]] = ..., cheer: _Optional[_Union[ActionCheer, _Mapping]] = ..., resign: _Optional[_Union[ActionResign, _Mapping]] = ..., diplomacy: _Optional[_Union[ActionDiplomacy, _Mapping]] = ..., chat: _Optional[_Union[ActionChat, _Mapping]] = ..., smart: _Optional[_Union[ActionSmart, _Mapping]] = ..., selection: _Optional[_Union[ActionSelection, _Mapping]] = ..., plan: _Optional[_Union[ActionRawPlan, _Mapping]] = ..., mode: _Optional[_Union[ActionToggleMode, _Mapping]] = ..., sidebar_tab: _Optional[_Union[ActionSidebarTab, _Mapping]] = ..., sidebar_scroll: _Optional[_Union[ActionSidebarScroll, _Mapping]] = ..., cameo_click: _Optional[_Union[ActionCameoClick, _Mapping]] = ..., camera_move: _Optional[_Union[ActionCameraMove, _Mapping]] = ..., camera: _Optional[_Union[ActionCamera, _Mapping]] = ..., ui_mode: _Optional[_Union[ActionUiMode, _Mapping]] = ..., taunt: _Optional[_Union[ActionTaunt, _Mapping]] = ..., delete_marked: _Optional[_Union[ActionDeleteMarked, _Mapping]] = ..., fire_tactical_sw: _Optional[_Union[ActionFireTacticalSw, _Mapping]] = ..., auto_load: _Optional[_Union[ActionAutoLoad, _Mapping]] = ...) -> None: ...
+    def __init__(self, action_id: _Optional[int] = ..., camera_revision: _Optional[int] = ..., order: _Optional[_Union[ActionRawOrder, _Mapping]] = ..., cheer: _Optional[_Union[ActionCheer, _Mapping]] = ..., resign: _Optional[_Union[ActionResign, _Mapping]] = ..., diplomacy: _Optional[_Union[ActionDiplomacy, _Mapping]] = ..., chat: _Optional[_Union[ActionChat, _Mapping]] = ..., smart: _Optional[_Union[ActionSmart, _Mapping]] = ..., selection: _Optional[_Union[ActionSelection, _Mapping]] = ..., plan: _Optional[_Union[ActionRawPlan, _Mapping]] = ..., mode: _Optional[_Union[ActionToggleMode, _Mapping]] = ..., sidebar_tab: _Optional[_Union[ActionSidebarTab, _Mapping]] = ..., sidebar_scroll: _Optional[_Union[ActionSidebarScroll, _Mapping]] = ..., cameo_click: _Optional[_Union[ActionCameoClick, _Mapping]] = ..., camera_move: _Optional[_Union[ActionCameraMove, _Mapping]] = ..., camera: _Optional[_Union[ActionCamera, _Mapping]] = ..., ui_mode: _Optional[_Union[ActionUiMode, _Mapping]] = ..., taunt: _Optional[_Union[ActionTaunt, _Mapping]] = ..., delete_marked: _Optional[_Union[ActionDeleteMarked, _Mapping]] = ..., fire_tactical_sw: _Optional[_Union[ActionFireTacticalSw, _Mapping]] = ..., auto_load: _Optional[_Union[ActionAutoLoad, _Mapping]] = ...) -> None: ...
 
 class ActionCamera(_message.Message):
     __slots__ = ("kind", "slot", "dx", "dy")

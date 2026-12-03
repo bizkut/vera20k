@@ -245,12 +245,21 @@ message PlayerRaw {
 
 // A seat's camera viewport. The stage is the original's tactical projection:
 // `x`/`y` are the world point at the battlefield's top-left corner and
-// `width`/`height` its size, both in world pixels at zoom 1.
+// `width`/`height` its size, both in world pixels at zoom 1 (the viewport in
+// tactical pixels). `revision` is the seat's camera revision (RFC 0002
+// section 11): it changes whenever the camera position or viewport changes,
+// and a spatial action names the revision it was aimed with. The screen and
+// minimap sizes are the seat's requested layer grid.
 message Camera {
   float x = 1;
   float y = 2;
   uint32 width = 3;
   uint32 height = 4;
+  uint64 revision = 5;
+  uint32 screen_width = 6;
+  uint32 screen_height = 7;
+  uint32 minimap_width = 8;
+  uint32 minimap_height = 9;
 }
 
 message CategoryCount {
@@ -583,6 +592,11 @@ message RequestAction {
 message Action {
   // Chosen by the client and echoed in every result.
   uint32 action_id = 1;
+  // The camera revision this action was aimed with (RFC 0002 section 11).
+  // Absent or 0: the action names no revision. A spatial action stamped with
+  // a revision the seat's camera has moved past is refused as stale; a
+  // non-spatial action ignores the stamp.
+  uint64 camera_revision = 22;
   oneof action {
     ActionRawOrder order = 2;
     ActionCheer cheer = 3;

@@ -515,8 +515,7 @@ fn check_camera_move(
     // The map's LocalSize is absent only before a scenario publishes it; a
     // live match has it. Without it the move is still committed unclamped,
     // as the client's renderer fixtures are.
-    camera.focus_on_lepton([center.x, center.y, center.z]);
-    camera.clamp(context.bounds);
+    camera.focus_on_lepton_clamped([center.x, center.y, center.z], context.bounds);
     Ok(CheckedAction {
         action: action.clone(),
         units: Vec::new(),
@@ -565,8 +564,7 @@ fn check_camera_action(
             camera.home(sim, context.rules, context.house, context.bounds);
         }
         Kind::CenterView => {
-            camera.focus_on_selection(sim, &members);
-            camera.clamp(context.bounds);
+            camera.focus_on_selection_clamped(sim, &members, context.bounds);
         }
         Kind::BookmarkSet => {
             let slot = camera_action.slot as usize;
@@ -596,8 +594,7 @@ fn check_camera_action(
                     .resolved_terrain()
                     .and_then(|terrain| terrain.cell(rx, ry))
                     .map_or(0, |cell| cell.level);
-                camera.focus_on_cell(rx, ry, z);
-                camera.clamp(context.bounds);
+                camera.focus_on_cell_clamped(rx, ry, z, context.bounds);
             }
         }
         Kind::Follow => camera.toggle_follow(sim, &members),
@@ -1422,8 +1419,11 @@ fn check_offline_control_group(
                 })
                 .into_iter()
                 .collect();
-            camera.focus_on_selection(sim, &owner.members(sim, context.house, control));
-            camera.clamp(context.bounds);
+            camera.focus_on_selection_clamped(
+                sim,
+                &owner.members(sim, context.house, control),
+                context.bounds,
+            );
             Ok(CheckedAction {
                 action: action.clone(),
                 units: ordered,
@@ -1475,11 +1475,11 @@ fn center_on_group(
     } else {
         current.to_vec()
     };
-    camera.focus_on_selection(
+    camera.focus_on_selection_clamped(
         context.sim,
         &owner.members(context.sim, context.house, control),
+        context.bounds,
     );
-    camera.clamp(context.bounds);
     ordered
 }
 
@@ -2630,6 +2630,7 @@ mod tests {
         fn proto(self) -> proto::Action {
             proto::Action {
                 action_id: self.id,
+                camera_revision: 0,
                 action: Some(proto::action::Action::Order(proto::ActionRawOrder {
                     command: self.command,
                     unit_tags: self.units,
@@ -2643,6 +2644,7 @@ mod tests {
     fn cheer(id: u32) -> proto::Action {
         proto::Action {
             action_id: id,
+            camera_revision: 0,
             action: Some(proto::action::Action::Cheer(proto::ActionCheer {})),
         }
     }
@@ -2650,6 +2652,7 @@ mod tests {
     fn resign(id: u32) -> proto::Action {
         proto::Action {
             action_id: id,
+            camera_revision: 0,
             action: Some(proto::action::Action::Resign(proto::ActionResign {})),
         }
     }
@@ -2658,6 +2661,7 @@ mod tests {
     fn group_action(id: u32, kind: proto::action_selection::Kind, slot: u32) -> proto::Action {
         proto::Action {
             action_id: id,
+            camera_revision: 0,
             action: Some(proto::action::Action::Selection(proto::ActionSelection {
                 kind: kind as i32,
                 unit_tags: Vec::new(),
@@ -2706,6 +2710,7 @@ mod tests {
     fn camera_move_action(id: u32, point: proto::Point) -> proto::Action {
         proto::Action {
             action_id: id,
+            camera_revision: 0,
             action: Some(proto::action::Action::CameraMove(proto::ActionCameraMove {
                 target: Some(proto::action_camera_move::Target::Center(point)),
             })),
@@ -2740,6 +2745,7 @@ mod tests {
             let mut radar = RadarEvents::default();
             let camera_action = |id: u32, kind: proto::action_camera::Kind| proto::Action {
                 action_id: id,
+                camera_revision: 0,
                 action: Some(proto::action::Action::Camera(proto::ActionCamera {
                     kind: kind as i32,
                     slot: 0,
@@ -2750,6 +2756,7 @@ mod tests {
             let mode_action =
                 |id: u32, mode: proto::action_ui_mode::Mode, on: bool| proto::Action {
                     action_id: id,
+                    camera_revision: 0,
                     action: Some(proto::action::Action::UiMode(proto::ActionUiMode {
                         mode: mode as i32,
                         on,
@@ -2802,6 +2809,7 @@ mod tests {
 
             let beacon = proto::Action {
                 action_id: 7,
+                camera_revision: 0,
                 action: Some(proto::action::Action::Mode(proto::ActionToggleMode {
                     mode: proto::action_toggle_mode::Mode::Beacon as i32,
                 })),
@@ -2832,6 +2840,7 @@ mod tests {
 
             let fire = proto::Action {
                 action_id: 8,
+                camera_revision: 0,
                 action: Some(proto::action::Action::FireTacticalSw(
                     proto::ActionFireTacticalSw { index: 0 },
                 )),
@@ -3049,6 +3058,7 @@ mod tests {
                 .expect("a second unit");
             let click = proto::Action {
                 action_id: 1,
+                camera_revision: 0,
                 action: Some(proto::action::Action::Smart(proto::ActionSmart {
                     unit_tags: vec![mcv, gi],
                     target: Some(proto::action_smart::Target::Cell(proto::CellPoint {
@@ -3265,6 +3275,7 @@ mod tests {
                     camera_move_action(2, proto::Point { x: 0, y: 0, z: 0 }),
                     proto::Action {
                         action_id: 3,
+                        camera_revision: 0,
                         action: Some(proto::action::Action::CameraMove(proto::ActionCameraMove {
                             target: None,
                         })),
@@ -3363,6 +3374,7 @@ mod tests {
             let foreign = foreign_tag(&scenario, house);
             let action = proto::Action {
                 action_id: 1,
+                camera_revision: 0,
                 action: Some(proto::action::Action::Smart(proto::ActionSmart {
                     unit_tags: vec![foreign],
                     target: Some(proto::action_smart::Target::Cell(proto::CellPoint {
@@ -3411,6 +3423,7 @@ mod tests {
             };
             let make = |target, fallback_cell| proto::Action {
                 action_id: 1,
+                camera_revision: 0,
                 action: Some(proto::action::Action::Smart(proto::ActionSmart {
                     unit_tags: vec![mcv],
                     target: Some(target),
@@ -3447,6 +3460,7 @@ mod tests {
                 };
                 let smart = proto::Action {
                     action_id: 2,
+                    camera_revision: 0,
                     action: Some(proto::action::Action::Smart(proto::ActionSmart {
                         unit_tags: vec![mcv],
                         target,
@@ -3620,6 +3634,7 @@ mod tests {
                 .expect("the seat starts with a build cameo");
             let click = |id: u32, button: proto::CameoButton| proto::Action {
                 action_id: id,
+                camera_revision: 0,
                 action: Some(proto::action::Action::CameoClick(proto::ActionCameoClick {
                     tab: crate::session::sidebar_tab_proto(tab) as i32,
                     index: index as u32,
@@ -3856,6 +3871,7 @@ mod tests {
             .expect("a small house index");
             let diplomacy = |id: u32, player_id: u32| proto::Action {
                 action_id: id,
+                camera_revision: 0,
                 action: Some(proto::action::Action::Diplomacy(proto::ActionDiplomacy {
                     player_id,
                 })),
@@ -4103,6 +4119,7 @@ mod tests {
     ) -> proto::Action {
         proto::Action {
             action_id: id,
+            camera_revision: 0,
             action: Some(proto::action::Action::Selection(proto::ActionSelection {
                 kind: kind as i32,
                 unit_tags: tags.to_vec(),
@@ -4115,6 +4132,7 @@ mod tests {
     fn ui_mode_action(id: u32, mode: proto::action_ui_mode::Mode, on: bool) -> proto::Action {
         proto::Action {
             action_id: id,
+            camera_revision: 0,
             action: Some(proto::action::Action::UiMode(proto::ActionUiMode {
                 mode: mode as i32,
                 on,
@@ -4752,6 +4770,7 @@ mod tests {
     fn plan_action(id: u32, units: &[u64], plan: proto::ActionRawPlan) -> proto::Action {
         proto::Action {
             action_id: id,
+            camera_revision: 0,
             action: Some(proto::action::Action::Plan(proto::ActionRawPlan {
                 unit_tags: units.to_vec(),
                 ..plan
@@ -4861,6 +4880,7 @@ mod tests {
             );
             let click = proto::Action {
                 action_id: 2,
+                camera_revision: 0,
                 action: Some(proto::action::Action::Smart(proto::ActionSmart {
                     unit_tags: units,
                     target: Some(proto::action_smart::Target::Cell(proto::CellPoint {
@@ -5017,6 +5037,7 @@ mod tests {
                 .expect("the deployed construction yard");
             let repair = proto::Action {
                 action_id: 2,
+                camera_revision: 0,
                 action: Some(proto::action::Action::Mode(proto::ActionToggleMode {
                     mode: proto::action_toggle_mode::Mode::Repair as i32,
                 })),
@@ -5142,6 +5163,7 @@ mod tests {
             let mut planning = SeatPlanningMode::default();
             let enter = proto::Action {
                 action_id: 1,
+                camera_revision: 0,
                 action: Some(proto::action::Action::Mode(proto::ActionToggleMode {
                     mode: proto::action_toggle_mode::Mode::Planning as i32,
                 })),
@@ -5188,6 +5210,7 @@ mod tests {
             .expect("the append is admitted");
             let leave = proto::Action {
                 action_id: 3,
+                camera_revision: 0,
                 action: Some(proto::action::Action::Mode(proto::ActionToggleMode {
                     mode: proto::action_toggle_mode::Mode::Planning as i32,
                 })),
@@ -5227,6 +5250,7 @@ mod tests {
             // frame (`planning_append`'s Joined) and add nothing.
             let nine = |id, y| proto::Action {
                 action_id: id,
+                camera_revision: 0,
                 action: Some(proto::action::Action::Plan(proto::ActionRawPlan {
                     unit_tags: vec![mcv],
                     nodes: (0..9).map(|i| plan_node(0, mx + i, y)).collect(),
@@ -5244,6 +5268,7 @@ mod tests {
     fn smart_planning_move(mcv: u64, x: u16, y: u16) -> proto::Action {
         proto::Action {
             action_id: 2,
+            camera_revision: 0,
             action: Some(proto::action::Action::Smart(proto::ActionSmart {
                 unit_tags: vec![mcv],
                 target: Some(proto::action_smart::Target::Cell(proto::CellPoint {
@@ -5258,6 +5283,7 @@ mod tests {
     fn planning_toggle(id: u32) -> proto::Action {
         proto::Action {
             action_id: id,
+            camera_revision: 0,
             action: Some(proto::action::Action::Mode(proto::ActionToggleMode {
                 mode: proto::action_toggle_mode::Mode::Planning as i32,
             })),
@@ -5332,6 +5358,7 @@ mod tests {
             let mut reservation = PlanReservation::default();
             let self_click = proto::Action {
                 action_id: 2,
+                camera_revision: 0,
                 action: Some(proto::action::Action::Smart(proto::ActionSmart {
                     unit_tags: vec![mcv],
                     target: Some(proto::action_smart::Target::UnitTag(mcv)),
@@ -5372,6 +5399,7 @@ mod tests {
             let (_, mcv, (mx, my)) = seat_state(&scenario);
             let sixteen = proto::Action {
                 action_id: 2,
+                camera_revision: 0,
                 action: Some(proto::action::Action::Plan(proto::ActionRawPlan {
                     unit_tags: vec![mcv],
                     nodes: (0..16).map(|i| plan_node(0, mx + i, my)).collect(),
