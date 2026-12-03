@@ -931,7 +931,7 @@ class RequestAction(_message.Message):
     def __init__(self, actions: _Optional[_Iterable[_Union[Action, _Mapping]]] = ...) -> None: ...
 
 class Action(_message.Message):
-    __slots__ = ("action_id", "order", "cheer", "resign", "diplomacy", "chat", "smart", "selection", "plan", "mode", "sidebar_tab", "sidebar_scroll", "cameo_click", "camera_move")
+    __slots__ = ("action_id", "order", "cheer", "resign", "diplomacy", "chat", "smart", "selection", "plan", "mode", "sidebar_tab", "sidebar_scroll", "cameo_click", "camera_move", "camera", "ui_mode", "taunt", "delete_marked", "fire_tactical_sw", "auto_load")
     ACTION_ID_FIELD_NUMBER: _ClassVar[int]
     ORDER_FIELD_NUMBER: _ClassVar[int]
     CHEER_FIELD_NUMBER: _ClassVar[int]
@@ -946,6 +946,12 @@ class Action(_message.Message):
     SIDEBAR_SCROLL_FIELD_NUMBER: _ClassVar[int]
     CAMEO_CLICK_FIELD_NUMBER: _ClassVar[int]
     CAMERA_MOVE_FIELD_NUMBER: _ClassVar[int]
+    CAMERA_FIELD_NUMBER: _ClassVar[int]
+    UI_MODE_FIELD_NUMBER: _ClassVar[int]
+    TAUNT_FIELD_NUMBER: _ClassVar[int]
+    DELETE_MARKED_FIELD_NUMBER: _ClassVar[int]
+    FIRE_TACTICAL_SW_FIELD_NUMBER: _ClassVar[int]
+    AUTO_LOAD_FIELD_NUMBER: _ClassVar[int]
     action_id: int
     order: ActionRawOrder
     cheer: ActionCheer
@@ -960,7 +966,83 @@ class Action(_message.Message):
     sidebar_scroll: ActionSidebarScroll
     cameo_click: ActionCameoClick
     camera_move: ActionCameraMove
-    def __init__(self, action_id: _Optional[int] = ..., order: _Optional[_Union[ActionRawOrder, _Mapping]] = ..., cheer: _Optional[_Union[ActionCheer, _Mapping]] = ..., resign: _Optional[_Union[ActionResign, _Mapping]] = ..., diplomacy: _Optional[_Union[ActionDiplomacy, _Mapping]] = ..., chat: _Optional[_Union[ActionChat, _Mapping]] = ..., smart: _Optional[_Union[ActionSmart, _Mapping]] = ..., selection: _Optional[_Union[ActionSelection, _Mapping]] = ..., plan: _Optional[_Union[ActionRawPlan, _Mapping]] = ..., mode: _Optional[_Union[ActionToggleMode, _Mapping]] = ..., sidebar_tab: _Optional[_Union[ActionSidebarTab, _Mapping]] = ..., sidebar_scroll: _Optional[_Union[ActionSidebarScroll, _Mapping]] = ..., cameo_click: _Optional[_Union[ActionCameoClick, _Mapping]] = ..., camera_move: _Optional[_Union[ActionCameraMove, _Mapping]] = ...) -> None: ...
+    camera: ActionCamera
+    ui_mode: ActionUiMode
+    taunt: ActionTaunt
+    delete_marked: ActionDeleteMarked
+    fire_tactical_sw: ActionFireTacticalSw
+    auto_load: ActionAutoLoad
+    def __init__(self, action_id: _Optional[int] = ..., order: _Optional[_Union[ActionRawOrder, _Mapping]] = ..., cheer: _Optional[_Union[ActionCheer, _Mapping]] = ..., resign: _Optional[_Union[ActionResign, _Mapping]] = ..., diplomacy: _Optional[_Union[ActionDiplomacy, _Mapping]] = ..., chat: _Optional[_Union[ActionChat, _Mapping]] = ..., smart: _Optional[_Union[ActionSmart, _Mapping]] = ..., selection: _Optional[_Union[ActionSelection, _Mapping]] = ..., plan: _Optional[_Union[ActionRawPlan, _Mapping]] = ..., mode: _Optional[_Union[ActionToggleMode, _Mapping]] = ..., sidebar_tab: _Optional[_Union[ActionSidebarTab, _Mapping]] = ..., sidebar_scroll: _Optional[_Union[ActionSidebarScroll, _Mapping]] = ..., cameo_click: _Optional[_Union[ActionCameoClick, _Mapping]] = ..., camera_move: _Optional[_Union[ActionCameraMove, _Mapping]] = ..., camera: _Optional[_Union[ActionCamera, _Mapping]] = ..., ui_mode: _Optional[_Union[ActionUiMode, _Mapping]] = ..., taunt: _Optional[_Union[ActionTaunt, _Mapping]] = ..., delete_marked: _Optional[_Union[ActionDeleteMarked, _Mapping]] = ..., fire_tactical_sw: _Optional[_Union[ActionFireTacticalSw, _Mapping]] = ..., auto_load: _Optional[_Union[ActionAutoLoad, _Mapping]] = ...) -> None: ...
+
+class ActionCamera(_message.Message):
+    __slots__ = ("kind", "slot", "dx", "dy")
+    class Kind(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+        __slots__ = ()
+        KIND_UNSPECIFIED: _ClassVar[ActionCamera.Kind]
+        KIND_CENTER_BASE: _ClassVar[ActionCamera.Kind]
+        KIND_CENTER_VIEW: _ClassVar[ActionCamera.Kind]
+        KIND_BOOKMARK_SET: _ClassVar[ActionCamera.Kind]
+        KIND_BOOKMARK_RECALL: _ClassVar[ActionCamera.Kind]
+        KIND_RADAR_EVENT: _ClassVar[ActionCamera.Kind]
+        KIND_FOLLOW: _ClassVar[ActionCamera.Kind]
+        KIND_SCROLL: _ClassVar[ActionCamera.Kind]
+    KIND_UNSPECIFIED: ActionCamera.Kind
+    KIND_CENTER_BASE: ActionCamera.Kind
+    KIND_CENTER_VIEW: ActionCamera.Kind
+    KIND_BOOKMARK_SET: ActionCamera.Kind
+    KIND_BOOKMARK_RECALL: ActionCamera.Kind
+    KIND_RADAR_EVENT: ActionCamera.Kind
+    KIND_FOLLOW: ActionCamera.Kind
+    KIND_SCROLL: ActionCamera.Kind
+    KIND_FIELD_NUMBER: _ClassVar[int]
+    SLOT_FIELD_NUMBER: _ClassVar[int]
+    DX_FIELD_NUMBER: _ClassVar[int]
+    DY_FIELD_NUMBER: _ClassVar[int]
+    kind: ActionCamera.Kind
+    slot: int
+    dx: int
+    dy: int
+    def __init__(self, kind: _Optional[_Union[ActionCamera.Kind, str]] = ..., slot: _Optional[int] = ..., dx: _Optional[int] = ..., dy: _Optional[int] = ...) -> None: ...
+
+class ActionUiMode(_message.Message):
+    __slots__ = ("mode", "on")
+    class Mode(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+        __slots__ = ()
+        MODE_UNSPECIFIED: _ClassVar[ActionUiMode.Mode]
+        MODE_FORMATION_LINE: _ClassVar[ActionUiMode.Mode]
+        MODE_FORMATION_LOCK: _ClassVar[ActionUiMode.Mode]
+        MODE_FERRY: _ClassVar[ActionUiMode.Mode]
+        MODE_GUARD_ZONE: _ClassVar[ActionUiMode.Mode]
+    MODE_UNSPECIFIED: ActionUiMode.Mode
+    MODE_FORMATION_LINE: ActionUiMode.Mode
+    MODE_FORMATION_LOCK: ActionUiMode.Mode
+    MODE_FERRY: ActionUiMode.Mode
+    MODE_GUARD_ZONE: ActionUiMode.Mode
+    MODE_FIELD_NUMBER: _ClassVar[int]
+    ON_FIELD_NUMBER: _ClassVar[int]
+    mode: ActionUiMode.Mode
+    on: bool
+    def __init__(self, mode: _Optional[_Union[ActionUiMode.Mode, str]] = ..., on: _Optional[bool] = ...) -> None: ...
+
+class ActionTaunt(_message.Message):
+    __slots__ = ("number",)
+    NUMBER_FIELD_NUMBER: _ClassVar[int]
+    number: int
+    def __init__(self, number: _Optional[int] = ...) -> None: ...
+
+class ActionDeleteMarked(_message.Message):
+    __slots__ = ()
+    def __init__(self) -> None: ...
+
+class ActionFireTacticalSw(_message.Message):
+    __slots__ = ("index",)
+    INDEX_FIELD_NUMBER: _ClassVar[int]
+    index: int
+    def __init__(self, index: _Optional[int] = ...) -> None: ...
+
+class ActionAutoLoad(_message.Message):
+    __slots__ = ()
+    def __init__(self) -> None: ...
 
 class ActionCameraMove(_message.Message):
     __slots__ = ("center",)
@@ -1039,11 +1121,13 @@ class ActionToggleMode(_message.Message):
         MODE_SELL: _ClassVar[ActionToggleMode.Mode]
         MODE_ONLINE: _ClassVar[ActionToggleMode.Mode]
         MODE_PLANNING: _ClassVar[ActionToggleMode.Mode]
+        MODE_BEACON: _ClassVar[ActionToggleMode.Mode]
     MODE_UNSPECIFIED: ActionToggleMode.Mode
     MODE_REPAIR: ActionToggleMode.Mode
     MODE_SELL: ActionToggleMode.Mode
     MODE_ONLINE: ActionToggleMode.Mode
     MODE_PLANNING: ActionToggleMode.Mode
+    MODE_BEACON: ActionToggleMode.Mode
     MODE_FIELD_NUMBER: _ClassVar[int]
     mode: ActionToggleMode.Mode
     def __init__(self, mode: _Optional[_Union[ActionToggleMode.Mode, str]] = ...) -> None: ...
@@ -1445,7 +1529,7 @@ class RequestQuery(_message.Message):
     def __init__(self, queries: _Optional[_Iterable[_Union[Query, _Mapping]]] = ...) -> None: ...
 
 class Query(_message.Message):
-    __slots__ = ("pathing", "placement", "buildable", "engage", "superweapon_target", "cursor_action", "threat", "radar")
+    __slots__ = ("pathing", "placement", "buildable", "engage", "superweapon_target", "cursor_action", "threat", "radar", "abilities")
     PATHING_FIELD_NUMBER: _ClassVar[int]
     PLACEMENT_FIELD_NUMBER: _ClassVar[int]
     BUILDABLE_FIELD_NUMBER: _ClassVar[int]
@@ -1454,6 +1538,7 @@ class Query(_message.Message):
     CURSOR_ACTION_FIELD_NUMBER: _ClassVar[int]
     THREAT_FIELD_NUMBER: _ClassVar[int]
     RADAR_FIELD_NUMBER: _ClassVar[int]
+    ABILITIES_FIELD_NUMBER: _ClassVar[int]
     pathing: QueryPathing
     placement: QueryPlacement
     buildable: QueryBuildable
@@ -1462,7 +1547,34 @@ class Query(_message.Message):
     cursor_action: QueryCursorAction
     threat: QueryThreat
     radar: QueryRadar
-    def __init__(self, pathing: _Optional[_Union[QueryPathing, _Mapping]] = ..., placement: _Optional[_Union[QueryPlacement, _Mapping]] = ..., buildable: _Optional[_Union[QueryBuildable, _Mapping]] = ..., engage: _Optional[_Union[QueryEngage, _Mapping]] = ..., superweapon_target: _Optional[_Union[QuerySuperWeaponTarget, _Mapping]] = ..., cursor_action: _Optional[_Union[QueryCursorAction, _Mapping]] = ..., threat: _Optional[_Union[QueryThreat, _Mapping]] = ..., radar: _Optional[_Union[QueryRadar, _Mapping]] = ...) -> None: ...
+    abilities: QueryAbilities
+    def __init__(self, pathing: _Optional[_Union[QueryPathing, _Mapping]] = ..., placement: _Optional[_Union[QueryPlacement, _Mapping]] = ..., buildable: _Optional[_Union[QueryBuildable, _Mapping]] = ..., engage: _Optional[_Union[QueryEngage, _Mapping]] = ..., superweapon_target: _Optional[_Union[QuerySuperWeaponTarget, _Mapping]] = ..., cursor_action: _Optional[_Union[QueryCursorAction, _Mapping]] = ..., threat: _Optional[_Union[QueryThreat, _Mapping]] = ..., radar: _Optional[_Union[QueryRadar, _Mapping]] = ..., abilities: _Optional[_Union[QueryAbilities, _Mapping]] = ...) -> None: ...
+
+class QueryAbilities(_message.Message):
+    __slots__ = ("unit_tag",)
+    UNIT_TAG_FIELD_NUMBER: _ClassVar[int]
+    unit_tag: int
+    def __init__(self, unit_tag: _Optional[int] = ...) -> None: ...
+
+class UnitAbility(_message.Message):
+    __slots__ = ("command", "name", "needs_point")
+    COMMAND_FIELD_NUMBER: _ClassVar[int]
+    NAME_FIELD_NUMBER: _ClassVar[int]
+    NEEDS_POINT_FIELD_NUMBER: _ClassVar[int]
+    command: int
+    name: str
+    needs_point: bool
+    def __init__(self, command: _Optional[int] = ..., name: _Optional[str] = ..., needs_point: _Optional[bool] = ...) -> None: ...
+
+class AbilitiesResult(_message.Message):
+    __slots__ = ("unit_tag", "unit_type", "abilities")
+    UNIT_TAG_FIELD_NUMBER: _ClassVar[int]
+    UNIT_TYPE_FIELD_NUMBER: _ClassVar[int]
+    ABILITIES_FIELD_NUMBER: _ClassVar[int]
+    unit_tag: int
+    unit_type: str
+    abilities: _containers.RepeatedCompositeFieldContainer[UnitAbility]
+    def __init__(self, unit_tag: _Optional[int] = ..., unit_type: _Optional[str] = ..., abilities: _Optional[_Iterable[_Union[UnitAbility, _Mapping]]] = ...) -> None: ...
 
 class QueryCursorAction(_message.Message):
     __slots__ = ("unit_tags", "cell", "unit_tag", "modifiers", "fallback_cell")
@@ -1551,7 +1663,7 @@ class ResponseQuery(_message.Message):
     def __init__(self, results: _Optional[_Iterable[_Union[QueryResult, _Mapping]]] = ...) -> None: ...
 
 class QueryResult(_message.Message):
-    __slots__ = ("pathing", "placement", "buildable", "engage", "superweapon_target", "threat", "cursor_action", "radar", "unknown")
+    __slots__ = ("pathing", "placement", "buildable", "engage", "superweapon_target", "threat", "cursor_action", "radar", "abilities", "unknown")
     PATHING_FIELD_NUMBER: _ClassVar[int]
     PLACEMENT_FIELD_NUMBER: _ClassVar[int]
     BUILDABLE_FIELD_NUMBER: _ClassVar[int]
@@ -1560,6 +1672,7 @@ class QueryResult(_message.Message):
     THREAT_FIELD_NUMBER: _ClassVar[int]
     CURSOR_ACTION_FIELD_NUMBER: _ClassVar[int]
     RADAR_FIELD_NUMBER: _ClassVar[int]
+    ABILITIES_FIELD_NUMBER: _ClassVar[int]
     UNKNOWN_FIELD_NUMBER: _ClassVar[int]
     pathing: PathingResult
     placement: PlacementResult
@@ -1569,8 +1682,9 @@ class QueryResult(_message.Message):
     threat: ThreatResult
     cursor_action: CursorActionResult
     radar: RadarResult
+    abilities: AbilitiesResult
     unknown: str
-    def __init__(self, pathing: _Optional[_Union[PathingResult, _Mapping]] = ..., placement: _Optional[_Union[PlacementResult, _Mapping]] = ..., buildable: _Optional[_Union[BuildableResult, _Mapping]] = ..., engage: _Optional[_Union[EngageResult, _Mapping]] = ..., superweapon_target: _Optional[_Union[SuperWeaponTargetResult, _Mapping]] = ..., threat: _Optional[_Union[ThreatResult, _Mapping]] = ..., cursor_action: _Optional[_Union[CursorActionResult, _Mapping]] = ..., radar: _Optional[_Union[RadarResult, _Mapping]] = ..., unknown: _Optional[str] = ...) -> None: ...
+    def __init__(self, pathing: _Optional[_Union[PathingResult, _Mapping]] = ..., placement: _Optional[_Union[PlacementResult, _Mapping]] = ..., buildable: _Optional[_Union[BuildableResult, _Mapping]] = ..., engage: _Optional[_Union[EngageResult, _Mapping]] = ..., superweapon_target: _Optional[_Union[SuperWeaponTargetResult, _Mapping]] = ..., threat: _Optional[_Union[ThreatResult, _Mapping]] = ..., cursor_action: _Optional[_Union[CursorActionResult, _Mapping]] = ..., radar: _Optional[_Union[RadarResult, _Mapping]] = ..., abilities: _Optional[_Union[AbilitiesResult, _Mapping]] = ..., unknown: _Optional[str] = ...) -> None: ...
 
 class RadarResult(_message.Message):
     __slots__ = ("generated_size", "zoom", "aperture_offset", "pixel", "signed_cell")

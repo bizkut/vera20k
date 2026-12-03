@@ -725,6 +725,11 @@ fn radar_edge_cell_in_playfield(
 }
 
 #[cfg(all(test, tests_sim_p_s))]
+pub(crate) fn parity_corpus() {
+    tests::parity_corpus();
+}
+
+#[cfg(all(test, tests_sim_p_s))]
 mod tests {
     use super::*;
     use crate::sim::scenario_session::ScenarioGameMode;
@@ -1257,4 +1262,9 @@ mod tests {
             assert_eq!(actual, expected, "{row}");
         }
     }
+    /// Refactor-parity corpus runs for the `seat_interface_parity` suite.
+    pub(super) fn parity_corpus() {
+        moved_registration_predicates_match_the_pre_move_client();
+    }
+
 }

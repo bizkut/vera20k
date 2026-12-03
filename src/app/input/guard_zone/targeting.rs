@@ -95,62 +95,7 @@ pub(super) fn overkill_caps(hp: i32, finite_ammo_air: bool) -> (i64, i64) {
     (soft, hard)
 }
 
-/// Permanent validity check for a guarding mobile unit: dead, dying, limbo,
-/// captured/mind-controlled, inside a transport, or non-armed/healer units
-/// cannot hold a guard assignment.
-pub(super) fn guard_unit_alive<'a>(
-    sim: &'a Simulation,
-    control: &ControlProjection<'_>,
-    rules: &'a RuleSet,
-    id: u64,
-    owner: InternedId,
-) -> Option<(&'a GameEntity, &'a ObjectType)> {
-    let entity = sim.entities().get(id)?;
-    if !entity.is_alive()
-        || entity.death.is_dying()
-        || entity.lifecycle.in_limbo()
-        || !control.can_order_from(entity.owner(), owner)
-        || entity.passenger_role().is_inside_transport()
-        || !matches!(
-            entity.category(),
-            EntityCategory::Infantry | EntityCategory::Unit | EntityCategory::Aircraft
-        )
-    {
-        return None;
-    }
-    let object = sim.interner().object_type(entity.type_ref(), rules)?;
-    let armed = object.primary().is_some()
-        || combat_weapon::is_armed(entity, object, sim.entities(), rules, sim.interner());
-    if !armed {
-        return None;
-    }
-    // Exclude pure healers (negative primary weapon damage) so repair/medic
-    // units are not ordered to attack enemies.
-    let heals =
-        combat_weapon::weapon_damage_value(entity, object, sim.entities(), rules, sim.interner())
-            < 0;
-    if heals {
-        return None;
-    }
-    Some((entity, object))
-}
-
-/// Temporary controllability check: missile spawners mid-launch
-/// (`0 < count < SpawnsNumber`), EMP'd/immobilized units, and warping chrono
-/// units fail this temporarily without losing their guard zone assignment.
-pub(super) fn guard_unit_orderable_now(
-    sim: &Simulation,
-    control: &ControlProjection<'_>,
-    rules: &RuleSet,
-    id: u64,
-    entity: &GameEntity,
-) -> bool {
-    !entity.berserk.is_active()
-        && !entity.is_warped_out()
-        && !entity.is_mission_only()
-        && sim.local_techno_controllable_with(control, id, rules)
-        && sim.local_techno_is_active_with(control, id, rules)
-}
+pub(super) use crate::sim::seat_interface::{guard_unit_alive, guard_unit_orderable_now};
 
 pub(super) fn guard_kind_for(entity: &GameEntity) -> GuardKind {
     if entity.category() == EntityCategory::Aircraft {

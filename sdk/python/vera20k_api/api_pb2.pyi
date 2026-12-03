@@ -556,18 +556,20 @@ class PlayerResult(_message.Message):
     def __init__(self, player_id: _Optional[int] = ..., result: _Optional[_Union[Result, str]] = ...) -> None: ...
 
 class Observation(_message.Message):
-    __slots__ = ("game_loop", "player_common", "raw_data", "score", "ui")
+    __slots__ = ("game_loop", "player_common", "raw_data", "score", "ui", "abilities")
     GAME_LOOP_FIELD_NUMBER: _ClassVar[int]
     PLAYER_COMMON_FIELD_NUMBER: _ClassVar[int]
     RAW_DATA_FIELD_NUMBER: _ClassVar[int]
     SCORE_FIELD_NUMBER: _ClassVar[int]
     UI_FIELD_NUMBER: _ClassVar[int]
+    ABILITIES_FIELD_NUMBER: _ClassVar[int]
     game_loop: int
     player_common: _raw_pb2.PlayerCommon
     raw_data: _raw_pb2.ObservationRaw
     score: Score
     ui: ObservationUI
-    def __init__(self, game_loop: _Optional[int] = ..., player_common: _Optional[_Union[_raw_pb2.PlayerCommon, _Mapping]] = ..., raw_data: _Optional[_Union[_raw_pb2.ObservationRaw, _Mapping]] = ..., score: _Optional[_Union[Score, _Mapping]] = ..., ui: _Optional[_Union[ObservationUI, _Mapping]] = ...) -> None: ...
+    abilities: _containers.RepeatedCompositeFieldContainer[_raw_pb2.UnitAbility]
+    def __init__(self, game_loop: _Optional[int] = ..., player_common: _Optional[_Union[_raw_pb2.PlayerCommon, _Mapping]] = ..., raw_data: _Optional[_Union[_raw_pb2.ObservationRaw, _Mapping]] = ..., score: _Optional[_Union[Score, _Mapping]] = ..., ui: _Optional[_Union[ObservationUI, _Mapping]] = ..., abilities: _Optional[_Iterable[_Union[_raw_pb2.UnitAbility, _Mapping]]] = ...) -> None: ...
 
 class ObservationUI(_message.Message):
     __slots__ = ("sidebar",)
@@ -674,7 +676,7 @@ class Score(_message.Message):
     def __init__(self, score_type: _Optional[_Union[ScoreType, str]] = ..., score: _Optional[int] = ..., kills: _Optional[int] = ..., units_lost: _Optional[int] = ..., buildings_lost: _Optional[int] = ..., built: _Optional[int] = ..., credits: _Optional[int] = ..., spent_credits: _Optional[int] = ..., army_value: _Optional[int] = ..., structure_value: _Optional[int] = ..., killed_value_units: _Optional[int] = ..., killed_value_structures: _Optional[int] = ..., lost_value_units: _Optional[int] = ..., lost_value_structures: _Optional[int] = ..., damage_dealt: _Optional[int] = ..., damage_taken: _Optional[int] = ..., power_output: _Optional[int] = ..., power_drain: _Optional[int] = ..., low_power_frames: _Optional[int] = ..., idle_factory_frames: _Optional[int] = ..., idle_harvester_frames: _Optional[int] = ..., apm: _Optional[float] = ..., epm: _Optional[float] = ..., current_apm: _Optional[float] = ..., current_epm: _Optional[float] = ...) -> None: ...
 
 class ResponseObservation(_message.Message):
-    __slots__ = ("observation", "player_result", "end_reason", "actions", "action_errors", "report", "detached", "chat")
+    __slots__ = ("observation", "player_result", "end_reason", "actions", "action_errors", "report", "detached", "chat", "taunt")
     OBSERVATION_FIELD_NUMBER: _ClassVar[int]
     PLAYER_RESULT_FIELD_NUMBER: _ClassVar[int]
     END_REASON_FIELD_NUMBER: _ClassVar[int]
@@ -683,6 +685,7 @@ class ResponseObservation(_message.Message):
     REPORT_FIELD_NUMBER: _ClassVar[int]
     DETACHED_FIELD_NUMBER: _ClassVar[int]
     CHAT_FIELD_NUMBER: _ClassVar[int]
+    TAUNT_FIELD_NUMBER: _ClassVar[int]
     observation: Observation
     player_result: _containers.RepeatedCompositeFieldContainer[PlayerResult]
     end_reason: EndReason
@@ -691,7 +694,16 @@ class ResponseObservation(_message.Message):
     report: ReportRange
     detached: _containers.RepeatedCompositeFieldContainer[SeatDetached]
     chat: _containers.RepeatedCompositeFieldContainer[_raw_pb2.ChatMessage]
-    def __init__(self, observation: _Optional[_Union[Observation, _Mapping]] = ..., player_result: _Optional[_Iterable[_Union[PlayerResult, _Mapping]]] = ..., end_reason: _Optional[_Union[EndReason, str]] = ..., actions: _Optional[_Iterable[_Union[_raw_pb2.ExecutedAction, _Mapping]]] = ..., action_errors: _Optional[_Iterable[_Union[_raw_pb2.ActionError, _Mapping]]] = ..., report: _Optional[_Union[ReportRange, _Mapping]] = ..., detached: _Optional[_Iterable[_Union[SeatDetached, _Mapping]]] = ..., chat: _Optional[_Iterable[_Union[_raw_pb2.ChatMessage, _Mapping]]] = ...) -> None: ...
+    taunt: _containers.RepeatedCompositeFieldContainer[TauntMessage]
+    def __init__(self, observation: _Optional[_Union[Observation, _Mapping]] = ..., player_result: _Optional[_Iterable[_Union[PlayerResult, _Mapping]]] = ..., end_reason: _Optional[_Union[EndReason, str]] = ..., actions: _Optional[_Iterable[_Union[_raw_pb2.ExecutedAction, _Mapping]]] = ..., action_errors: _Optional[_Iterable[_Union[_raw_pb2.ActionError, _Mapping]]] = ..., report: _Optional[_Union[ReportRange, _Mapping]] = ..., detached: _Optional[_Iterable[_Union[SeatDetached, _Mapping]]] = ..., chat: _Optional[_Iterable[_Union[_raw_pb2.ChatMessage, _Mapping]]] = ..., taunt: _Optional[_Iterable[_Union[TauntMessage, _Mapping]]] = ...) -> None: ...
+
+class TauntMessage(_message.Message):
+    __slots__ = ("player_id", "number")
+    PLAYER_ID_FIELD_NUMBER: _ClassVar[int]
+    NUMBER_FIELD_NUMBER: _ClassVar[int]
+    player_id: int
+    number: int
+    def __init__(self, player_id: _Optional[int] = ..., number: _Optional[int] = ...) -> None: ...
 
 class SeatDetached(_message.Message):
     __slots__ = ("player_id", "game_loop", "reason")

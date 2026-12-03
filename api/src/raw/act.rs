@@ -25,9 +25,12 @@ use vera20k_core::sim::seat_camera::SeatCamera;
 use vera20k_core::sim::seat_control_groups::{
     GroupPressAction, SeatControlGroups, raw_group_for_slot,
 };
+use vera20k_core::sim::seat_formation::FormationLocks;
+use vera20k_core::sim::seat_input_modes::SeatInputModes;
 use vera20k_core::sim::seat_order_modes::{self, SeatOrderModes};
 use vera20k_core::sim::seat_pick::PickFrame;
 use vera20k_core::sim::seat_planning::{self, PlanRefusal, PlanReservation, SeatPlanningMode};
+use vera20k_core::sim::seat_radar::events::RadarEvents;
 use vera20k_core::sim::seat_selection::{
     self, CategoryNavigation, CategoryNavigationKind, ObjectDirection, SeatSelection,
     SelectionMutation,
@@ -117,6 +120,7 @@ pub(crate) fn check_actions_with_staged(
 /// [`check_actions_with_staged`] with the seat's `raw_affects_selection`
 /// option: the admitted units of the last raw order become the seat's
 /// selection through `Command::Select`.
+#[cfg(test)]
 pub(crate) fn check_actions_with_options(
     scenario: &HeadlessScenario,
     seat: u32,
@@ -130,6 +134,49 @@ pub(crate) fn check_actions_with_options(
     plan_reservation: &PlanReservation,
     sidebar: &mut SeatSidebar,
     camera: &mut SeatCamera,
+) -> Result<Vec<CheckedAction>, Vec<proto::ActionResult>> {
+    let mut input_modes = SeatInputModes::default();
+    let mut formation_locks = FormationLocks::default();
+    let mut radar = RadarEvents::default();
+    check_actions_with_interface(
+        scenario,
+        seat,
+        actions,
+        staged_commands,
+        raw_affects_selection,
+        selection,
+        control_groups,
+        order_modes,
+        planning,
+        plan_reservation,
+        sidebar,
+        camera,
+        &mut input_modes,
+        &mut formation_locks,
+        &mut radar,
+    )
+}
+
+/// The batch check with the seat's remaining interface state: armed input
+/// modes (RFC 0002 section 10 `ActionUI`), formation locks, and the radar
+/// review ring its `CenterOnRadarEvent` camera kind walks.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn check_actions_with_interface(
+    scenario: &HeadlessScenario,
+    seat: u32,
+    actions: &[proto::Action],
+    staged_commands: usize,
+    raw_affects_selection: bool,
+    selection: &mut SeatSelection,
+    control_groups: &mut SeatControlGroups,
+    order_modes: &mut SeatOrderModes,
+    planning: &mut SeatPlanningMode,
+    plan_reservation: &PlanReservation,
+    sidebar: &mut SeatSidebar,
+    camera: &mut SeatCamera,
+    input_modes: &mut SeatInputModes,
+    formation_locks: &mut FormationLocks,
+    radar: &mut RadarEvents,
 ) -> Result<Vec<CheckedAction>, Vec<proto::ActionResult>> {
     // An empty batch is the no-op (RFC 0002 section 8).
     if actions.is_empty() {
@@ -168,6 +215,9 @@ pub(crate) fn check_actions_with_options(
     let mut draft_reservation = plan_reservation.clone();
     let mut draft_sidebar = sidebar.clone();
     let mut draft_camera = camera.clone();
+    let mut draft_input_modes = *input_modes;
+    let mut draft_locks = formation_locks.clone();
+    let mut draft_radar = radar.clone();
     let mut outcomes: Vec<Result<CheckedAction, proto::ActionResult>> =
         Vec::with_capacity(actions.len());
     // RFC 0002 section 8, "Selection": with `raw_affects_selection`, the
@@ -199,6 +249,9 @@ pub(crate) fn check_actions_with_options(
             &mut draft_reservation,
             &mut draft_sidebar,
             &mut draft_camera,
+            &mut draft_input_modes,
+            &mut draft_locks,
+            &mut draft_radar,
         )
         .map_err(|(code, details)| result(action.action_id, code, details));
         if raw_affects_at == Some(index)
@@ -266,6 +319,9 @@ pub(crate) fn check_actions_with_options(
     *planning = draft_planning;
     *sidebar = draft_sidebar;
     *camera = draft_camera;
+    *input_modes = draft_input_modes;
+    *formation_locks = draft_locks;
+    *radar = draft_radar;
     Ok(outcomes.drain(..).filter_map(Result::ok).collect())
 }
 
@@ -346,6 +402,9 @@ fn check_action(
     plan_reservation: &mut PlanReservation,
     sidebar: &mut SeatSidebar,
     camera: &mut SeatCamera,
+    input_modes: &mut SeatInputModes,
+    formation_locks: &mut FormationLocks,
+    radar: &mut RadarEvents,
 ) -> Result<CheckedAction, Failure> {
     let Some(kind) = action.action.as_ref() else {
         return Err(failure(
@@ -374,7 +433,14 @@ fn check_action(
         }),
         proto::action::Action::Diplomacy(diplomacy) => check_diplomacy(context, action, diplomacy),
         proto::action::Action::Smart(smart) => {
-            check_smart(context, action, smart, planning.active(), plan_reservation)
+            check_smart(
+                context,
+                action,
+                smart,
+                planning.active(),
+                plan_reservation,
+                formation_locks,
+            )
         }
         proto::action::Action::Order(order) => check_raw_order(context, action, order),
         proto::action::Action::Selection(choice) => check_selection(
@@ -400,11 +466,31 @@ fn check_action(
         proto::action::Action::CameraMove(move_) => {
             check_camera_move(context, action, move_, camera)
         }
-        // The session delivers chat itself, before this check: it is a
-        // network message, never a command (RFC 0002 section 19).
+        proto::action::Action::Camera(camera_action) => {
+            check_camera_action(context, action, camera_action, selection, camera, radar)
+        }
+        proto::action::Action::UiMode(mode) => check_ui_mode(
+            context,
+            action,
+            mode,
+            selection,
+            input_modes,
+            formation_locks,
+        ),
+        proto::action::Action::DeleteMarked(_) => check_delete_marked(context, action, planning),
+        proto::action::Action::FireTacticalSw(press) => {
+            check_fire_tactical_sw(context, action, press, sidebar)
+        }
+        proto::action::Action::AutoLoad(_) => check_auto_load(context, action, selection),
+        // The session delivers chat and taunts itself, before this check:
+        // they are network messages, never commands (RFC 0002 section 19).
         proto::action::Action::Chat(_) => Err(failure(
             proto::ActionResultCode::ActionResultNotSupported,
             "chat is delivered by the session, not checked as a command",
+        )),
+        proto::action::Action::Taunt(_) => Err(failure(
+            proto::ActionResultCode::ActionResultNotSupported,
+            "a taunt is delivered by the session, not checked as a command",
         )),
     }
 }
@@ -440,6 +526,308 @@ fn check_camera_move(
     })
 }
 
+/// `ActionCamera` (RFC 0002 section 10, `ActionUI`: Camera): the keyboard
+/// camera keys through the seat's own camera owner. Interface state only: no
+/// command, no frame, no replay, no hash; a key that finds nothing (no base,
+/// no selection, no bookmark, no radar event) changes nothing and still
+/// succeeds, exactly as the key does.
+fn check_camera_action(
+    context: &Context<'_>,
+    action: &proto::Action,
+    camera_action: &proto::ActionCamera,
+    selection: &SeatSelection,
+    camera: &mut SeatCamera,
+    radar: &mut RadarEvents,
+) -> Result<CheckedAction, Failure> {
+    use proto::action_camera::Kind;
+    let sim = context.sim;
+    let kind = Kind::try_from(camera_action.kind).map_err(|_| {
+        failure(
+            proto::ActionResultCode::ActionResultInvalidArgument,
+            "the camera action names no kind",
+        )
+    })?;
+    let Some(control) = click::control(sim, context.seat, context.house) else {
+        return Err(failure(
+            proto::ActionResultCode::ActionResultNotParticipant,
+            "the seat has no control projection",
+        ));
+    };
+    let members = selection.members(sim, context.house, &control);
+    match kind {
+        Kind::Unspecified => {
+            return Err(failure(
+                proto::ActionResultCode::ActionResultInvalidArgument,
+                "the camera action names no kind",
+            ));
+        }
+        Kind::CenterBase => {
+            camera.home(sim, context.rules, context.house, context.bounds);
+        }
+        Kind::CenterView => {
+            camera.focus_on_selection(sim, &members);
+            camera.clamp(context.bounds);
+        }
+        Kind::BookmarkSet => {
+            let slot = camera_action.slot as usize;
+            if slot >= 4 {
+                return Err(failure(
+                    proto::ActionResultCode::ActionResultInvalidArgument,
+                    "View1..4 slot must be 0..3",
+                ));
+            }
+            if let Some(cell) = camera.centre_cell(sim) {
+                camera.set_bookmark(slot, cell);
+            }
+        }
+        Kind::BookmarkRecall => {
+            let slot = camera_action.slot as usize;
+            if slot >= 4 {
+                return Err(failure(
+                    proto::ActionResultCode::ActionResultInvalidArgument,
+                    "View1..4 slot must be 0..3",
+                ));
+            }
+            camera.recall_bookmark(sim, context.bounds, slot);
+        }
+        Kind::RadarEvent => {
+            if let Some((rx, ry)) = radar.cycle_cell(std::time::Instant::now()) {
+                let z = sim
+                    .resolved_terrain()
+                    .and_then(|terrain| terrain.cell(rx, ry))
+                    .map_or(0, |cell| cell.level);
+                camera.focus_on_cell(rx, ry, z);
+                camera.clamp(context.bounds);
+            }
+        }
+        Kind::Follow => camera.toggle_follow(sim, &members),
+        Kind::Scroll => camera.scroll(
+            camera_action.dx as f32,
+            camera_action.dy as f32,
+            context.bounds,
+        ),
+    }
+    Ok(CheckedAction {
+        action: action.clone(),
+        units: Vec::new(),
+        commands: Vec::new(),
+        no_commands_ok: true,
+        selection_command: None,
+    })
+}
+
+/// `ActionUiMode` (RFC 0002 section 10, `ActionUI`): the Formation Line,
+/// Formation Lock, Ferry and Guard Zone keys. Interface state only; the
+/// tactical point each arming completes is the phase 6 spatial action.
+fn check_ui_mode(
+    context: &Context<'_>,
+    action: &proto::Action,
+    mode: &proto::ActionUiMode,
+    selection: &SeatSelection,
+    input_modes: &mut SeatInputModes,
+    formation_locks: &mut FormationLocks,
+) -> Result<CheckedAction, Failure> {
+    use proto::action_ui_mode::Mode;
+    let sim = context.sim;
+    let kind = Mode::try_from(mode.mode).map_err(|_| {
+        failure(
+            proto::ActionResultCode::ActionResultInvalidArgument,
+            "the mode action names no mode",
+        )
+    })?;
+    match kind {
+        Mode::Unspecified => {
+            return Err(failure(
+                proto::ActionResultCode::ActionResultInvalidArgument,
+                "the mode action names no mode",
+            ));
+        }
+        Mode::FormationLine => input_modes.set_formation_line(mode.on),
+        Mode::Ferry => {
+            // `ferry::hotkey_pressed`: arming disarms the Guard Zone, and the
+            // key arms only when the selection holds a transport.
+            let Some(control) = click::control(sim, context.seat, context.house) else {
+                return Err(failure(
+                    proto::ActionResultCode::ActionResultNotParticipant,
+                    "the seat has no control projection",
+                ));
+            };
+            let members = selection.members(sim, context.house, &control);
+            if mode.on {
+                input_modes.set_guard_zone(false);
+                let eligible = members.iter().any(|&id| {
+                    vera20k_core::sim::seat_input_modes::ferry_candidate(
+                        sim,
+                        &control,
+                        context.rules,
+                        id,
+                        context.house,
+                    )
+                });
+                input_modes.set_ferry(eligible);
+            } else {
+                input_modes.set_ferry(false);
+            }
+        }
+        Mode::GuardZone => {
+            // `guard_zone::hotkey_pressed`: arming disarms the Ferry, and the
+            // key arms only when the selection holds an armed, orderable unit.
+            let Some(control) = click::control(sim, context.seat, context.house) else {
+                return Err(failure(
+                    proto::ActionResultCode::ActionResultNotParticipant,
+                    "the seat has no control projection",
+                ));
+            };
+            let members = selection.members(sim, context.house, &control);
+            if mode.on {
+                input_modes.set_ferry(false);
+                let eligible = members.iter().any(|&id| {
+                    vera20k_core::sim::seat_input_modes::guard_candidate(
+                        sim,
+                        &control,
+                        context.rules,
+                        id,
+                        context.house,
+                    )
+                });
+                input_modes.set_guard_zone(eligible);
+            } else {
+                input_modes.set_guard_zone(false);
+            }
+        }
+        Mode::FormationLock => {
+            let Some(control) = click::control(sim, context.seat, context.house) else {
+                return Err(failure(
+                    proto::ActionResultCode::ActionResultNotParticipant,
+                    "the seat has no control projection",
+                ));
+            };
+            let members = selection.members(sim, context.house, &control);
+            if mode.on {
+                // The client's key: lock, or unlock when the selection is one
+                // locked formation already; fewer than two units do nothing.
+                let _ = vera20k_core::sim::seat_formation::toggle_formation_lock(
+                    sim,
+                    &control,
+                    &members,
+                    formation_locks,
+                    context.rules.ares(),
+                );
+            } else {
+                vera20k_core::sim::seat_formation::unlock_formation(
+                    sim,
+                    &control,
+                    &members,
+                    formation_locks,
+                    context.rules.ares(),
+                );
+            }
+        }
+    }
+    Ok(CheckedAction {
+        action: action.clone(),
+        units: Vec::new(),
+        commands: Vec::new(),
+        no_commands_ok: true,
+        selection_command: None,
+    })
+}
+
+/// `ActionDeleteMarked` (`DeleteCommand731A10`): the retained Planning Mode
+/// highlight's node. The API seat has no beacon store, so a beacon half is
+/// the phase 6 spatial action. A key with no live highlight does nothing.
+fn check_delete_marked(
+    context: &Context<'_>,
+    action: &proto::Action,
+    planning: &mut SeatPlanningMode,
+) -> Result<CheckedAction, Failure> {
+    let sim = context.sim;
+    let mut commands = Vec::new();
+    if let Some(node) = planning.highlighted_node()
+        && sim.planning_node_exists(node)
+        && let Some(record) = sim.encode_plan_node_delete_record_for_node(context.house, node)
+    {
+        commands.push(Command::SynchronizedRecord { record });
+    }
+    Ok(CheckedAction {
+        action: action.clone(),
+        units: Vec::new(),
+        no_commands_ok: true,
+        commands,
+        selection_command: None,
+    })
+}
+
+/// `ActionFireTacticalSw` (Phobos `FireTacticalSW1..10`): the key presses a
+/// row of the superweapon sidebar, whose ordering, filters and expanded state
+/// the windowed client owns (`app/presentation/sw_sidebar.rs`). That list is
+/// the phase 6 spatial work, so the action is refused explicitly rather than
+/// guessed from the Defense strip; the catalog test classifies the key as
+/// this action, not presentation only.
+fn check_fire_tactical_sw(
+    context: &Context<'_>,
+    action: &proto::Action,
+    press: &proto::ActionFireTacticalSw,
+    sidebar: &mut SeatSidebar,
+) -> Result<CheckedAction, Failure> {
+    let _ = (context, action, press, sidebar);
+    Err(failure(
+        proto::ActionResultCode::ActionResultNotSupported,
+        "FireTacticalSW needs the seat's superweapon sidebar: a phase 6 spatial action",
+    ))
+}
+
+/// `ActionAutoLoad` (VERA Ctrl+D): the smart command's orders from the
+/// windowed key's own core owner. Single-player input policy only, as the
+/// client's key is.
+fn check_auto_load(
+    context: &Context<'_>,
+    action: &proto::Action,
+    selection: &SeatSelection,
+) -> Result<CheckedAction, Failure> {
+    let sim = context.sim;
+    if sim.session().execution_topology().is_lockstep() {
+        return Err(failure(
+            proto::ActionResultCode::ActionResultNotSupported,
+            "AutoLoad is a single-player input policy",
+        ));
+    }
+    let control = click::control(sim, context.seat, context.house).ok_or_else(|| {
+        failure(
+            proto::ActionResultCode::ActionResultNotParticipant,
+            "the seat has no control projection",
+        )
+    })?;
+    let selected = selection.members(sim, context.house, &control);
+    // The candidate search reads through the seat's own boundary: a target
+    // the seat cannot see is never auto-targeted (anti-maphack). The
+    // windowed client keeps its native single-player search.
+    let commands = vera20k_core::sim::seat_smart_command::selection_orders_visible(
+        sim,
+        context.rules,
+        &control,
+        &selected,
+        &|id| {
+            // Current sight, not a remembered snapshot: a target under fog is
+            // not clickable and must not be auto-targeted.
+            sim.object_coords_cell(id).is_some_and(|(x, y)| {
+                vera20k_core::sim::ext_modules::client_reads::cell_in_sight(
+                    &context.view,
+                    x,
+                    y,
+                )
+            })
+        },
+    );
+    Ok(CheckedAction {
+        action: action.clone(),
+        units: selected,
+        no_commands_ok: true,
+        commands,
+        selection_command: None,
+    })
+}
+
 /// Resolve the same seat-facing click as the client, after enforcing the
 /// API's selection ownership and target visibility boundary.
 fn check_smart(
@@ -448,12 +836,12 @@ fn check_smart(
     smart: &proto::ActionSmart,
     planning_active: bool,
     plan_reservation: &mut PlanReservation,
+    formation_locks: &FormationLocks,
 ) -> Result<CheckedAction, Failure> {
     use super::click;
     use vera20k_core::sim::seat_click::{self, ClickMode, ClickModifiers, ClickTarget};
     use vera20k_core::sim::seat_cursor;
     use vera20k_core::sim::seat_cursor::OrderMode;
-    use vera20k_core::sim::seat_formation::FormationLocks;
     use vera20k_core::sim::seat_planning::{PlanningOrder, plan_order};
 
     let selected = click::selection(context.sim, context.house, &smart.unit_tags)
@@ -507,18 +895,17 @@ fn check_smart(
         shift: keys.is_some_and(|keys| keys.shift),
         alt: keys.is_some_and(|keys| keys.alt),
     };
-    let formation_locks = FormationLocks::default();
-    let mode = if planning_active {
-        ClickMode::Tactical {
-            owner: context.house,
-            order_mode: OrderMode::Move,
-            planning: true,
-            formation_locks: &formation_locks,
-            select_friendly_clicks: false,
-            full_visibility: false,
-        }
-    } else {
-        ClickMode::Normal
+    // The seat's tactical click path carries its formation locks for the
+    // ordinary ground move too: `resolve_mobile_click` maps a locked
+    // selection to `locked_move_cells`, and the stock group destination
+    // otherwise. Planning Mode keeps its own click policy.
+    let mode = ClickMode::Tactical {
+        owner: context.house,
+        order_mode: OrderMode::Move,
+        planning: planning_active,
+        formation_locks,
+        select_friendly_clicks: !planning_active,
+        full_visibility: false,
     };
     let resolution = seat_click::resolve_click(
         context.sim,
@@ -1525,14 +1912,45 @@ fn check_toggle_mode(
                 planning.set_active(true);
             }
         }
+        Mode::Beacon => {
+            // `BeaconPlacementCommandClass::Execute 0x005370A0` refuses
+            // single-player (`feedback_mode` = `!is_single_player()`); the key
+            // exists only in a network match.
+            if !sim.session().execution_topology().is_lockstep() {
+                return Err(failure(
+                    proto::ActionResultCode::ActionResultNotPermitted,
+                    "the PlaceBeacon key needs a network match; this seat plays against computers",
+                ));
+            }
+            // Enter_Beacon_Placement_Mode 0x00731A30 refuses once the seat's
+            // house is out. The API seat has no beacon store, so the mode is
+            // admitted without a placement-capacity check; the cell itself is
+            // the phase 6 spatial action.
+            if sim
+                .houses()
+                .get(&house)
+                .is_some_and(|house| house.is_defeated())
+            {
+                return Err(failure(
+                    proto::ActionResultCode::ActionResultVetoed,
+                    "a defeated seat cannot place a beacon",
+                ));
+            }
+            unselect = order_modes.set_beacon_mode(
+                seat_order_modes::BeaconModeRequest::Toggle,
+                false,
+                true,
+            ) == Some(true);
+        }
     }
     if unselect {
         selection.clear();
         // `SetRepairMode 0x004AC8C0` / `SetSellMode 0x004AC660` /
         // `SetTogglePowerMode 0x004AC820` run `Unselect_All_With_Mode_Reset
-        // 0x0048DC90` on entry. OFFLINE the seat is the windowed client, which
-        // sends its own empty `Command::Select`; a LOCKSTEP seat's selection
-        // is per-seat state and commits nothing.
+        // 0x0048DC90` on entry, and `SetPlaceBeaconMode 0x004AC960` runs
+        // `Unselect_All` (`0x004AC9EA`). OFFLINE the seat is the windowed
+        // client, which sends its own empty `Command::Select`; a LOCKSTEP
+        // seat's selection is per-seat state and commits nothing.
         if !context.sim.session().execution_topology().is_lockstep() {
             commands.push(Command::Select {
                 entity_ids: Vec::new(),
@@ -1833,7 +2251,7 @@ pub(super) const fn row_spec(row: u32) -> Option<(TargetSpec, ValueSpec, bool)> 
 
 /// The row's name in the command table (RFC 0001 appendix 8.3); empty for
 /// an unknown row.
-pub(super) const fn row_name(row: u32) -> &'static str {
+pub(crate) const fn row_name(row: u32) -> &'static str {
     match row {
         0 => "Move",
         1 => "MoveToObject",
@@ -2292,6 +2710,489 @@ mod tests {
                 target: Some(proto::action_camera_move::Target::Center(point)),
             })),
         }
+    }
+
+    /// RFC 0002 section 10 `ActionUI` (protocol 0.16): camera kinds and the
+    /// armed input modes change only the seat's interface state and commit no
+    /// command. The PlaceBeacon key refuses single-player and FireTacticalSW
+    /// needs the phase 6 superweapon sidebar: both answer their refusal.
+    #[test]
+    #[ignore = "requires the retail install: set RA2_DIR to the game folder"]
+    fn action_ui_interface_keys_and_phase_six_refusals() {
+        use vera20k_core::sim::seat_camera::{CameraView, SeatCamera};
+        use vera20k_core::sim::seat_formation::FormationLocks;
+        use vera20k_core::sim::seat_input_modes::SeatInputModes;
+        use vera20k_core::sim::seat_radar::events::RadarEvents;
+        fixture::on_game_stack(|| {
+            let scenario = fixture::alamo();
+            let (house, _, _) = seat_state(&scenario);
+            let bounds = scenario.runtime.view().playfield_authority().0;
+            let mut camera =
+                SeatCamera::opening(scenario.sim(), house, CameraView::stock(), bounds);
+            let opening = camera.position();
+            let mut selection = SeatSelection::default();
+            let mut groups = SeatControlGroups::default();
+            let mut modes = SeatOrderModes::default();
+            let mut planning = SeatPlanningMode::default();
+            let mut sidebar = SeatSidebar::default();
+            let mut input_modes = SeatInputModes::default();
+            let mut locks = FormationLocks::default();
+            let mut radar = RadarEvents::default();
+            let camera_action = |id: u32, kind: proto::action_camera::Kind| proto::Action {
+                action_id: id,
+                action: Some(proto::action::Action::Camera(proto::ActionCamera {
+                    kind: kind as i32,
+                    slot: 0,
+                    dx: 200,
+                    dy: 120,
+                })),
+            };
+            let mode_action =
+                |id: u32, mode: proto::action_ui_mode::Mode, on: bool| proto::Action {
+                    action_id: id,
+                    action: Some(proto::action::Action::UiMode(proto::ActionUiMode {
+                        mode: mode as i32,
+                        on,
+                    })),
+                };
+            let actions = vec![
+                camera_action(1, proto::action_camera::Kind::BookmarkSet),
+                camera_action(2, proto::action_camera::Kind::Scroll),
+                camera_action(3, proto::action_camera::Kind::BookmarkRecall),
+                camera_action(4, proto::action_camera::Kind::CenterBase),
+                mode_action(5, proto::action_ui_mode::Mode::FormationLine, true),
+                mode_action(6, proto::action_ui_mode::Mode::Ferry, true),
+            ];
+            let checked = check_actions_with_interface(
+                &scenario,
+                0,
+                &actions,
+                0,
+                false,
+                &mut selection,
+                &mut groups,
+                &mut modes,
+                &mut planning,
+                &PlanReservation::default(),
+                &mut sidebar,
+                &mut camera,
+                &mut input_modes,
+                &mut locks,
+                &mut radar,
+            )
+            .expect("interface actions are admitted");
+            assert_eq!(checked.len(), actions.len());
+            assert!(
+                checked
+                    .iter()
+                    .all(|action| action.commands.is_empty()
+                        && action.selection_command.is_none()),
+                "camera and input-mode keys commit no command"
+            );
+            assert!(input_modes.formation_line());
+            assert!(
+                !input_modes.ferry(),
+                "an empty selection arms no transport"
+            );
+            assert!(
+                camera.bookmark(0).is_some(),
+                "SetView1 stored the view cell"
+            );
+            assert_eq!(camera.position(), opening, "View1 recalled it");
+
+            let beacon = proto::Action {
+                action_id: 7,
+                action: Some(proto::action::Action::Mode(proto::ActionToggleMode {
+                    mode: proto::action_toggle_mode::Mode::Beacon as i32,
+                })),
+            };
+            let refused = check_actions_with_interface(
+                &scenario,
+                0,
+                &[beacon],
+                0,
+                false,
+                &mut selection,
+                &mut groups,
+                &mut modes,
+                &mut planning,
+                &PlanReservation::default(),
+                &mut sidebar,
+                &mut camera,
+                &mut input_modes,
+                &mut locks,
+                &mut radar,
+            )
+            .expect_err("the PlaceBeacon key refuses single-player");
+            assert_eq!(
+                refused[0].code,
+                proto::ActionResultCode::ActionResultNotPermitted as i32
+            );
+            assert!(!modes.beacon());
+
+            let fire = proto::Action {
+                action_id: 8,
+                action: Some(proto::action::Action::FireTacticalSw(
+                    proto::ActionFireTacticalSw { index: 0 },
+                )),
+            };
+            let refused = check_actions_with_interface(
+                &scenario,
+                0,
+                &[fire],
+                0,
+                false,
+                &mut selection,
+                &mut groups,
+                &mut modes,
+                &mut planning,
+                &PlanReservation::default(),
+                &mut sidebar,
+                &mut camera,
+                &mut input_modes,
+                &mut locks,
+                &mut radar,
+            )
+            .expect_err("the superweapon sidebar is phase 6");
+            assert_eq!(
+                refused[0].code,
+                proto::ActionResultCode::ActionResultNotSupported as i32
+            );
+        });
+    }
+
+    /// `MODE_FORMATION_LOCK` runs the client's toggle: fewer than two units
+    /// do nothing, two lock, a second press unlocks, and `off` unlocks.
+    #[test]
+    #[ignore = "requires the retail install: set RA2_DIR to the game folder"]
+    fn formation_lock_mode_runs_the_clients_toggle() {
+        use vera20k_core::sim::seat_formation::FormationLocks;
+        use vera20k_core::sim::seat_input_modes::SeatInputModes;
+        fixture::on_game_stack(|| {
+            let mut scenario = fixture::alamo();
+            let (house, mcv, (mx, my)) = seat_state(&scenario);
+            let owner = scenario.sim().interner().resolve(house).to_owned();
+            let rules = &scenario.runtime.resources.rules;
+            let gi = scenario
+                .runtime
+                .simulation
+                .spawn_object("E1", &owner, mx + 2, my, 0, rules)
+                .expect("a second unit");
+            let mut selection = SeatSelection::default();
+            let mut locks = FormationLocks::default();
+            let mut input_modes = SeatInputModes::default();
+            check_interface_actions(
+                &scenario,
+                &[selection_action(
+                    1,
+                    proto::action_selection::Kind::Tags,
+                    &[mcv],
+                    false,
+                )],
+                &mut selection,
+                &mut locks,
+                &mut input_modes,
+            )
+            .expect("one unit selects");
+            check_interface_actions(
+                &scenario,
+                &[ui_mode_action(
+                    2,
+                    proto::action_ui_mode::Mode::FormationLock,
+                    true,
+                )],
+                &mut selection,
+                &mut locks,
+                &mut input_modes,
+            )
+            .expect("a single unit's lock key does nothing");
+            assert!(
+                !locks.is_one_formation(&[mcv]),
+                "fewer than two units cannot be locked"
+            );
+            check_interface_actions(
+                &scenario,
+                &[selection_action(
+                    3,
+                    proto::action_selection::Kind::Tags,
+                    &[mcv, gi],
+                    false,
+                )],
+                &mut selection,
+                &mut locks,
+                &mut input_modes,
+            )
+            .expect("both units select");
+            check_interface_actions(
+                &scenario,
+                &[ui_mode_action(
+                    4,
+                    proto::action_ui_mode::Mode::FormationLock,
+                    true,
+                )],
+                &mut selection,
+                &mut locks,
+                &mut input_modes,
+            )
+            .expect("the lock key locks the pair");
+            assert!(locks.is_one_formation(&[mcv, gi]));
+            check_interface_actions(
+                &scenario,
+                &[ui_mode_action(
+                    5,
+                    proto::action_ui_mode::Mode::FormationLock,
+                    true,
+                )],
+                &mut selection,
+                &mut locks,
+                &mut input_modes,
+            )
+            .expect("the next press unlocks");
+            assert!(!locks.is_one_formation(&[mcv, gi]));
+            check_interface_actions(
+                &scenario,
+                &[ui_mode_action(
+                    6,
+                    proto::action_ui_mode::Mode::FormationLock,
+                    true,
+                )],
+                &mut selection,
+                &mut locks,
+                &mut input_modes,
+            )
+            .expect("lock again");
+            assert!(locks.is_one_formation(&[mcv, gi]));
+            check_interface_actions(
+                &scenario,
+                &[ui_mode_action(
+                    7,
+                    proto::action_ui_mode::Mode::FormationLock,
+                    false,
+                )],
+                &mut selection,
+                &mut locks,
+                &mut input_modes,
+            )
+            .expect("off unlocks");
+            assert!(!locks.is_one_formation(&[mcv, gi]));
+        });
+    }
+
+    /// `MODE_GUARD_ZONE` arms for a selected factory too: the client's
+    /// `find_selected_guard_candidates` accepts `factory_kind` as well as a
+    /// mobile unit.
+    #[test]
+    #[ignore = "requires the retail install: set RA2_DIR to the game folder"]
+    fn a_guard_zone_arms_for_a_factory_selection() {
+        use vera20k_core::sim::seat_formation::FormationLocks;
+        use vera20k_core::sim::seat_input_modes::SeatInputModes;
+        fixture::on_game_stack(|| {
+            let mut scenario = fixture::alamo();
+            let (house, _, (mx, my)) = seat_state(&scenario);
+            let owner = scenario.sim().interner().resolve(house).to_owned();
+            let rules = &scenario.runtime.resources.rules;
+            // A building needs a free foundation: try cells around the MCV.
+            let factory = [(2i16, 0i16), (0, 3), (4, 0), (0, -4), (5, 5)]
+                .into_iter()
+                .find_map(|(dx, dy)| {
+                    let x = mx.checked_add_signed(dx)?;
+                    let y = my.checked_add_signed(dy)?;
+                    scenario
+                        .runtime
+                        .simulation
+                        .spawn_object("GAPILE", &owner, x, y, 0, rules)
+                })
+                .expect("a factory");
+            let mut selection = SeatSelection::default();
+            let mut locks = FormationLocks::default();
+            let mut input_modes = SeatInputModes::default();
+            check_interface_actions(
+                &scenario,
+                &[
+                    selection_action(
+                        1,
+                        proto::action_selection::Kind::Tags,
+                        &[factory],
+                        false,
+                    ),
+                    ui_mode_action(2, proto::action_ui_mode::Mode::GuardZone, true),
+                ],
+                &mut selection,
+                &mut locks,
+                &mut input_modes,
+            )
+            .expect("the factory is selectable");
+            assert!(
+                input_modes.guard_zone(),
+                "a selected factory arms the guard zone"
+            );
+        });
+    }
+
+    /// An ordinary (non-planning) smart ground move reads the seat's
+    /// formation locks: a locked pair keeps its offsets, an unlocked pair
+    /// takes the stock group destination.
+    #[test]
+    #[ignore = "requires the retail install: set RA2_DIR to the game folder"]
+    fn an_ordinary_smart_move_reads_the_seats_formation_locks() {
+        use vera20k_core::sim::seat_formation::FormationLocks;
+        use vera20k_core::sim::seat_input_modes::SeatInputModes;
+        fixture::on_game_stack(|| {
+            let mut scenario = fixture::alamo();
+            let (house, mcv, (mx, my)) = seat_state(&scenario);
+            let owner = scenario.sim().interner().resolve(house).to_owned();
+            let rules = &scenario.runtime.resources.rules;
+            let gi = scenario
+                .runtime
+                .simulation
+                .spawn_object("E1", &owner, mx + 2, my, 0, rules)
+                .expect("a second unit");
+            let click = proto::Action {
+                action_id: 1,
+                action: Some(proto::action::Action::Smart(proto::ActionSmart {
+                    unit_tags: vec![mcv, gi],
+                    target: Some(proto::action_smart::Target::Cell(proto::CellPoint {
+                        x: u32::from(mx + 6),
+                        y: u32::from(my),
+                    })),
+                    ..Default::default()
+                })),
+            };
+            let commands = |checked: &[CheckedAction]| -> Vec<String> {
+                checked[0]
+                    .commands
+                    .iter()
+                    .map(|command| format!("{command:?}"))
+                    .collect()
+            };
+            let mut selection = SeatSelection::default();
+            let mut locks = FormationLocks::default();
+            let mut input_modes = SeatInputModes::default();
+            let unlocked = check_interface_actions(
+                &scenario,
+                std::slice::from_ref(&click),
+                &mut selection,
+                &mut locks,
+                &mut input_modes,
+            )
+            .expect("an unlocked move");
+            let mut selection = SeatSelection::default();
+            let mut locks = FormationLocks::default();
+            locks.lock(&[
+                (mcv, (i32::from(mx), i32::from(my))),
+                (gi, (i32::from(mx + 2), i32::from(my))),
+            ]);
+            let mut input_modes = SeatInputModes::default();
+            let locked = check_interface_actions(
+                &scenario,
+                std::slice::from_ref(&click),
+                &mut selection,
+                &mut locks,
+                &mut input_modes,
+            )
+            .expect("a locked move");
+            assert_eq!(
+                commands(&unlocked).len(),
+                commands(&locked).len(),
+                "one order per unit"
+            );
+            assert_ne!(
+                commands(&unlocked),
+                commands(&locked),
+                "the locked offsets reach the move"
+            );
+        });
+    }
+
+    /// `MODE_FERRY` and `MODE_GUARD_ZONE` arm only with an eligible selection
+    /// and disarm each other, as the client's keys do.
+    #[test]
+    #[ignore = "requires the retail install: set RA2_DIR to the game folder"]
+    fn ferry_and_guard_zone_arm_only_with_an_eligible_selection() {
+        use vera20k_core::sim::seat_formation::FormationLocks;
+        use vera20k_core::sim::seat_input_modes::SeatInputModes;
+        fixture::on_game_stack(|| {
+            let mut scenario = fixture::alamo();
+            let (house, mcv, (mx, my)) = seat_state(&scenario);
+            let owner = scenario.sim().interner().resolve(house).to_owned();
+            let rules = &scenario.runtime.resources.rules;
+            let transport = scenario
+                .runtime
+                .simulation
+                .spawn_object("BFRT", &owner, mx + 2, my, 0, rules)
+                .expect("a transport");
+            let gi = scenario
+                .runtime
+                .simulation
+                .spawn_object("E1", &owner, mx + 3, my, 0, rules)
+                .expect("an armed unit");
+            let mut selection = SeatSelection::default();
+            let mut locks = FormationLocks::default();
+            let mut input_modes = SeatInputModes::default();
+            let select = |id: u32, tags: &[u64]| {
+                selection_action(id, proto::action_selection::Kind::Tags, tags, false)
+            };
+            let ferry = |id: u32, on: bool| {
+                ui_mode_action(id, proto::action_ui_mode::Mode::Ferry, on)
+            };
+            let guard = |id: u32, on: bool| {
+                ui_mode_action(id, proto::action_ui_mode::Mode::GuardZone, on)
+            };
+            check_interface_actions(
+                &scenario,
+                &[select(1, &[mcv]), ferry(2, true)],
+                &mut selection,
+                &mut locks,
+                &mut input_modes,
+            )
+            .expect("a non-transport arms nothing");
+            assert!(!input_modes.ferry(), "the MCV is not a transport");
+            check_interface_actions(
+                &scenario,
+                &[select(3, &[transport]), ferry(4, true)],
+                &mut selection,
+                &mut locks,
+                &mut input_modes,
+            )
+            .expect("a transport arms the ferry");
+            assert!(input_modes.ferry());
+            check_interface_actions(
+                &scenario,
+                &[select(5, &[mcv]), guard(6, true)],
+                &mut selection,
+                &mut locks,
+                &mut input_modes,
+            )
+            .expect("an ineligible selection disarms the ferry and arms no guard zone");
+            assert!(!input_modes.guard_zone() && !input_modes.ferry());
+            check_interface_actions(
+                &scenario,
+                &[select(7, &[gi]), guard(8, true)],
+                &mut selection,
+                &mut locks,
+                &mut input_modes,
+            )
+            .expect("an armed unit arms the guard zone");
+            assert!(input_modes.guard_zone() && !input_modes.ferry());
+            check_interface_actions(
+                &scenario,
+                &[select(9, &[transport, gi]), ferry(10, true)],
+                &mut selection,
+                &mut locks,
+                &mut input_modes,
+            )
+            .expect("the ferry arms and disarms the guard zone");
+            assert!(input_modes.ferry() && !input_modes.guard_zone());
+            check_interface_actions(
+                &scenario,
+                &[guard(11, true)],
+                &mut selection,
+                &mut locks,
+                &mut input_modes,
+            )
+            .expect("the guard zone arms and disarms the ferry");
+            assert!(input_modes.guard_zone() && !input_modes.ferry());
+        });
     }
 
     /// The seat camera is interface state: a move clamps like the client's
@@ -3209,6 +4110,45 @@ mod tests {
                 group: 0,
             })),
         }
+    }
+
+    fn ui_mode_action(id: u32, mode: proto::action_ui_mode::Mode, on: bool) -> proto::Action {
+        proto::Action {
+            action_id: id,
+            action: Some(proto::action::Action::UiMode(proto::ActionUiMode {
+                mode: mode as i32,
+                on,
+            })),
+        }
+    }
+
+    /// One interface batch with only the persisted seat state passed in: the
+    /// selection, formation locks and armed input modes. The rest starts
+    /// fresh for each call.
+    fn check_interface_actions(
+        scenario: &vera20k_core::headless_scenario::HeadlessScenario,
+        actions: &[proto::Action],
+        selection: &mut SeatSelection,
+        locks: &mut vera20k_core::sim::seat_formation::FormationLocks,
+        input_modes: &mut vera20k_core::sim::seat_input_modes::SeatInputModes,
+    ) -> Result<Vec<CheckedAction>, Vec<proto::ActionResult>> {
+        check_actions_with_interface(
+            scenario,
+            0,
+            actions,
+            0,
+            false,
+            selection,
+            &mut SeatControlGroups::default(),
+            &mut SeatOrderModes::default(),
+            &mut SeatPlanningMode::default(),
+            &PlanReservation::default(),
+            &mut SeatSidebar::default(),
+            &mut vera20k_core::sim::seat_camera::SeatCamera::default(),
+            input_modes,
+            locks,
+            &mut vera20k_core::sim::seat_radar::events::RadarEvents::default(),
+        )
     }
 
     #[test]

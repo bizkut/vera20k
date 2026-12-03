@@ -5,7 +5,7 @@
 | RFC version | 0.13.0 |
 | Status | Draft. Phases 1 to 3 are implemented as protocol 0.3 (one seat against computers, raw interface, the `pyvera` environment and the mini-games: [protocol](../api/protocol.md), [environment](../api/environment.md), [mini-games](../api/mini_games.md)); each phase's residuals are listed below its as-built section ([2](#phase-2-as-built), [3](#phase-3-as-built)). Phase 4's replay, exchange, observers, chat, interface track and mod launches are built ([as built so far](#phase-4-as-built-so-far)); the LAN comparison is recorded below. The phase 0 budget targets remain to be measured when asked for. |
 | Created | 2026-11-30 |
-| APIs | `vera:api@0.8` (preview) |
+| APIs | `vera:api@0.16` (preview) |
 | References | [s2client-proto](https://github.com/Blizzard/s2client-proto), [pysc2](https://github.com/google-deepmind/pysc2), [RFC 0001](0001-wasm-extension-modules.md) |
 
 ## Summary
@@ -1679,11 +1679,41 @@ radar-click centring) are phase 6; the API does not expose the radar's dots
 yet; admitted event types without an alert kind (combat, non-combat, silent
 impacts) are recorded in the seat's array but only the kinds section 7 lists
 are reported; type-5 enemy-sensed events remain renderer-produced. Section
-10's table is now complete. Phase 5's acceptance items still open are
-`seat_interface_parity` named over every part as one suite (each part now has
-its own corpus), `keyboard_catalog_test` for `ActionUI` (the keyboard mapping
-is not built), the `abilities` query, and the windowed-game-unchanged
-verification run (the per-part corpora and LAN replays stand in until then).
+10's table is now complete.
+
+### Phase 5 acceptance (protocol 0.16)
+
+The acceptance chain closes phase 5. `seat_interface_parity` is one named
+suite in `sim::seat_click::seat_interface_parity_tests`: it runs every
+extracted part's existing corpus — clicks, selection, control groups, order
+modes and planning for the native viewer and a named seat; camera, sidebar
+and radar refactor corpora once — with no new goldens. `keyboard_catalog_test`
+matches every registered keyboard command exhaustively to the core
+`SeatInterfaceAction` vocabulary or to presentation-only, so a new catalog
+command cannot go unclassified. Protocol 0.16 adds the rest of section 10's
+`ActionUI`: `ActionCamera` (center base, center view, bookmark set/recall,
+radar event, follow, held scroll), `ActionUiMode` (Formation Line, Formation
+Lock, Ferry, Guard Zone), `ActionDeleteMarked`, `ActionAutoLoad`,
+`ActionTaunt` relayed as `ResponseObservation.taunt`, and
+`ActionToggleMode.MODE_BEACON`; the point each armed mode completes stays
+phase 6. `ActionFireTacticalSw` is the one refused row: the key presses the
+windowed client's superweapon sidebar, whose ordering, filters and expanded
+state are the phase 6 spatial work, so it answers `NOT_SUPPORTED` while the
+catalog test still classifies the key as that action. `abilities{unit}` (`QueryAbilities`, `QueryResult.abilities`) answers
+one seat-owned unit's command rows from the click-resolution predicates with
+`needs_point`, and `Observation.abilities` is the union over the current
+selection. The windowed game was measured unchanged: a fresh paired LAN
+capture on this branch and on `1e8e82e56` produced identical 300-frame native
+checksum arrays and identical 15-frame simulation hashes for both peers and
+both rounds, each binary replayed the other's streams to the same state, and
+all old and new LAN replays verified to every recorded hash. Residuals:
+beacon placement and deletion (the PlaceBeacon key itself is a network match
+only, as in the client), building/superweapon placement, the FireTacticalSW
+sidebar, ferry and guard-zone clicks, formation-line drags and a UseAI
+superweapon's shared-selector launch are the phase 6 spatial actions;
+`AutoLoad` and taunts keep the client's network/single-player gates; the `abilities` rows
+that need private type gates (PlantC4, Ares archive) and wall/ready-building
+rows are omitted as named residuals.
 
 ## Risks
 
@@ -1728,6 +1758,7 @@ verification run (the per-part corpora and LAN replays stand in until then).
 
 | Version | Date | Change |
 | --- | --- | --- |
+| 0.20.0 | 2026-12-03 | Phase 5 acceptance: `seat_interface_parity` as one suite over every part, `keyboard_catalog_test`, the remaining `ActionUI` kinds, the `abilities` query and `Observation.abilities`, and the windowed-game-unchanged LAN comparison. Protocol 0.16. |
 | 0.19.0 | 2026-12-03 | Phase 5 completes section 10: radar projection, per-viewer visibility and event admission in core (`sim::seat_radar`), the client switched, per-seat radar events and deduped alerts, `QueryRadar`, and the pre-move parity corpora; phase 5's remaining acceptance items are named. |
 | 0.18.0 | 2026-12-02 | Phase 5 continues: the camera position and clamp in core (`sim::seat_camera`), the client switched, per-seat cameras, `ActionCameraMove`, `KIND_GROUP_CENTER`, `PlayerRaw.camera`, and the screen-scoped selection stage closed. |
 | 0.17.0 | 2026-12-02 | Phase 5 continues: the sidebar in core (`sim::seat_sidebar`), per-seat strips and cameo clicks, `ObservationUI.sidebar`, and the shared native production command builder. |

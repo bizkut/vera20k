@@ -284,3 +284,8 @@ fn moved_event_admission_matches_the_pre_move_client() {
         }
     }
 }
+
+/// Refactor-parity corpus runs for the `seat_interface_parity` suite.
+pub(super) fn parity_corpus() {
+    moved_event_admission_matches_the_pre_move_client();
+}

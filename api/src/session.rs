@@ -91,6 +91,8 @@ pub const CHAT_WINDOW_FRAMES: u64 = 900;
 /// The most chat messages one connection's inbox keeps; the oldest are
 /// dropped first.
 const MAX_CHAT_INBOX: usize = 256;
+/// `[0x00825C88]`: a taunt is sent at most once per 5000 ms (`0x0053638C`).
+const TAUNT_INTERVAL_MS: u64 = 5000;
 
 /// The most observer connections one match admits.
 pub const MAX_OBSERVERS: usize = 8;
@@ -275,6 +277,7 @@ struct Observer {
     perspective: Perspective,
     camera: CameraState,
     chat: Vec<proto::ChatMessage>,
+    taunt: Vec<proto::TauntMessage>,
 }
 
 /// The bookkeeping one seat's reports and score come from.
@@ -296,6 +299,10 @@ struct SeatBook {
     chat: Vec<proto::ChatMessage>,
     /// How much chat this seat sent in the current window.
     chat_sent: ChatWindow,
+    /// Taunts this seat has not read yet.
+    taunt: Vec<proto::TauntMessage>,
+    /// The taunt rate limit (`[0x00825C88]`): one a seat every five seconds.
+    last_taunt: Option<std::time::Instant>,
     /// InterfaceOptions.raw_affects_selection: the admitted units of a raw
     /// order become this seat's selection (RFC 0002 section 8, "Selection").
     raw_affects_selection: bool,
@@ -326,6 +333,11 @@ struct SeatBook {
     /// clamp. Interface state, never the shared simulation's, never hashed and
     /// never exchanged; a quick save carries it with the seat's book.
     camera: vera20k_core::sim::seat_camera::SeatCamera,
+    /// The seat's armed input modes (RFC 0002 section 10 `ActionUI`:
+    /// Formation Line, Ferry, Guard Zone).
+    input_modes: vera20k_core::sim::seat_input_modes::SeatInputModes,
+    /// The seat's formation locks (VERA): the places a locked selection keeps.
+    formation_locks: vera20k_core::sim::seat_formation::FormationLocks,
     /// Sealed offline commands the frame applies at its ingress, waiting for
     /// the frame their `execute_tick` names. `advance_offline` passes them on
     /// that frame only; a step may end before they are due, and a quick save
@@ -341,13 +353,22 @@ fn opening_seat_book(
     house: vera20k_core::sim::intern::InternedId,
     bounds: Option<vera20k_core::map::playfield::PlayfieldBounds>,
 ) -> SeatBook {
+    let mut camera = vera20k_core::sim::seat_camera::SeatCamera::opening(
+        sim,
+        house,
+        vera20k_core::sim::seat_camera::CameraView::stock(),
+        bounds,
+    );
+    // The scenario reader fills all four `View1..4` slots with the opening
+    // view (`camera::seed_view_bookmarks_from_opening_view`).
+    let seeded = vera20k_core::sim::seat_camera::opening_view(sim, house)
+        .map(|(_, cell)| cell)
+        .or_else(|| camera.centre_cell(sim));
+    if let Some(cell) = seeded {
+        camera.seed_bookmarks(cell);
+    }
     SeatBook {
-        camera: vera20k_core::sim::seat_camera::SeatCamera::opening(
-            sim,
-            house,
-            vera20k_core::sim::seat_camera::CameraView::stock(),
-            bounds,
-        ),
+        camera,
         ..SeatBook::default()
     }
 }
@@ -1678,6 +1699,7 @@ impl Session {
             perspective,
             camera: CameraState::default(),
             chat: Vec::new(),
+            taunt: Vec::new(),
         });
         self.reply(
             id,
@@ -1911,27 +1933,50 @@ impl Session {
         }
         let player_id = game.seats[index].player_id;
         // The batch is admitted whole or not at all: a refused chat or
-        // command rejects every action of it.
+        // command rejects every action of it. A taunt is a network message
+        // checked on its own: a refused taunt reports its own code and the
+        // rest of the batch proceeds, so a batch cannot deliver two.
         let mut results: Vec<Option<proto::ActionResult>> = vec![None; request.actions.len()];
         let mut chats: Vec<(usize, proto::ChatMessage)> = Vec::new();
+        let mut taunts: Vec<(usize, proto::TauntMessage)> = Vec::new();
+        let mut taunt_refusals: Vec<(usize, proto::ActionResultCode, String)> = Vec::new();
         let mut refused: Option<(usize, proto::ActionResultCode, String)> = None;
+        // The taunt rate window counts the batch's own earlier taunts: the
+        // provisional timestamp advances with each one admitted here.
+        let mut taunt_at = game.seats[index].book.last_taunt;
         for (position, action) in request.actions.iter().enumerate() {
-            let Some(proto::action::Action::Chat(chat)) = &action.action else {
-                continue;
-            };
-            match check_chat(game, index, chat, chats.len() as u32) {
-                Ok(message) => chats.push((position, message)),
-                Err((code, details)) => {
-                    refused = Some((position, code, details));
-                    break;
+            match &action.action {
+                Some(proto::action::Action::Chat(chat)) => {
+                    match check_chat(game, index, chat, chats.len() as u32) {
+                        Ok(message) => chats.push((position, message)),
+                        Err((code, details)) => {
+                            refused = Some((position, code, details));
+                            break;
+                        }
+                    }
                 }
+                Some(proto::action::Action::Taunt(taunt)) => {
+                    match check_taunt(game, index, taunt, taunt_at) {
+                        Ok(message) => {
+                            taunt_at = Some(std::time::Instant::now());
+                            taunts.push((position, message));
+                        }
+                        Err((code, details)) => taunt_refusals.push((position, code, details)),
+                    }
+                }
+                _ => {}
             }
         }
         let raw_positions: Vec<usize> = request
             .actions
             .iter()
             .enumerate()
-            .filter(|(_, action)| !matches!(action.action, Some(proto::action::Action::Chat(_))))
+            .filter(|(_, action)| {
+                !matches!(
+                    action.action,
+                    Some(proto::action::Action::Chat(_)) | Some(proto::action::Action::Taunt(_))
+                )
+            })
             .map(|(position, _)| position)
             .collect();
         let raw_actions: Vec<proto::Action> = raw_positions
@@ -1963,7 +2008,7 @@ impl Session {
             if let Some(&house) = sim.houses().order().get(player_id as usize) {
                 reservation.extend(sim, house, book.ledger.plan_commands());
             }
-            raw::act::check_actions_with_options(
+            raw::act::check_actions_with_interface(
                 &game.scenario,
                 player_id,
                 &raw_actions,
@@ -1976,6 +2021,9 @@ impl Session {
                 &reservation,
                 &mut book.sidebar,
                 &mut book.camera,
+                &mut book.input_modes,
+                &mut book.formation_locks,
+                &mut book.radar,
             )
         } else {
             Ok(Vec::new())
@@ -1997,6 +2045,22 @@ impl Session {
                     details: String::new(),
                 });
                 game.deliver_chat(index, message);
+            }
+            game.seats[index].book.last_taunt = taunt_at;
+            for (position, message) in taunts {
+                results[position] = Some(proto::ActionResult {
+                    action_id: request.actions[position].action_id,
+                    code: proto::ActionResultCode::ActionResultSuccess as i32,
+                    details: String::new(),
+                });
+                game.deliver_taunt(index, message);
+            }
+            for (position, code, details) in taunt_refusals {
+                results[position] = Some(proto::ActionResult {
+                    action_id: request.actions[position].action_id,
+                    code: code as i32,
+                    details,
+                });
             }
             if let Ok(checked) = checked {
                 for position in raw_positions {
@@ -2024,6 +2088,13 @@ impl Session {
                     action_id: action.action_id,
                     code: proto::ActionResultCode::ActionResultBatchRejected as i32,
                     details: "another action in this batch was refused".to_owned(),
+                });
+            }
+            for (position, code, details) in taunt_refusals {
+                results[position] = Some(proto::ActionResult {
+                    action_id: request.actions[position].action_id,
+                    code: code as i32,
+                    details,
                 });
             }
         }
@@ -3089,6 +3160,24 @@ impl Game {
         }
     }
 
+    /// Relay one taunt to every seat and observer, as packet `0x1D` reaches
+    /// every Multiplay House. A network message, never a command.
+    fn deliver_taunt(&mut self, sender: usize, message: proto::TauntMessage) {
+        let _ = sender;
+        for seat in &mut self.seats {
+            seat.book.taunt.push(message.clone());
+            if seat.book.taunt.len() > MAX_CHAT_INBOX {
+                seat.book.taunt.remove(0);
+            }
+        }
+        for observer in &mut self.observers {
+            observer.taunt.push(message.clone());
+            if observer.taunt.len() > MAX_CHAT_INBOX {
+                observer.taunt.remove(0);
+            }
+        }
+    }
+
     /// The seats the barrier waits for: joined, not detached, and their
     /// house still playing.
     fn active_seats(&self) -> Vec<usize> {
@@ -3389,7 +3478,7 @@ impl Game {
             }];
         }
         let deliver = seat.is_some();
-        let (delivery, detached, chat) = if deliver {
+        let (delivery, detached, chat, taunt) = if deliver {
             let index = view.expect("delivering observation has a seat");
             let book = &mut self.seats[index].book;
             book.observe_first = false;
@@ -3397,9 +3486,10 @@ impl Game {
                 book.reports.deliver(),
                 std::mem::take(&mut book.detach_reports),
                 std::mem::take(&mut book.chat),
+                std::mem::take(&mut book.taunt),
             )
         } else {
-            (Delivery::default(), Vec::new(), Vec::new())
+            (Delivery::default(), Vec::new(), Vec::new(), Vec::new())
         };
         raw_data.events = delivery.events;
         raw_data.alerts = delivery.alerts;
@@ -3409,6 +3499,41 @@ impl Game {
         } else {
             None
         };
+        // `Observation.abilities`: what the current selection can do now,
+        // the union of each selected unit's `abilities{unit}` answer with the
+        // duplicates by command removed, in command-table row order.
+        let abilities = if self.playback.is_none() {
+            view.and_then(|index| {
+                let seat = self.seats.get(index)?;
+                let sim = self.scenario.sim();
+                let house = sim.houses().order().get(seat.player_id as usize).copied()?;
+                let control = raw::click::control(sim, seat.player_id, house)?;
+                let selected = seat.book.selection.members(sim, house, &control);
+                let rules = &self.scenario.runtime.resources.rules;
+                let mut all = Vec::new();
+                for unit in selected {
+                    if let Some(list) = vera20k_core::sim::seat_abilities::unit_abilities(
+                        sim, rules, &control, house, unit,
+                    ) {
+                        all.extend(list);
+                    }
+                }
+                all.sort_by_key(|ability| ability.command);
+                all.dedup_by_key(|ability| ability.command);
+                Some(
+                    all.into_iter()
+                        .map(|ability| proto::UnitAbility {
+                            command: ability.command,
+                            name: raw::act::row_name(ability.command).to_owned(),
+                            needs_point: ability.needs_point,
+                        })
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         proto::ResponseObservation {
             observation: Some(proto::Observation {
                 game_loop: self.game_loop(),
@@ -3416,6 +3541,7 @@ impl Game {
                 player_common,
                 raw_data: Some(raw_data),
                 ui,
+                abilities,
             }),
             player_result,
             end_reason: end_reason as i32,
@@ -3424,6 +3550,7 @@ impl Game {
             report: deliver.then_some(delivery.range),
             detached,
             chat,
+            taunt,
         }
     }
 
@@ -3504,6 +3631,7 @@ impl Game {
             }];
         }
         let chat = std::mem::take(&mut self.observers[index].chat);
+        let taunt = std::mem::take(&mut self.observers[index].taunt);
         Ok(proto::ResponseObservation {
             observation: Some(proto::Observation {
                 game_loop: self.game_loop(),
@@ -3511,6 +3639,7 @@ impl Game {
                 player_common,
                 raw_data: Some(raw_data),
                 ui: None,
+                abilities: Vec::new(),
             }),
             player_result,
             end_reason: end_reason as i32,
@@ -3519,6 +3648,7 @@ impl Game {
             report: None,
             detached: Vec::new(),
             chat,
+            taunt,
         })
     }
 
@@ -3828,6 +3958,34 @@ fn keep_seat_frame(
         reached,
         &scenario.runtime.resources.rules.radar_event_config,
     );
+    // The Follow camera hangs off the end of the object pass
+    // (`LogicClass__PerTickUpdate 0x0055B6B8`): snap onto the followed
+    // object, or release it once it is gone or deselected.
+    let follow_selected = {
+        let sim = scenario.sim();
+        raw::click::control(sim, player_id, seat.house)
+            .map(|control| book.selection.members(sim, seat.house, &control))
+            .unwrap_or_default()
+    };
+    book.camera
+        .update_follow(scenario.sim(), &follow_selected, &output.lifecycle_outputs);
+    book.camera
+        .clamp(scenario.runtime.view().playfield_authority().0);
+    book.formation_locks
+        .retain(|id| scenario.sim().entities().get(id).is_some_and(|entity| entity.is_alive()));
+    // A deleted plan node clears or hands on this seat's highlight
+    // (`Planning__ExecuteEvent 0x006380EE`), for its own house only.
+    for fact in &output.lifecycle_outputs {
+        if let vera20k_core::sim::world::LifecycleOutput::PlanningNodeDeleted {
+            owner,
+            node_id,
+            next_node,
+        } = fact
+            && *owner == seat.house
+        {
+            book.planning.node_deleted(*node_id, *next_node);
+        }
+    }
     book.reports.keep(FrameReports {
         actions,
         errors,
@@ -4120,6 +4278,55 @@ fn followed_unit_seen(scenario: &HeadlessScenario, reader: Reader, tag: u64) -> 
     }
     let view = raw::seat_view(scenario, reader);
     vera20k_core::sim::ext_modules::client_reads::sees_object(&view, tag as i64)
+}
+
+/// `ActionTaunt`: the native key's checks (`TauntCommandClass::Execute
+/// 0x00536350`), in order: a network match, the seat's house still in the
+/// match, the five-second rate limit against the batch's provisional
+/// timestamp, and the taunt number 1..8.
+fn check_taunt(
+    game: &Game,
+    seat: usize,
+    taunt: &proto::ActionTaunt,
+    last_taunt: Option<std::time::Instant>,
+) -> Result<proto::TauntMessage, (proto::ActionResultCode, String)> {
+    use proto::ActionResultCode as Code;
+    if !game
+        .scenario
+        .sim()
+        .session()
+        .execution_topology()
+        .is_lockstep()
+    {
+        return Err((
+            Code::ActionResultNotPermitted,
+            "a taunt needs a network match; this seat plays against computers".to_owned(),
+        ));
+    }
+    if game.house_defeated(seat) {
+        return Err((
+            Code::ActionResultVetoed,
+            "the seat's house is out of the match".to_owned(),
+        ));
+    }
+    if let Some(last) = last_taunt
+        && last.elapsed() < std::time::Duration::from_millis(TAUNT_INTERVAL_MS)
+    {
+        return Err((
+            Code::ActionResultRateLimited,
+            format!("a taunt is sent at most once every {TAUNT_INTERVAL_MS} ms"),
+        ));
+    }
+    if !(1..=8).contains(&taunt.number) {
+        return Err((
+            Code::ActionResultInvalidArgument,
+            format!("taunt number {} is not 1..8", taunt.number),
+        ));
+    }
+    Ok(proto::TauntMessage {
+        player_id: game.seats[seat].player_id,
+        number: taunt.number,
+    })
 }
 
 /// Check a chat action for the seat: a message within the byte bound and the
@@ -8416,6 +8623,647 @@ mod tests {
                 proto::ActionResultCode::ActionResultRateLimited
             );
         });
+    }
+
+    /// One `abilities{unit}` answer through the session, from the seat's
+    /// connection.
+    fn abilities_query(session: &mut Session, unit_tag: u64) -> proto::QueryResult {
+        let query = proto::Request {
+            id: 26,
+            request: Some(request::Request::Query(proto::RequestQuery {
+                queries: vec![proto::Query {
+                    query: Some(proto::query::Query::Abilities(proto::QueryAbilities {
+                        unit_tag,
+                    })),
+                }],
+            })),
+        };
+        let Handled::Reply(response) = session.handle(ADMIN, false, query) else {
+            panic!("a query never parks");
+        };
+        let Some(response::Response::Query(answer)) = response.response else {
+            panic!("query was refused: {:?}", response.error);
+        };
+        answer.results.into_iter().next().expect("one answer")
+    }
+
+    fn taunt_action(action_id: u32, number: u32) -> proto::Action {
+        proto::Action {
+            action_id,
+            action: Some(proto::action::Action::Taunt(proto::ActionTaunt { number })),
+        }
+    }
+
+    /// `abilities{unit}` end to end (RFC 0002 section 15, protocol 0.16): the
+    /// seat's own unit answers its command rows, while a foreign unit, a unit
+    /// the seat cannot read and a tag no unit holds answer the same `Unknown`
+    /// the other object queries give. The question writes nothing.
+    #[test]
+    #[ignore = "requires the retail install: a stock map and its assets"]
+    fn abilities_query_answers_a_seat_unit_and_refuses_foreign_or_hidden_ones() {
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            let seat = start(&mut session, 5);
+            step(&mut session, 2);
+            let raw = observe(&mut session).observation.unwrap().raw_data.unwrap();
+            let mcv = raw
+                .units
+                .iter()
+                .find(|unit| unit.owner == seat && unit.unit_type.ends_with("MCV"))
+                .expect("the seat's MCV");
+            let cell = mcv.cell.expect("the MCV's cell");
+            let enemy = 1 - seat;
+            // The seat's own visibility image: explored or shrouded cells away
+            // from the opening are where an enemy the seat cannot read stands.
+            let visibility = raw
+                .map_state
+                .as_ref()
+                .and_then(|state| state.visibility.as_ref())
+                .expect("the seat's visibility image");
+            let size = visibility.size.as_ref().expect("the image's size");
+            let width = size.x as usize;
+            // Cells the seat does not see now, nearest first but outside the
+            // opening's sight: land around a base takes an object.
+            let mut hidden_cells: Vec<(i64, proto::CellPoint)> = (0..size.y as usize)
+                .flat_map(|y| (0..width).map(move |x| (x, y)))
+                .filter(|&(x, y)| visibility.data.get(y * width + x).is_some_and(|&seen| seen != 2))
+                .map(|(x, y)| {
+                    let distance = (x as i64 - i64::from(cell.x)).abs()
+                        + (y as i64 - i64::from(cell.y)).abs();
+                    (
+                        distance,
+                        proto::CellPoint {
+                            x: x as u32,
+                            y: y as u32,
+                        },
+                    )
+                })
+                .filter(|(distance, _)| (9..=24).contains(distance))
+                .collect();
+            hidden_cells.sort_by_key(|(distance, _)| *distance);
+            let hidden_cells: Vec<proto::CellPoint> = hidden_cells
+                .into_iter()
+                .take(24)
+                .map(|(_, cell)| cell)
+                .collect();
+            assert!(
+                !hidden_cells.is_empty(),
+                "the map is shrouded away from the opening"
+            );
+            let create = |kind: &str, player_id: u32, cell: proto::CellPoint| {
+                proto::DebugCommand {
+                    command: Some(proto::debug_command::Command::CreateUnit(
+                        proto::DebugCreateUnit {
+                            r#type: kind.to_owned(),
+                            player_id,
+                            cell: Some(cell),
+                            count: 1,
+                        },
+                    )),
+                }
+            };
+            let mut debug = vec![
+                create(
+                    "DOG",
+                    seat,
+                    proto::CellPoint {
+                        x: cell.x + 3,
+                        y: cell.y,
+                    },
+                ),
+                create(
+                    "E1",
+                    enemy,
+                    proto::CellPoint {
+                        x: cell.x + 5,
+                        y: cell.y,
+                    },
+                ),
+            ];
+            debug.extend(hidden_cells.iter().map(|&at| create("E1", enemy, at)));
+            let response = send(
+                &mut session,
+                true,
+                request::Request::Debug(proto::RequestDebug { debug }),
+            );
+            let Some(response::Response::Debug(debug)) = response.response else {
+                panic!("debug was refused: {:?}", response.error);
+            };
+            let applied = |index: usize| match &debug.result[index].result {
+                Some(proto::debug_result::Result::Applied(applied)) => applied,
+                other => panic!("debug command {index}: {other:?}"),
+            };
+            assert_eq!(applied(0).refused, 0, "the seat's DOG spawns");
+            assert_eq!(applied(1).refused, 0, "the enemy in sight spawns");
+            let dog = applied(0).created[0];
+            let visible_enemy = applied(1).created[0];
+            let hidden_enemy = (2..debug.result.len())
+                .find_map(|index| applied(index).created.first().copied())
+                .unwrap_or_else(|| {
+                    let refused: Vec<_> = (2..debug.result.len())
+                        .map(|index| {
+                            (
+                                hidden_cells[index - 2],
+                                applied(index).refused,
+                                applied(index).created.clone(),
+                            )
+                        })
+                        .collect();
+                    panic!("an enemy spawns out of sight: {refused:?}")
+                });
+            step(&mut session, 2);
+            let raw = observe(&mut session).observation.unwrap().raw_data.unwrap();
+            assert!(raw.units.iter().any(|unit| unit.tag == dog));
+            assert!(raw.units.iter().any(|unit| unit.tag == visible_enemy));
+            assert!(
+                raw.units.iter().all(|unit| unit.tag != hidden_enemy),
+                "the out-of-sight enemy is not read"
+            );
+            let before = state_hash(&mut session);
+            let answer = abilities_query(&mut session, dog);
+            let Some(proto::query_result::Result::Abilities(own)) = answer.result else {
+                panic!("the seat's own unit answers: {answer:?}");
+            };
+            assert_eq!(own.unit_tag, dog);
+            assert_eq!(own.unit_type, "DOG");
+            let rows: Vec<u32> = own.abilities.iter().map(|ability| ability.command).collect();
+            assert!(
+                rows.windows(2).all(|pair| pair[0] < pair[1]),
+                "command-table row order: {rows:?}"
+            );
+            let move_row = own
+                .abilities
+                .iter()
+                .find(|ability| ability.command == 0)
+                .expect("a mobile unit's Move");
+            assert_eq!(move_row.name, "Move");
+            assert!(move_row.needs_point);
+            let stop_row = own
+                .abilities
+                .iter()
+                .find(|ability| ability.command == 2)
+                .expect("every unit's Stop");
+            assert!(!stop_row.needs_point);
+            for tag in [visible_enemy, hidden_enemy, u64::MAX] {
+                let answer = abilities_query(&mut session, tag);
+                match answer.result {
+                    Some(proto::query_result::Result::Unknown(reason)) => {
+                        assert_eq!(reason, "object not readable", "tag {tag}")
+                    }
+                    other => panic!("tag {tag} answered {other:?}"),
+                }
+            }
+            assert_eq!(state_hash(&mut session), before, "the query wrote nothing");
+        });
+    }
+
+    /// `Observation.abilities` (RFC 0002 section 10, protocol 0.16) is the
+    /// union over the seat's current selection: each selected unit's
+    /// `abilities{unit}` rows with duplicates by command removed, in
+    /// command-table row order.
+    #[test]
+    #[ignore = "requires the retail install: a stock map and its assets"]
+    fn observation_abilities_is_the_selections_union() {
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            let seat = start(&mut session, 6);
+            step(&mut session, 2);
+            let raw = observe(&mut session).observation.unwrap().raw_data.unwrap();
+            let mcv = raw
+                .units
+                .iter()
+                .find(|unit| unit.owner == seat && unit.unit_type.ends_with("MCV"))
+                .expect("the seat's MCV");
+            let cell = mcv.cell.expect("the MCV's cell");
+            let create = |kind: &str, cell: proto::CellPoint| proto::DebugCommand {
+                command: Some(proto::debug_command::Command::CreateUnit(
+                    proto::DebugCreateUnit {
+                        r#type: kind.to_owned(),
+                        player_id: seat,
+                        cell: Some(cell),
+                        count: 1,
+                    },
+                )),
+            };
+            let response = send(
+                &mut session,
+                true,
+                request::Request::Debug(proto::RequestDebug {
+                    debug: vec![
+                        create(
+                            "DOG",
+                            proto::CellPoint {
+                                x: cell.x + 3,
+                                y: cell.y,
+                            },
+                        ),
+                        create(
+                            "ENGINEER",
+                            proto::CellPoint {
+                                x: cell.x,
+                                y: cell.y + 3,
+                            },
+                        ),
+                    ],
+                }),
+            );
+            let Some(response::Response::Debug(debug)) = response.response else {
+                panic!("debug was refused: {:?}", response.error);
+            };
+            let created = |index: usize| match &debug.result[index].result {
+                Some(proto::debug_result::Result::Applied(applied)) => {
+                    assert_eq!(applied.refused, 0);
+                    applied.created[0]
+                }
+                other => panic!("debug command {index}: {other:?}"),
+            };
+            let (dog, engineer) = (created(0), created(1));
+            step(&mut session, 2);
+            let selection = proto::Request {
+                id: 27,
+                request: Some(request::Request::Action(proto::RequestAction {
+                    actions: vec![proto::Action {
+                        action_id: 1,
+                        action: Some(proto::action::Action::Selection(proto::ActionSelection {
+                            kind: proto::action_selection::Kind::Tags as i32,
+                            unit_tags: vec![mcv.tag, dog, engineer],
+                            additive: false,
+                            group: 0,
+                        })),
+                    }],
+                })),
+            };
+            let Handled::Reply(response) = session.handle(ADMIN, false, selection) else {
+                panic!("a selection action does not park");
+            };
+            let Some(response::Response::Action(answer)) = response.response else {
+                panic!("selection was refused: {:?}", response.error);
+            };
+            assert_eq!(
+                answer.result[0].code(),
+                proto::ActionResultCode::ActionResultSuccess,
+                "{}",
+                answer.result[0].details
+            );
+            step(&mut session, 1);
+            let observation = observe(&mut session).observation.unwrap();
+            let actual: Vec<(u32, String, bool)> = observation
+                .abilities
+                .iter()
+                .map(|ability| (ability.command, ability.name.clone(), ability.needs_point))
+                .collect();
+            let mut expected = Vec::new();
+            for tag in [mcv.tag, dog, engineer] {
+                let answer = abilities_query(&mut session, tag);
+                let Some(proto::query_result::Result::Abilities(unit)) = answer.result else {
+                    panic!("unit {tag} answers: {answer:?}");
+                };
+                expected.extend(
+                    unit.abilities
+                        .into_iter()
+                        .map(|ability| (ability.command, ability.name, ability.needs_point)),
+                );
+            }
+            expected.sort_by_key(|ability| ability.0);
+            expected.dedup_by_key(|ability| ability.0);
+            assert_eq!(actual, expected);
+            assert!(
+                actual.iter().any(|ability| ability.0 == 17),
+                "the engineer's CaptureBuilding: {actual:?}"
+            );
+            assert!(
+                actual.iter().any(|ability| ability.0 == 6),
+                "the MCV's DeployMcv: {actual:?}"
+            );
+        });
+    }
+
+    /// `ActionTaunt` (protocol 0.16): a taunt is a network message. Every
+    /// seat's and the observer's observation carries it, the sender's own
+    /// connection included, and the match's state, command ledger and frame
+    /// ingress never see it.
+    #[test]
+    #[ignore = "requires the retail install: a lockstep match and an observer"]
+    fn a_taunt_reaches_every_connection_but_never_enters_the_match() {
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            let created = create_lockstep(&mut session, 41, 0, None);
+            let (first, _second) = join_two(&mut session, &created);
+            join_observer(&mut session, OBSERVER, &created.observer_token);
+            let before = state_hash(&mut session);
+            let answer = action_on(&mut session, SEAT_A, taunt_action(1, 3));
+            assert_eq!(
+                answer.result[0].code(),
+                proto::ActionResultCode::ActionResultSuccess,
+                "{}",
+                answer.result[0].details
+            );
+            let taunt = vec![proto::TauntMessage {
+                player_id: first,
+                number: 3,
+            }];
+            assert_eq!(observe_on(&mut session, SEAT_B).taunt, taunt);
+            assert_eq!(
+                observe_on(&mut session, SEAT_A).taunt,
+                taunt,
+                "the sender's own connection reads it too"
+            );
+            assert_eq!(
+                observe_on(&mut session, OBSERVER).taunt.len(),
+                1,
+                "the observer reads every taunt"
+            );
+            assert_eq!(state_hash(&mut session), before, "a taunt is not a command");
+            let seat = &session.game.as_ref().unwrap().seats[0];
+            assert_eq!(seat.book.ledger.staged_command_count(), 0);
+            assert!(seat.book.pending_frame_ingress.is_empty());
+            // `TauntCommandClass::Execute 0x00536350`: one taunt every 5000 ms.
+            let refused = action_on(&mut session, SEAT_A, taunt_action(2, 4));
+            assert_eq!(
+                refused.result[0].code(),
+                proto::ActionResultCode::ActionResultRateLimited
+            );
+            assert!(
+                observe_on(&mut session, SEAT_B).taunt.is_empty(),
+                "a refused taunt is delivered to nobody"
+            );
+        });
+    }
+
+    /// `MODE_BEACON` is the PlaceBeacon key: refused single-player, and a
+    /// lockstep entry clears only the seat's own selection and commits no
+    /// command.
+    #[test]
+    #[ignore = "requires the retail install: a stock map and its assets"]
+    fn a_beacon_needs_a_network_match_and_clears_only_the_seats_selection() {
+        on_game_stack(|| {
+            let mut offline = session(&retail_dir());
+            let seat = start(&mut offline, 7);
+            let mcv = seat_mcv(&observe(&mut offline), seat);
+            select_on(&mut offline, ADMIN, 1, mcv);
+            let answer = action_on(&mut offline, ADMIN, beacon_action(2));
+            assert_eq!(
+                answer.result[0].code(),
+                proto::ActionResultCode::ActionResultNotPermitted
+            );
+            assert_eq!(
+                offline.game.as_ref().unwrap().seats[0]
+                    .book
+                    .selection
+                    .ordered(),
+                &[mcv],
+                "a refused key leaves the selection"
+            );
+
+            let mut session = session(&retail_dir());
+            let created = create_lockstep(&mut session, 8, 0, None);
+            let (first, _second) = join_two(&mut session, &created);
+            let mcv = seat_mcv(&observe_on(&mut session, SEAT_A), first);
+            select_on(&mut session, SEAT_A, 3, mcv);
+            let before = state_hash(&mut session);
+            let answer = action_on(&mut session, SEAT_A, beacon_action(4));
+            assert_eq!(
+                answer.result[0].code(),
+                proto::ActionResultCode::ActionResultSuccess,
+                "{}",
+                answer.result[0].details
+            );
+            let game = session.game.as_ref().unwrap();
+            assert!(game.seats[0].book.selection.ordered().is_empty());
+            assert!(game.seats[1].book.selection.ordered().is_empty());
+            assert_eq!(game.seats[0].book.ledger.staged_command_count(), 0);
+            assert!(game.seats[0].book.pending_frame_ingress.is_empty());
+            assert_eq!(state_hash(&mut session), before, "the entry is not a command");
+        });
+    }
+
+    /// Two taunts in one batch cannot both pass the five-second window: the
+    /// batch's provisional timestamp advances, so only one is delivered.
+    #[test]
+    #[ignore = "requires the retail install: a lockstep match and an observer"]
+    fn a_taunt_batch_delivers_at_most_one() {
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            let created = create_lockstep(&mut session, 42, 0, None);
+            let (first, _second) = join_two(&mut session, &created);
+            join_observer(&mut session, OBSERVER, &created.observer_token);
+            let request = proto::Request {
+                id: 28,
+                request: Some(request::Request::Action(proto::RequestAction {
+                    actions: vec![taunt_action(1, 3), taunt_action(2, 4)],
+                })),
+            };
+            let Handled::Reply(response) = session.handle(SEAT_A, false, request) else {
+                panic!("action never parks");
+            };
+            let Some(response::Response::Action(answer)) = response.response else {
+                panic!("action was answered with {:?}", response.response);
+            };
+            assert_eq!(
+                answer.result[0].code(),
+                proto::ActionResultCode::ActionResultSuccess
+            );
+            assert_eq!(
+                answer.result[1].code(),
+                proto::ActionResultCode::ActionResultRateLimited
+            );
+            assert_eq!(
+                observe_on(&mut session, SEAT_B).taunt,
+                vec![proto::TauntMessage {
+                    player_id: first,
+                    number: 3,
+                }]
+            );
+            assert_eq!(observe_on(&mut session, OBSERVER).taunt.len(), 1);
+        });
+    }
+
+    /// The seat's four `View1..4` slots start on the opening view, as the
+    /// scenario reader fills them.
+    #[test]
+    #[ignore = "requires the retail install: a stock map and its assets"]
+    fn a_seat_starts_with_its_bookmarks_on_the_opening_view() {
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            start(&mut session, 9);
+            let game = session.game.as_ref().unwrap();
+            let sim = game.scenario.sim();
+            let house = sim.houses().order()[0];
+            let camera = &game.seats[0].book.camera;
+            let expected = vera20k_core::sim::seat_camera::opening_view(sim, house)
+                .map(|(_, cell)| cell)
+                .or_else(|| camera.centre_cell(sim))
+                .expect("the opening view has a cell");
+            for slot in 0..4 {
+                assert_eq!(camera.bookmark(slot), Some(expected), "slot {slot}");
+            }
+        });
+    }
+
+    /// AutoLoad reads candidate targets through the seat's own boundary: a
+    /// building the seat cannot see is never targeted. gamemd has no Ctrl+D
+    /// (VERA convenience action); the windowed client keeps its single-player
+    /// search, and this is the deliberate API anti-maphack difference.
+    #[test]
+    #[ignore = "requires the retail install: a stock map and its assets"]
+    fn auto_load_never_targets_a_building_the_seat_cannot_see() {
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            let seat = start(&mut session, 11);
+            step(&mut session, 2);
+            let raw = observe(&mut session).observation.unwrap().raw_data.unwrap();
+            let mcv = raw
+                .units
+                .iter()
+                .find(|unit| unit.owner == seat && unit.unit_type.ends_with("MCV"))
+                .expect("the seat's MCV");
+            let cell = mcv.cell.expect("the MCV's cell");
+            let enemy = 1 - seat;
+            let create = |kind: &str, player_id: u32, at: proto::CellPoint| {
+                proto::DebugCommand {
+                    command: Some(proto::debug_command::Command::CreateUnit(
+                        proto::DebugCreateUnit {
+                            r#type: kind.to_owned(),
+                            player_id,
+                            cell: Some(at),
+                            count: 1,
+                        },
+                    )),
+                }
+            };
+            // An Ivan a few cells from the MCV, clear of its owner's sight.
+            let ivan_cell = proto::CellPoint {
+                x: cell.x + 5,
+                y: cell.y,
+            };
+            let response = send(
+                &mut session,
+                true,
+                request::Request::Debug(proto::RequestDebug {
+                    debug: vec![create("IVAN", seat, ivan_cell)],
+                }),
+            );
+            let Some(response::Response::Debug(debug)) = response.response else {
+                panic!("debug was refused: {:?}", response.error);
+            };
+            let Some(proto::debug_result::Result::Applied(applied)) =
+                &debug.result[0].result
+            else {
+                panic!("the Ivan command: {:?}", debug.result[0]);
+            };
+            assert_eq!(applied.refused, 0, "the Ivan spawns");
+            let ivan = applied.created[0];
+            step(&mut session, 2);
+            let raw = observe(&mut session).observation.unwrap().raw_data.unwrap();
+            let ivan_cell = raw
+                .units
+                .iter()
+                .find(|unit| unit.tag == ivan)
+                .and_then(|unit| unit.cell)
+                .expect("the Ivan is in sight");
+            // An enemy power plant inside the Ivan's ten-cell search but
+            // past the seat's sight (the MCV is five cells behind it).
+            let mut debug = Vec::new();
+            for (dx, dy) in [(7i32, 0i32), (8, 0), (0, 8), (7, 3), (-8, 0), (0, -8)] {
+                let (Some(x), Some(y)) = (
+                    ivan_cell.x.checked_add_signed(dx),
+                    ivan_cell.y.checked_add_signed(dy),
+                ) else {
+                    continue;
+                };
+                debug.push(create(
+                    "GAPOWR",
+                    enemy,
+                    proto::CellPoint { x, y },
+                ));
+            }
+            let response = send(
+                &mut session,
+                true,
+                request::Request::Debug(proto::RequestDebug { debug }),
+            );
+            let Some(response::Response::Debug(debug)) = response.response else {
+                panic!("debug was refused: {:?}", response.error);
+            };
+            step(&mut session, 2);
+            let raw = observe(&mut session).observation.unwrap().raw_data.unwrap();
+            let hidden = debug
+                .result
+                .iter()
+                .filter_map(|result| match &result.result {
+                    Some(proto::debug_result::Result::Applied(applied)) => {
+                        applied.created.first().copied()
+                    }
+                    _ => None,
+                })
+                .find(|tag| raw.units.iter().all(|unit| unit.tag != *tag))
+                .expect("a planted target stays out of sight");
+            assert!(
+                raw.units.iter().all(|unit| unit.tag != hidden),
+                "the target building is hidden"
+            );
+            // Remove every planted target the seat can see, so the only
+            // candidate left in the Ivan's search is the hidden one.
+            let visible: Vec<u64> = debug
+                .result
+                .iter()
+                .filter_map(|result| match &result.result {
+                    Some(proto::debug_result::Result::Applied(applied)) => {
+                        applied.created.first().copied()
+                    }
+                    _ => None,
+                })
+                .filter(|tag| raw.units.iter().any(|unit| unit.tag == *tag))
+                .collect();
+            if !visible.is_empty() {
+                send(
+                    &mut session,
+                    true,
+                    request::Request::Debug(proto::RequestDebug {
+                        debug: vec![proto::DebugCommand {
+                            command: Some(proto::debug_command::Command::KillUnit(
+                                proto::DebugKillUnit { tags: visible },
+                            )),
+                        }],
+                    }),
+                );
+                step(&mut session, 1);
+            }
+            select_on(&mut session, ADMIN, 1, ivan);
+            // The offline Select is a staged command until its frame runs.
+            step(&mut session, 1);
+            let answer = action_on(&mut session, ADMIN, auto_load_action(2));
+            assert_eq!(
+                answer.result[0].code(),
+                proto::ActionResultCode::ActionResultSuccess,
+                "{}",
+                answer.result[0].details
+            );
+            assert_eq!(
+                session.game.as_ref().unwrap().seats[0]
+                    .book
+                    .ledger
+                    .staged_command_count(),
+                0,
+                "a hidden target is never ordered"
+            );
+        });
+    }
+
+    fn auto_load_action(action_id: u32) -> proto::Action {
+        proto::Action {
+            action_id,
+            action: Some(proto::action::Action::AutoLoad(proto::ActionAutoLoad {})),
+        }
+    }
+
+    fn beacon_action(action_id: u32) -> proto::Action {
+        proto::Action {
+            action_id,
+            action: Some(proto::action::Action::Mode(proto::ActionToggleMode {
+                mode: proto::action_toggle_mode::Mode::Beacon as i32,
+            })),
+        }
     }
 
     /// A followed unit ends its follow when it dies, and a camera move ends

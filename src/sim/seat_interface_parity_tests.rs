@@ -518,6 +518,10 @@ fn recorded_client_control_groups() {
 /// Refactor-parity fixtures, not native goldens (see the corpus note).
 #[test]
 fn recorded_client_order_modes_match_the_core_owner() {
+    recorded_client_order_modes();
+}
+
+fn recorded_client_order_modes() {
     use crate::sim::seat_order_modes::{BeaconModeRequest, SeatOrderModes, SelectionMode};
     use crate::sim::seat_planning::SeatPlanningMode;
 
@@ -667,4 +671,26 @@ fn recorded_client_order_modes_match_the_core_owner() {
             );
         }
     }
+}
+
+/// RFC 0002 phase 5 acceptance: `seat_interface_parity` as one suite over
+/// every extracted part. Each part's own runner reads the corpus recorded
+/// from the pre-move client over the retained LAN world (click, selection,
+/// control groups, order modes/planning), or the part's own refactor-parity
+/// fixture (camera, sidebar, radar), for the native viewer and a named seat
+/// where the corpus carries both. No new goldens: this entry point only runs
+/// what the per-part tests already run.
+#[test]
+fn seat_interface_parity() {
+    crate::test_fixture::on_game_stack(|| {
+        recorded_client_clicks();
+        recorded_client_selection();
+        recorded_client_control_groups();
+        recorded_client_order_modes();
+        crate::sim::seat_camera::parity_corpus();
+        crate::sim::seat_sidebar::parity_corpus();
+        crate::sim::seat_radar::geometry::parity_corpus();
+        crate::sim::seat_radar::events::parity_corpus();
+        crate::sim::seat_radar::visibility::parity_corpus();
+    });
 }

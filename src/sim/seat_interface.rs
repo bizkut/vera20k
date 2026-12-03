@@ -2478,6 +2478,184 @@ pub fn is_simple_deploy_unit(
     entity.category() == EntityCategory::Unit && object.is_simple_deployer
 }
 
+/// The deploy key's per-object admission (`deploy_key_commands`'s filter):
+/// a controllable or active object the game's `CanDeploySlashUnload
+/// 0x00700D50` admits, and not berserk. The windowed walk and the API's
+/// `abilities{unit}` rows share this one owner.
+pub fn deploy_key_admits(
+    sim: &crate::sim::world::Simulation,
+    control: &crate::sim::world::ControlProjection<'_>,
+    rules: &crate::rules::ruleset::RuleSet,
+    id: u64,
+) -> bool {
+    (sim.local_techno_controllable_with(control, id, rules)
+        || sim.local_techno_is_active_with(control, id, rules))
+        && sim.can_deploy_slash_unload(id, rules)
+        && sim
+            .entities()
+            .get(id)
+            .is_some_and(|entity| !entity.berserk.is_active())
+}
+
+/// The deploy key's per-object event for an object it admits: DEPLOY event
+/// opcode9 (vt+0x374(9), `0x00730D15`), whose receiver queues Mission Unload16.
+/// The historical `DeployMcv` wire name also carries a SimpleDeployer toggle,
+/// a transport's empty or loaded order and a tank bunker's deploy out.
+/// The walk admits a bunkered unit only through IsActive (vt+0x9C):
+/// vt+0xA0 refuses a bunker link, and a box never selects one, but a click
+/// does. The windowed deploy key and the API's `abilities{unit}` rows share
+/// this one owner.
+pub fn deploy_key_command(
+    sim: &crate::sim::world::Simulation,
+    control: &crate::sim::world::ControlProjection<'_>,
+    rules: Option<&crate::rules::ruleset::RuleSet>,
+    entity_id: u64,
+    local_owner: Option<InternedId>,
+) -> Option<Command> {
+    let entity = sim.entities().get(entity_id)?;
+    let local_owner = if sim.session().has_custom_control_grants() {
+        if !control.can_order(entity.owner()) {
+            return None;
+        }
+        control.local_command_house()
+    } else {
+        local_owner
+    };
+    let obj = rules.and_then(|rules| sim.interner().object_type(entity.type_ref(), rules));
+    match entity.category() {
+        // Selection730B28..730B5E sends Event9 for an occupied Building.
+        // Its native receiver owns NULL setters and Unload; self-click keeps
+        // the separate MEGAMISSION/absorber admission in transport_orders.
+        EntityCategory::Structure => (!entity.passenger_role().occupants().is_empty()
+            && local_owner.is_none_or(|owner| control.can_order_from(entity.owner(), owner)))
+        .then_some(Command::DeployMcv { entity_id }),
+        EntityCategory::Infantry => Some(Command::ToggleInfantryDeploy { entity_id }),
+        // A unit in a tank bunker deploys out of it: its Unload's bunker arm
+        // (`0x0073D63B`) runs before the transport arm.
+        EntityCategory::Unit if entity.bunker.link().installed_in().is_some() => {
+            Some(Command::DeployMcv { entity_id })
+        }
+        // Unit D emits Event9 without a cargo-count test (`0x00730D15` →
+        // `0x006FFE00`); self-click keeps its separate loaded-only admission.
+        // Native controls: tools/spatial_oracle/ground_transport_deploy.json.
+        EntityCategory::Unit if obj.is_some_and(|object| object.passengers > 0) => {
+            Some(Command::DeployMcv { entity_id })
+        }
+        _ => {
+            // Aircraft and other deployers retain their existing routing.
+            unload_command_with(sim, control, entity, obj, local_owner).or_else(|| {
+                let object = obj?;
+                (is_simple_deploy_unit(entity, object)
+                    || object.deploys_into.is_some()
+                    || rules.is_some_and(|rules| {
+                        crate::sim::deploy::unit_fires_on_deploy(sim.interner(), entity, rules)
+                    }))
+                .then_some(Command::DeployMcv { entity_id })
+            })
+        }
+    }
+}
+
+/// Permanent validity check for a guarding mobile unit: dead, dying, limbo,
+/// captured/mind-controlled, inside a transport, or non-armed/healer units
+/// cannot hold a guard assignment. The Guard Zone key's arming and the API's
+/// `MODE_GUARD_ZONE` eligibility share this one owner.
+pub fn guard_unit_alive<'a>(
+    sim: &'a crate::sim::world::Simulation,
+    control: &crate::sim::world::ControlProjection<'_>,
+    rules: &'a crate::rules::ruleset::RuleSet,
+    id: u64,
+    owner: InternedId,
+) -> Option<(&'a GameEntity, &'a crate::rules::object_type::ObjectType)> {
+    let entity = sim.entities().get(id)?;
+    if !entity.is_alive()
+        || entity.death.is_dying()
+        || entity.lifecycle.in_limbo()
+        || !control.can_order_from(entity.owner(), owner)
+        || entity.passenger_role().is_inside_transport()
+        || !matches!(
+            entity.category(),
+            EntityCategory::Infantry | EntityCategory::Unit | EntityCategory::Aircraft
+        )
+    {
+        return None;
+    }
+    let object = sim.interner().object_type(entity.type_ref(), rules)?;
+    let armed = object.primary().is_some()
+        || crate::sim::combat::combat_weapon::is_armed(
+            entity,
+            object,
+            sim.entities(),
+            rules,
+            sim.interner(),
+        );
+    if !armed {
+        return None;
+    }
+    // Exclude pure healers (negative primary weapon damage) so repair/medic
+    // units are not ordered to attack enemies.
+    let heals = crate::sim::combat::combat_weapon::weapon_damage_value(
+        entity,
+        object,
+        sim.entities(),
+        rules,
+        sim.interner(),
+    ) < 0;
+    if heals {
+        return None;
+    }
+    Some((entity, object))
+}
+
+/// The factory half of the Guard Zone key's candidate admission: a live,
+/// orderable structure whose type is a guard factory (an Aircraft, Infantry
+/// or Unit factory, or a unit-reload pad). The windowed client's guard
+/// candidates and the API's `MODE_GUARD_ZONE` eligibility share this owner.
+pub fn guard_factory_alive<'a>(
+    sim: &'a crate::sim::world::Simulation,
+    control: &crate::sim::world::ControlProjection<'_>,
+    rules: &'a crate::rules::ruleset::RuleSet,
+    id: u64,
+    owner: InternedId,
+) -> Option<(&'a GameEntity, &'a crate::rules::object_type::ObjectType)> {
+    let entity = sim.entities().get(id)?;
+    if entity.category() != EntityCategory::Structure
+        || !entity.is_alive()
+        || entity.death.is_dying()
+        || entity.lifecycle.in_limbo()
+        || !control.can_order_from(entity.owner(), owner)
+    {
+        return None;
+    }
+    let object = sim.interner().object_type(entity.type_ref(), rules)?;
+    let guard_factory = matches!(
+        object.factory_type(),
+        Some(
+            crate::rules::object_type::FactoryType::AircraftType
+                | crate::rules::object_type::FactoryType::InfantryType
+                | crate::rules::object_type::FactoryType::UnitType
+        )
+    ) || object.unit_reload;
+    guard_factory.then_some((entity, object))
+}
+
+/// Temporary controllability check: missile spawners mid-launch
+/// (`0 < count < SpawnsNumber`), EMP'd/immobilized units, and warping chrono
+/// units fail this temporarily without losing their guard zone assignment.
+pub fn guard_unit_orderable_now(
+    sim: &crate::sim::world::Simulation,
+    control: &crate::sim::world::ControlProjection<'_>,
+    rules: &crate::rules::ruleset::RuleSet,
+    id: u64,
+    entity: &GameEntity,
+) -> bool {
+    !entity.berserk.is_active()
+        && !entity.is_warped_out()
+        && !entity.is_mission_only()
+        && sim.local_techno_controllable_with(control, id, rules)
+        && sim.local_techno_is_active_with(control, id, rules)
+}
+
 /// Techno What_Action's Detonate rung (`0x006FFF8D..0x00700003`) for the
 /// lone selected (`[0xA8ECC8] == 1`) `target` over itself, past the berserk
 /// and warp exits (`0x006FFEC9`, `0x006FFF03`): its bomb may go off on a

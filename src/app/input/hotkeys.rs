@@ -912,6 +912,126 @@ mod tests {
         crate::test_fixture::json("tools/storage_oracle/keyboard_bindings.json")
     }
 
+    /// RFC 0002 section 10, `keyboard_catalog_test`: every catalog command is
+    /// an `ActionUI` action or presentation only. The match is exhaustive over
+    /// `HotkeyCommand`, so a new variant fails to compile until classified.
+    fn catalog_action(
+        command: HotkeyCommand,
+    ) -> Option<crate::sim::seat_action_catalog::SeatInterfaceAction> {
+        use crate::sim::seat_action_catalog::SeatInterfaceAction as A;
+        use HotkeyCommand as K;
+        Some(match command {
+            K::TeamCreate(_) => A::ControlGroupAssign,
+            K::TeamSelect(_) => A::ControlGroupRecall,
+            K::TeamAddSelect(_) => A::ControlGroupRecallAdditive,
+            K::TeamCenter(_) => A::ControlGroupCenter,
+            K::TypeSelect => A::SelectType,
+            K::CombatantSelect => A::SelectCombatants,
+            K::NextObject => A::SelectNext,
+            K::PreviousObject => A::SelectPrevious,
+            K::HealthNav => A::SelectHealth,
+            K::VeterancyNav => A::SelectVeterancy,
+            K::StopObject => A::Stop,
+            K::GuardObject => A::Guard,
+            K::ScatterObject => A::Scatter,
+            K::DeployObject => A::Deploy,
+            K::AllToCheer => A::Cheer,
+            K::ToggleAlliance => A::ToggleAlliance,
+            K::StructureTab | K::DefenseTab | K::InfantryTab | K::UnitTab => A::SidebarTab,
+            K::SidebarUp | K::SidebarDown => A::SidebarScroll,
+            K::ToggleRepair => A::ToggleRepair,
+            K::ToggleSell => A::ToggleSell,
+            K::TogglePower => A::ToggleOnline,
+            K::PlanningMode => A::TogglePlanning,
+            K::PlaceBeacon => A::ToggleBeacon,
+            K::CenterBase => A::CameraCenterBase,
+            K::CenterView => A::CameraCenterView,
+            K::SetView(_) => A::CameraBookmarkSet,
+            K::View(_) => A::CameraBookmarkRecall,
+            K::CenterOnRadarEvent => A::CameraRadarEvent,
+            K::Follow => A::CameraFollow,
+            K::CameraUp | K::CameraDown | K::CameraLeft | K::CameraRight => A::CameraScroll,
+            K::Taunt(_) => A::Taunt,
+            #[cfg(feature = "phobos")]
+            K::FireTacticalSw(_) => A::FireTacticalSw,
+            K::AutoLoad => A::AutoLoad,
+            K::FormationLine => A::FormationLine,
+            K::FormationLock => A::FormationLock,
+            K::Ferry => A::Ferry,
+            K::GuardZone => A::GuardZone,
+            K::RotatePrimary => A::RotatePrimary,
+            K::Delete => A::DeleteMarked,
+            // Presentation only: options, screenshots, statistics overlays,
+            // art and colour toggles, the cursor-coordinate cheat, and
+            // Phobos' sidebar collapse.
+            K::Options
+            | K::ScreenCapture
+            | K::CursorCheat
+            | K::FpsCounter
+            | K::PerformanceStats
+            | K::ThreadStats
+            | K::LockCursor
+            | K::FullScreen
+            | K::StringKeys
+            | K::LayoutEdit
+            | K::SuperweaponTimers
+            | K::ConvenienceHelp
+            | K::RelationColors
+            | K::ToggleHdArt
+            | K::TeamColours => return None,
+            #[cfg(feature = "phobos")]
+            K::ToggleSwSidebar => return None,
+        })
+    }
+
+    #[test]
+    fn keyboard_catalog_test() {
+        // FireTacticalSW is a phase 6 spatial action, not presentation: the
+        // key maps to the ActionUI row and the API refuses it NOT_SUPPORTED.
+        #[cfg(feature = "phobos")]
+        {
+            let fire = catalog_action(HotkeyCommand::FireTacticalSw(0))
+                .expect("FireTacticalSW is an ActionUI row");
+            assert_eq!(
+                fire,
+                crate::sim::seat_action_catalog::SeatInterfaceAction::FireTacticalSw
+            );
+            assert!(!fire.supported(), "FireTacticalSW is phase 6");
+        }
+        // Every registered row is classified exactly once by the exhaustive
+        // match; the presentation list is the only None arm.
+        for row in catalog::registered_commands() {
+            let action = catalog_action(row.command);
+            let presentation = matches!(
+                row.command,
+                HotkeyCommand::Options
+                    | HotkeyCommand::ScreenCapture
+                    | HotkeyCommand::CursorCheat
+                    | HotkeyCommand::FpsCounter
+                    | HotkeyCommand::PerformanceStats
+                    | HotkeyCommand::ThreadStats
+                    | HotkeyCommand::LockCursor
+                    | HotkeyCommand::FullScreen
+                    | HotkeyCommand::StringKeys
+                    | HotkeyCommand::LayoutEdit
+                    | HotkeyCommand::SuperweaponTimers
+                    | HotkeyCommand::ConvenienceHelp
+                    | HotkeyCommand::RelationColors
+                    | HotkeyCommand::ToggleHdArt
+                    | HotkeyCommand::TeamColours
+            );
+            #[cfg(feature = "phobos")]
+            let presentation =
+                presentation || row.command == HotkeyCommand::ToggleSwSidebar;
+            assert!(
+                action.is_some() != presentation,
+                "{} ({}) is classified as both/neither",
+                row.ini_name,
+                row.name_key
+            );
+        }
+    }
+
     #[test]
     fn registered_catalog_matches_original_objects_and_metadata_getters() {
         let fixture = native_keyboard_fixture();

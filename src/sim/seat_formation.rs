@@ -17,7 +17,7 @@ struct Slot {
 }
 
 /// This player's locked formations, by unit.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct FormationLocks {
     next_formation: u32,
     slots: HashMap<u64, Slot>,
@@ -137,6 +137,87 @@ pub fn standing_cell(entity: &crate::sim::game_entity::GameEntity) -> (i32, i32)
         i32::from(entity.position.rx()),
         i32::from(entity.position.ry()),
     )
+}
+
+/// The cell a unit is heading for, its last queued destination first; the
+/// cell it stands on when it has none or is heading for an object.
+pub fn heading_cell(entity: &crate::sim::game_entity::GameEntity) -> Cell {
+    let heading = entity
+        .navigation
+        .nav_queue()
+        .last()
+        .copied()
+        .or(entity.navigation.nav_com());
+    match heading {
+        Some(crate::sim::components::NavTargetRef::Cell { rx, ry }) => {
+            (i32::from(rx), i32::from(ry))
+        }
+        _ => standing_cell(entity),
+    }
+}
+
+/// The selection's units that take a place in a VERA formation, in selection
+/// order: the click's receivers but buildings, each with the cell from
+/// `place`. The windowed client's formation line, lock and the API's
+/// `MODE_FORMATION_LOCK` share this one owner.
+pub fn formation_units(
+    sim: &crate::sim::world::Simulation,
+    control: &crate::sim::world::ControlProjection<'_>,
+    current_objects: &[u64],
+    place: impl Fn(&crate::sim::game_entity::GameEntity) -> Cell,
+    ares: bool,
+) -> Vec<(u64, Cell)> {
+    sim.click_order_receivers(current_objects, ares)
+        .into_iter()
+        .filter(|&id| crate::sim::seat_interface::context_order_receiver(sim, control, id))
+        .filter_map(|id| {
+            let entity = sim.entities().get(id)?;
+            (entity.category() != crate::map::entities::EntityCategory::Structure)
+                .then(|| (id, place(entity)))
+        })
+        .collect()
+}
+
+/// VERA formation lock (`input::formation_lock`), not gamemd: lock the
+/// selection's units into one formation, each at the cell it stands on or is
+/// heading for; pressed on units that are one locked formation already, it
+/// unlocks them. `None` when fewer than two units can take a place, where the
+/// key does nothing. The windowed client and the API share this decision.
+pub fn toggle_formation_lock(
+    sim: &crate::sim::world::Simulation,
+    control: &crate::sim::world::ControlProjection<'_>,
+    current_objects: &[u64],
+    locks: &mut FormationLocks,
+    ares: bool,
+) -> Option<(bool, usize)> {
+    let units = formation_units(sim, control, current_objects, heading_cell, ares);
+    let ids: Vec<u64> = units.iter().map(|&(id, _)| id).collect();
+    locks.retain(|id| sim.entities().get(id).is_some());
+    if locks.is_one_formation(&ids) {
+        locks.unlock(&ids);
+        Some((false, ids.len()))
+    } else if units.len() >= 2 {
+        locks.lock(&units);
+        Some((true, units.len()))
+    } else {
+        None
+    }
+}
+
+/// The unlock half of [`toggle_formation_lock`] for an explicit `off`: forget
+/// the selection's formation places and return how many units held one.
+pub fn unlock_formation(
+    sim: &crate::sim::world::Simulation,
+    control: &crate::sim::world::ControlProjection<'_>,
+    current_objects: &[u64],
+    locks: &mut FormationLocks,
+    ares: bool,
+) -> usize {
+    let units = formation_units(sim, control, current_objects, heading_cell, ares);
+    let ids: Vec<u64> = units.iter().map(|&(id, _)| id).collect();
+    locks.retain(|id| sim.entities().get(id).is_some());
+    locks.unlock(&ids);
+    ids.len()
 }
 /// A locked unit's place as a map cell: one off the map's low edges becomes the
 /// edge cell, for [`crate::sim::world::Simulation::clamped_click_cell`] to

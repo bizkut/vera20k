@@ -2284,5 +2284,11 @@ pub fn prepare_saved_order(
 #[cfg(all(test, tests_sim_p_s))]
 mod cameo_order_tests;
 
+/// The sidebar part of the phase 5 `seat_interface_parity` suite.
+#[cfg(all(test, tests_sim_p_s))]
+pub(crate) fn parity_corpus() {
+    cameo_order_tests::parity_corpus();
+}
+
 #[cfg(all(test, tests_sim_p_s))]
 mod seat_sidebar_tests;

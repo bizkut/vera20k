@@ -597,10 +597,104 @@ message Action {
     ActionSidebarScroll sidebar_scroll = 14;
     ActionCameoClick cameo_click = 15;
     ActionCameraMove camera_move = 8;
+    // RFC 0002 section 10's remaining `ActionUI` rows (protocol 0.16).
+    ActionCamera camera = 16;
+    ActionUiMode ui_mode = 17;
+    ActionTaunt taunt = 18;
+    ActionDeleteMarked delete_marked = 19;
+    ActionFireTacticalSw fire_tactical_sw = 20;
+    ActionAutoLoad auto_load = 21;
   }
   // beacon 7 stays with the client's out-of-band owner.
   reserved 7;
 }
+
+// One keyboard camera command on the seat's own camera (RFC 0002 section 10,
+// `ActionUI`: Camera). Interface state only: no command, no frame, no replay
+// and no hash. Every kind is the windowed key's own transition through the
+// seat-camera owner; a kind whose storage is missing does nothing and is
+// reported `Success` like a key press with no effect.
+message ActionCamera {
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    // CenterBase: the house's native opening view
+    // (`HouseClass::Get_Base_Or_Starting_Coord 0x0050DF30` through
+    // `CenterCameraOnPlayerTechnos 0x004AC4F0`).
+    KIND_CENTER_BASE = 1;
+    // CenterView: the selection's native view centre
+    // (`CenterViewCommandClass::Execute 0x00536E00 -> 0x004AE290`).
+    KIND_CENTER_VIEW = 2;
+    // SetView1..4: store the view centre's cell.
+    KIND_BOOKMARK_SET = 3;
+    // View1..4: centre on the stored cell.
+    KIND_BOOKMARK_RECALL = 4;
+    // CenterOnRadarEvent: the eight-cell review ring's next cell
+    // (`Center_View_On_Radar_Event 0x00734200`).
+    KIND_RADAR_EVENT = 5;
+    // Follow (F): latch the first selected object, or release
+    // (`FollowCommandClass::Execute 0x00537A10`).
+    KIND_FOLLOW = 6;
+    // A held scroll key (`Scroll_Map 0x004A9840 -> 0x006D8530`): move the
+    // view by `dx`/`dy` world pixels and clamp.
+    KIND_SCROLL = 7;
+  }
+  Kind kind = 1;
+  // Bookmark kinds: the slot, 0..3 (View1 is 0).
+  uint32 slot = 2;
+  // Scroll: the world-pixel delta, positive right/down.
+  int32 dx = 3;
+  int32 dy = 4;
+}
+
+// The remaining input modes of RFC 0002 section 10's `ActionUI` table.
+// Interface state only. The tactical point that completes each mode is the
+// phase 6 spatial action; these kinds set the seat's own arming state now.
+message ActionUiMode {
+  enum Mode {
+    MODE_UNSPECIFIED = 0;
+    // VERA's Formation Line: while on, a release draws the line the windowed
+    // client's key would (the drag itself is phase 6).
+    MODE_FORMATION_LINE = 1;
+    // Formation Lock: `on` locks the current selection's places, `off`
+    // unlocks them (`sim::seat_formation::FormationLocks`).
+    MODE_FORMATION_LOCK = 2;
+    // The Ferry key: arm or clear the drop click (VERA; the click is phase 6).
+    MODE_FERRY = 3;
+    // The Guard Zone key: arm or clear the zone click (VERA; phase 6).
+    MODE_GUARD_ZONE = 4;
+  }
+  Mode mode = 1;
+  bool on = 2;
+}
+
+// The multiplayer taunt packet (`TauntCommandClass::Execute 0x00536350`,
+// packet `0x1D`): a network message the API relays between this server's
+// connections, never a command, the hash or a replay. It is refused outside
+// a network match, once the sender's house is out, and within the native
+// five-second rate limit.
+message ActionTaunt {
+  // The Taunt1..8 number, 1..8.
+  uint32 number = 1;
+}
+
+// Delete (`DeleteCommand731A10`): the seat's retained highlight in Planning
+// Mode, else the selected beacon. The API seat has no beacon store, so only
+// the highlighted plan node is deleted here; the beacon half is phase 6.
+message ActionDeleteMarked {}
+
+// Phobos' FireTacticalSW1..10: press entry `index` (0..9) of the seat's
+// superweapon sidebar. The sidebar's ordering, filters and expanded state are
+// the phase 6 spatial action, so the server refuses this action
+// NOT_SUPPORTED for now; the catalog test still classifies the key as this
+// action, never presentation only.
+message ActionFireTacticalSw {
+  uint32 index = 1;
+}
+
+// VERA's Ctrl+D AutoLoad smart command: one convenience order per selected
+// unit, from the selection's common capability. Single-player matches only,
+// exactly as the client's key.
+message ActionAutoLoad {}
 
 // Move the seat's camera so its tactical view is centred on `center`, an
 // absolute lepton coordinate (a unit's or cell's `Point`). The move is
@@ -723,6 +817,11 @@ message ActionToggleMode {
     // Planning Mode. Leaving commits the seat's plan with PLANCOMMIT, as the
     // key does.
     MODE_PLANNING = 4;
+    // The PlaceBeacon key's placement-mode transition
+    // (`Enter_Beacon_Placement_Mode 0x00731A30`, refused once the seat's
+    // house is out). The beacon's cell is the phase 6 spatial action; the
+    // API seat has no selected-beacon store yet.
+    MODE_BEACON = 5;
   }
   Mode mode = 1;
 }
@@ -1129,9 +1228,32 @@ message Query {
     QueryCursorAction cursor_action = 7;
     QueryThreat threat = 8;
     QueryRadar radar = 9;
+    QueryAbilities abilities = 6;
   }
-  // abilities 6 (the seat interface, RFC 0002 phase 5).
-  reserved 6;
+}
+
+// The commands one seat-owned unit admits now (RFC 0002 section 15): the
+// per-unit answer the click-resolution code gives, independent of a target.
+// Read-only, under the seat's gate; the unit and its rules ID are echoed.
+message QueryAbilities {
+  uint64 unit_tag = 1;
+}
+
+message UnitAbility {
+  // The `ActionRawOrder.command` row (RFC 0001 appendix 8.3).
+  uint32 command = 1;
+  // The row's command-table name.
+  string name = 2;
+  // Issuing it names a cell or an object.
+  bool needs_point = 3;
+}
+
+message AbilitiesResult {
+  uint64 unit_tag = 1;
+  // The unit's rules ID.
+  string unit_type = 2;
+  // In command-table row order.
+  repeated UnitAbility abilities = 3;
 }
 
 
@@ -1232,6 +1354,7 @@ message QueryResult {
     ThreatResult threat = 7;
     CursorActionResult cursor_action = 8;
     RadarResult radar = 9;
+    AbilitiesResult abilities = 10;
     // The query names an object or cell contents the seat cannot read, or
     // something unknown: nothing more is said.
     string unknown = 6;

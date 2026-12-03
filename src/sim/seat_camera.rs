@@ -20,6 +20,11 @@
 //! client's VERA-only wheel zoom is a presentation factor in the same math.
 //!
 //! ## Dependency rules
+//! The four `View1..4` bookmark cells (the client's `ViewBookmarks`, preserved
+//! through `ScenarioSave 0x00689310`/`ScenarioLoad 0x00689470`) and the
+//! `Follow` latch (`FollowCommandClass::Execute 0x00537A10`) are also unhashed
+//! interface state: never hashed, never a command, never exchanged.
+//!
 //! - Part of sim/; reads simulation state only. No window, GPU or audio.
 
 use crate::map::playfield::PlayfieldBounds;
@@ -80,6 +85,15 @@ impl CameraView {
 pub struct SeatCamera {
     position: (f32, f32),
     view: CameraView,
+    /// The four `View1..4` bookmarks as stored **cells** (not pixels or
+    /// leptons), `None` before a set. `ViewBookmarks` preserves the raw
+    /// CellStruct pair through `ScenarioSave 0x00689310`/`ScenarioLoad
+    /// 0x00689470`.
+    bookmarks: [Option<(u16, u16)>; 4],
+    /// `FollowCommandClass::Execute 0x00537A10`'s latched object. Interface
+    /// state only; `update_follow` clears it when the object dies or leaves
+    /// the selection.
+    follow_target: Option<u64>,
 }
 
 impl Default for SeatCamera {
@@ -87,8 +101,83 @@ impl Default for SeatCamera {
         Self {
             position: (0.0, 0.0),
             view: CameraView::stock(),
+            bookmarks: [None; 4],
+            follow_target: None,
         }
     }
+}
+
+/// `CenterCamera 0x007313A0`'s Home transition: the Follow release runs
+/// unconditionally (the windowed `apply_home_camera` clears the latch even
+/// with no base coordinate), then `HouseClass::Get_Base_Or_Starting_Coord
+/// 0x0050DF30` supplies the view to center when the house has one. The
+/// windowed camera and an API seat share this owner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HomeTransition {
+    /// The opening view's lepton coordinate, or `None` for a house with
+    /// neither technos nor a base.
+    pub coord: Option<[i32; 3]>,
+}
+
+impl HomeTransition {
+    /// The named-seat arm: the Home7315A0 walk for `house`
+    /// (`Simulation::home_camera_coordinate_for_house`), the same coordinate
+    /// the windowed Home key uses for its own house.
+    pub fn of(sim: &Simulation, rules: &crate::rules::ruleset::RuleSet, house: InternedId) -> Self {
+        let cells = sim
+            .resolved_terrain()
+            .map(crate::map::resolved_terrain::NativeCellQuery::isolated);
+        Self {
+            coord: sim.home_camera_coordinate_for_house(rules, cells.as_ref(), house),
+        }
+    }
+
+    /// The client's current-house arm, already resolved by
+    /// `Simulation::home_camera_coordinate`.
+    pub const fn from_coord(coord: Option<[i32; 3]>) -> Self {
+        Self { coord }
+    }
+}
+
+/// One frame's follow decision: release the latch or snap onto the object.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FollowStep {
+    /// `FollowReleased` in this frame's lifecycle outputs (a Deselect, even
+    /// when a later Select in the same visit selects it again, or a
+    /// `Detach_All`), or the object is gone, dead or no longer selected.
+    Released,
+    /// The lepton coordinate to center on.
+    Centre([i32; 3]),
+}
+
+/// The client's `update_follow_camera` decision and an API seat's frame
+/// share this owner. `still_selected` is the caller's own selection state:
+/// the windowed client's local selected byte, an API seat's per-seat list.
+pub fn follow_step(
+    sim: &Simulation,
+    id: u64,
+    still_selected: bool,
+    outputs: &[crate::sim::world::LifecycleOutput],
+) -> FollowStep {
+    if outputs.iter().any(|output| {
+        matches!(
+            output,
+            crate::sim::world::LifecycleOutput::FollowReleased { stable_id } if *stable_id == id
+        )
+    }) {
+        return FollowStep::Released;
+    }
+    if !still_selected {
+        return FollowStep::Released;
+    }
+    let Some(entity) = sim.entities().get(id) else {
+        return FollowStep::Released;
+    };
+    if !entity.lifecycle.object_alive() {
+        return FollowStep::Released;
+    }
+    let (x, y, z) = entity_lepton_coord(sim, entity);
+    FollowStep::Centre([x, y, z])
 }
 
 impl SeatCamera {
@@ -96,6 +185,7 @@ impl SeatCamera {
         Self {
             position: (0.0, 0.0),
             view,
+            ..Self::default()
         }
     }
 
@@ -230,6 +320,159 @@ impl SeatCamera {
         };
         self.focus_on_lepton([centre.0, centre.1, centre.2]);
         true
+    }
+
+    /// `SetView<slot+1>`: store the cell under the tactical view's centre.
+    /// `SetViewToCoordInstant 0x006D6070` captures the *view's* centre cell,
+    /// not the cursor's; the four raw CellStruct pairs survive the scenario
+    /// save/load pair (`ScenarioSave 0x00689310`/`ScenarioLoad 0x00689470`).
+    /// Slots outside the four commands are refused.
+    pub fn set_bookmark(&mut self, slot: usize, cell: (u16, u16)) -> bool {
+        match self.bookmarks.get_mut(slot) {
+            Some(entry) => {
+                *entry = Some(cell);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Seed all four `View1..4` slots with `cell`, as the scenario reader
+    /// fills them with the opening view
+    /// (`camera::seed_view_bookmarks_from_opening_view`).
+    pub fn seed_bookmarks(&mut self, cell: (u16, u16)) {
+        self.bookmarks = [Some(cell); 4];
+    }
+
+    /// One stored `View1..4` cell, or `None` for an unset slot.
+    pub fn bookmark(&self, slot: usize) -> Option<(u16, u16)> {
+        self.bookmarks.get(slot).copied().flatten()
+    }
+
+    /// Centre cell of the tactical view: the point `SetView1..4` captures (the
+    /// view's centre, not the cursor), through the existing cell projection.
+    /// `None` without a loaded map, where the projection has no cell table.
+    pub fn centre_cell(&self, sim: &Simulation) -> Option<(u16, u16)> {
+        let terrain = sim.resolved_terrain()?;
+        let (x, y) = self.centre_world();
+        let cells = Some(terrain as &dyn crate::map::terrain::TacticalCellLookup);
+        let inverse = crate::map::terrain::screen_to_cell_tactical_inverse(
+            x,
+            y,
+            crate::map::terrain::TacticalInverseContext {
+                cells,
+                viewport_offset_x: 0.0,
+                viewport_offset_y: 0.0,
+            },
+        );
+        let (rx, ry) = match inverse {
+            crate::map::terrain::TacticalInverseResult::Cell { rx, ry }
+            | crate::map::terrain::TacticalInverseResult::Fallback { rx, ry } => (rx, ry),
+        };
+        Some((rx.round().max(0.0) as u16, ry.round().max(0.0) as u16))
+    }
+
+    /// `View<slot+1>`: focus on the stored cell at terrain height and clamp.
+    /// Recall is an instant jump, not a glide, and lands the cell centre at
+    /// the middle of the tactical viewport. `false` for an unset/out-of-range
+    /// slot.
+    pub fn recall_bookmark(
+        &mut self,
+        sim: &Simulation,
+        bounds: Option<PlayfieldBounds>,
+        slot: usize,
+    ) -> bool {
+        let Some((rx, ry)) = self.bookmark(slot) else {
+            return false;
+        };
+        let z = sim
+            .resolved_terrain()
+            .and_then(|terrain| terrain.cell(rx, ry))
+            .map_or(0, |cell| cell.level);
+        self.focus_on_cell(rx, ry, z);
+        self.clamp(bounds);
+        true
+    }
+
+    /// `CenterCamera 0x007313A0`'s Home transition, as the windowed client's
+    /// `apply_home_camera` runs it: release Follow unconditionally — even
+    /// when the house has no base coordinate — then center on the house's
+    /// opening view (`HouseClass::Get_Base_Or_Starting_Coord 0x0050DF30`)
+    /// when it has one, clamped. `false` when there was no coordinate to
+    /// center on.
+    pub fn home(
+        &mut self,
+        sim: &Simulation,
+        rules: &crate::rules::ruleset::RuleSet,
+        house: InternedId,
+        bounds: Option<PlayfieldBounds>,
+    ) -> bool {
+        let home = HomeTransition::of(sim, rules, house);
+        self.follow_target = None;
+        let Some(coord) = home.coord else {
+            return false;
+        };
+        self.focus_on_lepton(coord);
+        self.clamp(bounds);
+        true
+    }
+
+    /// `Follow` toggle: `FollowCommandClass::Execute 0x00537A10` is a toggle
+    /// biased toward releasing. With nothing selected, or while already
+    /// following anything at all, it releases; only an idle camera plus a live
+    /// selection latches, and it latches the FIRST object in the selection
+    /// array rather than anything nearer the cursor.
+    pub fn toggle_follow(&mut self, sim: &Simulation, selected: &[u64]) {
+        let already_following = self.follow_target.is_some();
+        let first_selected = selected.iter().copied().find(|id| {
+            sim.entities()
+                .get(*id)
+                .is_some_and(|entity| entity.lifecycle.object_alive())
+        });
+        self.follow_target = match first_selected {
+            Some(id) if !already_following => Some(id),
+            _ => None,
+        };
+    }
+
+    /// The latched follow object, if any.
+    pub fn follow_target(&self) -> Option<u64> {
+        self.follow_target
+    }
+
+    /// One frame of follow: [`follow_step`] decides release or the snap
+    /// coordinate. Native hangs this off the end of
+    /// `LogicClass__PerTickUpdate 0x0055B6B8`: there is no easing and no dead
+    /// zone, so the object stays pinned to the centre. Returns whether the
+    /// camera moved.
+    pub fn update_follow(
+        &mut self,
+        sim: &Simulation,
+        selected: &[u64],
+        outputs: &[crate::sim::world::LifecycleOutput],
+    ) -> bool {
+        let Some(id) = self.follow_target else {
+            return false;
+        };
+        match follow_step(sim, id, selected.contains(&id), outputs) {
+            FollowStep::Released => {
+                self.follow_target = None;
+                false
+            }
+            FollowStep::Centre(coord) => {
+                let before = self.position;
+                self.focus_on_lepton(coord);
+                self.position != before
+            }
+        }
+    }
+
+    /// Held scroll: move the committed position by a world-pixel delta, then
+    /// clamp (`Scroll_Map 0x004A9840 -> 0x006D8530`). The caller drives the
+    /// held direction once per frame; a zero delta still services the clamp.
+    pub fn scroll(&mut self, dx: f32, dy: f32, bounds: Option<PlayfieldBounds>) {
+        self.position = (self.position.0 + dx, self.position.1 + dy);
+        self.clamp(bounds);
     }
 
     /// The display order's objects whose anchors fall inside the battlefield,
@@ -477,3 +720,9 @@ pub fn clamp_camera_point_to_rect(
 #[cfg(all(test, tests_sim_p_s))]
 #[path = "seat_camera_tests.rs"]
 mod tests;
+
+/// The camera part of the phase 5 `seat_interface_parity` suite.
+#[cfg(all(test, tests_sim_p_s))]
+pub(crate) fn parity_corpus() {
+    tests::parity_corpus();
+}

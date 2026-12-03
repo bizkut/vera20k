@@ -1535,6 +1535,6 @@ fn jump_camera_to_base(
         frontend,
         match_state,
         persistence,
-        coord,
+        crate::sim::seat_camera::HomeTransition::from_coord(coord),
     );
 }

@@ -122,3 +122,183 @@ fn the_stock_view_is_the_original_1024_by_768_layout() {
     assert_eq!(view.zoom, 1.0);
     assert_eq!(view.centring_size(), (856, 736));
 }
+
+/// A synthetic 33 × 33 map with one flat vehicle type, a local house and one
+/// spawned tank at cell (10, 5). No retail assets.
+fn unit_fixture() -> (Simulation, crate::rules::ruleset::RuleSet, InternedId, u64) {
+    let (mut sim, rules, _registry) = crate::sim::world::entry_test_fixture::fixture_with_rules(
+        "[Countries]\n0=LocalCountry\n[LocalCountry]\n\
+         [VehicleTypes]\n0=TANK\n\
+         [TANK]\nStrength=300\nSpeed=5\nSpeedType=Track\nMovementZone=Normal\n\
+         Locomotor={4A582741-9839-11d1-B709-00A024DDAFD1}\n",
+    );
+    let name = sim.interner.intern("Local");
+    let country = sim.interner.intern("LocalCountry");
+    sim.houses
+        .register(crate::sim::house_state::HouseState::new(
+            name,
+            0,
+            Some(country),
+            true,
+            10000,
+            10,
+        ));
+    let id = sim
+        .spawn_object("TANK", name, 10, 5, 0, &rules)
+        .expect("synthetic tank spawns");
+    (sim, rules, name, id)
+}
+
+#[test]
+fn a_bookmark_recalls_the_stored_cell_and_refuses_slot_four() {
+    let (sim, _rules, _house, _id) = unit_fixture();
+    let mut camera = SeatCamera::default();
+    assert_eq!(camera.bookmark(0), None);
+    assert!(camera.set_bookmark(0, (10, 5)));
+    assert_eq!(camera.bookmark(0), Some((10, 5)));
+    assert!(!camera.set_bookmark(4, (1, 1)));
+    assert!(!camera.set_bookmark(usize::MAX, (1, 1)));
+    assert_eq!(camera.bookmark(4), None);
+
+    assert!(camera.recall_bookmark(&sim, None, 0));
+    assert_eq!(camera.centre_cell(&sim), Some((10, 5)));
+    assert!(!camera.recall_bookmark(&sim, None, 1));
+    assert!(!camera.recall_bookmark(&sim, None, 4));
+}
+
+#[test]
+fn the_view_centre_cell_is_the_cell_under_the_tactical_centre() {
+    let (sim, _rules, _house, _id) = unit_fixture();
+    let mut camera = SeatCamera::default();
+    camera.focus_on_cell(10, 5, 0);
+    assert_eq!(camera.centre_cell(&sim), Some((10, 5)));
+    camera.focus_on_cell(20, 12, 0);
+    assert_eq!(camera.centre_cell(&sim), Some((20, 12)));
+    // No map, no cell table: the projection has no cell to answer with.
+    assert_eq!(SeatCamera::default().centre_cell(&Simulation::new()), None);
+}
+
+#[test]
+fn center_base_uses_the_home_walk_not_the_opening_view() {
+    let (mut sim, rules, house, _id) = unit_fixture();
+    // The house has a techno but no building: the opening view sees the
+    // techno, while the Home7315A0 walk (yard, other building, BaseUnit) has
+    // no coordinate and the key does not move.
+    assert!(opening_view(&sim, house).is_some());
+    let mut camera = SeatCamera::default();
+    assert!(!camera.home(&sim, &rules, house, None));
+    assert_eq!(camera.position(), (0.0, 0.0));
+
+    let nobody = sim.interner.intern("Nobody");
+    assert!(!SeatCamera::default().home(&Simulation::new(), &rules, nobody, None));
+}
+
+#[test]
+fn follow_latches_the_first_selected_and_a_second_toggle_releases() {
+    let (mut sim, rules, _house, first) = unit_fixture();
+    let second = sim
+        .spawn_object("TANK", "Local", 20, 8, 0, &rules)
+        .expect("second tank spawns");
+    let mut camera = SeatCamera::default();
+    assert_eq!(camera.follow_target(), None);
+    camera.toggle_follow(&sim, &[first, second]);
+    assert_eq!(camera.follow_target(), Some(first));
+    // Already following anything at all: the next press releases.
+    camera.toggle_follow(&sim, &[first, second]);
+    assert_eq!(camera.follow_target(), None);
+    // Nothing selected never latches.
+    camera.toggle_follow(&sim, &[]);
+    assert_eq!(camera.follow_target(), None);
+}
+
+#[test]
+fn follow_centres_then_releases_a_dead_or_deselected_object() {
+    let (mut sim, _rules, _house, id) = unit_fixture();
+    let mut camera = SeatCamera::default();
+    camera.toggle_follow(&sim, &[id]);
+    assert!(camera.update_follow(&sim, &[id], &[]));
+    assert_eq!(camera.centre_cell(&sim), Some((10, 5)));
+
+    // Deselected by the seat: release, no move.
+    assert!(!camera.update_follow(&sim, &[], &[]));
+    assert_eq!(camera.follow_target(), None);
+
+    // Dead while still selected: release, no move.
+    sim.substrate
+        .entities
+        .get_mut(id)
+        .unwrap()
+        .lifecycle
+        .set_object_alive_for_test(false);
+    camera.toggle_follow(&sim, &[id]);
+    assert_eq!(camera.follow_target(), None);
+    assert!(!camera.update_follow(&sim, &[id], &[]));
+}
+
+#[test]
+fn home_releases_follow_even_without_a_coordinate_and_the_next_frame_stays_put() {
+    let (sim, rules, house, id) = unit_fixture();
+    let mut camera = SeatCamera::default();
+    camera.toggle_follow(&sim, &[id]);
+    assert_eq!(camera.follow_target(), Some(id));
+    assert!(!camera.home(&sim, &rules, house, None));
+    assert_eq!(camera.follow_target(), None, "Home releases Follow");
+    let before = camera.position();
+    // The next frame with the object still selected does not re-latch.
+    assert!(!camera.update_follow(&sim, &[id], &[]));
+    assert_eq!(camera.follow_target(), None);
+    assert_eq!(camera.position(), before);
+}
+
+#[test]
+fn a_follow_released_output_releases_a_still_selected_object() {
+    let (sim, _rules, _house, id) = unit_fixture();
+    let mut camera = SeatCamera::default();
+    camera.toggle_follow(&sim, &[id]);
+    let released = [crate::sim::world::LifecycleOutput::FollowReleased { stable_id: id }];
+    assert!(!camera.update_follow(&sim, &[id], &released));
+    assert_eq!(
+        camera.follow_target(),
+        None,
+        "a Deselect/Detach_All release clears the latch even when the final selection holds it"
+    );
+
+    // Another object's release does not touch this latch.
+    let mut camera = SeatCamera::default();
+    camera.toggle_follow(&sim, &[id]);
+    let other = [crate::sim::world::LifecycleOutput::FollowReleased { stable_id: id + 1 }];
+    assert!(camera.update_follow(&sim, &[id], &other));
+    assert_eq!(camera.follow_target(), Some(id));
+}
+
+#[test]
+fn held_scroll_moves_clamps_and_an_idle_repeat_is_stable() {
+    let mut camera = SeatCamera::default();
+    camera.scroll(60.0, 30.0, None);
+    assert_eq!(camera.position(), (60.0, 30.0));
+    camera.scroll(-60.0, -30.0, None);
+    assert_eq!(camera.position(), (0.0, 0.0));
+
+    let bounds = Some(PlayfieldBounds::from_normalized_local_size(10, 0, 0, 4, 4));
+    camera.scroll(1_000_000.0, 1_000_000.0, bounds);
+    let clamped = camera.position();
+    assert_ne!(clamped, (1_000_000.0, 1_000_000.0));
+    for _ in 0..8 {
+        camera.scroll(0.0, 0.0, bounds);
+        assert_eq!(camera.position(), clamped, "idle scroll must not move");
+    }
+    camera.scroll(-1_000_000.0, -1_000_000.0, bounds);
+    let low = camera.position();
+    assert!(low.0 <= clamped.0 && low.1 <= clamped.1);
+}
+
+/// The refactor-parity fixtures the phase 5 `seat_interface_parity` suite
+/// runs for the camera part.
+pub(super) fn parity_corpus() {
+    oversized_view_is_centered_and_repeated_clamps_are_stable();
+    only_the_oversized_axis_is_fixed_and_fitting_axes_still_scroll();
+    oversized_local_bounds_keep_the_center_fixed();
+    a_seat_camera_centres_a_lepton_point_and_keeps_the_z_lift();
+    a_seat_camera_clamps_a_target_off_the_map_to_the_bound_it_never_refuses();
+    the_stock_view_is_the_original_1024_by_768_layout();
+}

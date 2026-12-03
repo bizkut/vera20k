@@ -731,7 +731,7 @@ pub struct Action {
     pub action_id: u32,
     #[prost(
         oneof = "action::Action",
-        tags = "2, 3, 4, 5, 6, 10, 11, 9, 12, 13, 14, 15, 8"
+        tags = "2, 3, 4, 5, 6, 10, 11, 9, 12, 13, 14, 15, 8, 16, 17, 18, 19, 20, 21"
     )]
     pub action: ::core::option::Option<action::Action>,
 }
@@ -765,8 +765,204 @@ pub mod action {
         CameoClick(super::ActionCameoClick),
         #[prost(message, tag = "8")]
         CameraMove(super::ActionCameraMove),
+        /// RFC 0002 section 10's remaining `ActionUI` rows (protocol 0.16).
+        #[prost(message, tag = "16")]
+        Camera(super::ActionCamera),
+        #[prost(message, tag = "17")]
+        UiMode(super::ActionUiMode),
+        #[prost(message, tag = "18")]
+        Taunt(super::ActionTaunt),
+        #[prost(message, tag = "19")]
+        DeleteMarked(super::ActionDeleteMarked),
+        #[prost(message, tag = "20")]
+        FireTacticalSw(super::ActionFireTacticalSw),
+        #[prost(message, tag = "21")]
+        AutoLoad(super::ActionAutoLoad),
     }
 }
+/// One keyboard camera command on the seat's own camera (RFC 0002 section 10,
+/// `ActionUI`: Camera). Interface state only: no command, no frame, no replay
+/// and no hash. Every kind is the windowed key's own transition through the
+/// seat-camera owner; a kind whose storage is missing does nothing and is
+/// reported `Success` like a key press with no effect.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ActionCamera {
+    #[prost(enumeration = "action_camera::Kind", tag = "1")]
+    pub kind: i32,
+    /// Bookmark kinds: the slot, 0..3 (View1 is 0).
+    #[prost(uint32, tag = "2")]
+    pub slot: u32,
+    /// Scroll: the world-pixel delta, positive right/down.
+    #[prost(int32, tag = "3")]
+    pub dx: i32,
+    #[prost(int32, tag = "4")]
+    pub dy: i32,
+}
+/// Nested message and enum types in `ActionCamera`.
+pub mod action_camera {
+    #[derive(
+        Clone,
+        Copy,
+        Debug,
+        PartialEq,
+        Eq,
+        Hash,
+        PartialOrd,
+        Ord,
+        ::prost::Enumeration
+    )]
+    #[repr(i32)]
+    pub enum Kind {
+        Unspecified = 0,
+        /// CenterBase: the house's native opening view
+        /// (`HouseClass::Get_Base_Or_Starting_Coord 0x0050DF30` through
+        /// `CenterCameraOnPlayerTechnos 0x004AC4F0`).
+        CenterBase = 1,
+        /// CenterView: the selection's native view centre
+        /// (`CenterViewCommandClass::Execute 0x00536E00 -> 0x004AE290`).
+        CenterView = 2,
+        /// SetView1..4: store the view centre's cell.
+        BookmarkSet = 3,
+        /// View1..4: centre on the stored cell.
+        BookmarkRecall = 4,
+        /// CenterOnRadarEvent: the eight-cell review ring's next cell
+        /// (`Center_View_On_Radar_Event 0x00734200`).
+        RadarEvent = 5,
+        /// Follow (F): latch the first selected object, or release
+        /// (`FollowCommandClass::Execute 0x00537A10`).
+        Follow = 6,
+        /// A held scroll key (`Scroll_Map 0x004A9840 -> 0x006D8530`): move the
+        /// view by `dx`/`dy` world pixels and clamp.
+        Scroll = 7,
+    }
+    impl Kind {
+        /// String value of the enum field names used in the ProtoBuf definition.
+        ///
+        /// The values are not transformed in any way and thus are considered stable
+        /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+        pub fn as_str_name(&self) -> &'static str {
+            match self {
+                Self::Unspecified => "KIND_UNSPECIFIED",
+                Self::CenterBase => "KIND_CENTER_BASE",
+                Self::CenterView => "KIND_CENTER_VIEW",
+                Self::BookmarkSet => "KIND_BOOKMARK_SET",
+                Self::BookmarkRecall => "KIND_BOOKMARK_RECALL",
+                Self::RadarEvent => "KIND_RADAR_EVENT",
+                Self::Follow => "KIND_FOLLOW",
+                Self::Scroll => "KIND_SCROLL",
+            }
+        }
+        /// Creates an enum from field names used in the ProtoBuf definition.
+        pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+            match value {
+                "KIND_UNSPECIFIED" => Some(Self::Unspecified),
+                "KIND_CENTER_BASE" => Some(Self::CenterBase),
+                "KIND_CENTER_VIEW" => Some(Self::CenterView),
+                "KIND_BOOKMARK_SET" => Some(Self::BookmarkSet),
+                "KIND_BOOKMARK_RECALL" => Some(Self::BookmarkRecall),
+                "KIND_RADAR_EVENT" => Some(Self::RadarEvent),
+                "KIND_FOLLOW" => Some(Self::Follow),
+                "KIND_SCROLL" => Some(Self::Scroll),
+                _ => None,
+            }
+        }
+    }
+}
+/// The remaining input modes of RFC 0002 section 10's `ActionUI` table.
+/// Interface state only. The tactical point that completes each mode is the
+/// phase 6 spatial action; these kinds set the seat's own arming state now.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ActionUiMode {
+    #[prost(enumeration = "action_ui_mode::Mode", tag = "1")]
+    pub mode: i32,
+    #[prost(bool, tag = "2")]
+    pub on: bool,
+}
+/// Nested message and enum types in `ActionUiMode`.
+pub mod action_ui_mode {
+    #[derive(
+        Clone,
+        Copy,
+        Debug,
+        PartialEq,
+        Eq,
+        Hash,
+        PartialOrd,
+        Ord,
+        ::prost::Enumeration
+    )]
+    #[repr(i32)]
+    pub enum Mode {
+        Unspecified = 0,
+        /// VERA's Formation Line: while on, a release draws the line the windowed
+        /// client's key would (the drag itself is phase 6).
+        FormationLine = 1,
+        /// Formation Lock: `on` locks the current selection's places, `off`
+        /// unlocks them (`sim::seat_formation::FormationLocks`).
+        FormationLock = 2,
+        /// The Ferry key: arm or clear the drop click (VERA; the click is phase 6).
+        Ferry = 3,
+        /// The Guard Zone key: arm or clear the zone click (VERA; phase 6).
+        GuardZone = 4,
+    }
+    impl Mode {
+        /// String value of the enum field names used in the ProtoBuf definition.
+        ///
+        /// The values are not transformed in any way and thus are considered stable
+        /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+        pub fn as_str_name(&self) -> &'static str {
+            match self {
+                Self::Unspecified => "MODE_UNSPECIFIED",
+                Self::FormationLine => "MODE_FORMATION_LINE",
+                Self::FormationLock => "MODE_FORMATION_LOCK",
+                Self::Ferry => "MODE_FERRY",
+                Self::GuardZone => "MODE_GUARD_ZONE",
+            }
+        }
+        /// Creates an enum from field names used in the ProtoBuf definition.
+        pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+            match value {
+                "MODE_UNSPECIFIED" => Some(Self::Unspecified),
+                "MODE_FORMATION_LINE" => Some(Self::FormationLine),
+                "MODE_FORMATION_LOCK" => Some(Self::FormationLock),
+                "MODE_FERRY" => Some(Self::Ferry),
+                "MODE_GUARD_ZONE" => Some(Self::GuardZone),
+                _ => None,
+            }
+        }
+    }
+}
+/// The multiplayer taunt packet (`TauntCommandClass::Execute 0x00536350`,
+/// packet `0x1D`): a network message the API relays between this server's
+/// connections, never a command, the hash or a replay. It is refused outside
+/// a network match, once the sender's house is out, and within the native
+/// five-second rate limit.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ActionTaunt {
+    /// The Taunt1..8 number, 1..8.
+    #[prost(uint32, tag = "1")]
+    pub number: u32,
+}
+/// Delete (`DeleteCommand731A10`): the seat's retained highlight in Planning
+/// Mode, else the selected beacon. The API seat has no beacon store, so only
+/// the highlighted plan node is deleted here; the beacon half is phase 6.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ActionDeleteMarked {}
+/// Phobos' FireTacticalSW1..10: press entry `index` (0..9) of the seat's
+/// superweapon sidebar. The sidebar's ordering, filters and expanded state are
+/// the phase 6 spatial action, so the server refuses this action
+/// NOT_SUPPORTED for now; the catalog test still classifies the key as this
+/// action, never presentation only.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ActionFireTacticalSw {
+    #[prost(uint32, tag = "1")]
+    pub index: u32,
+}
+/// VERA's Ctrl+D AutoLoad smart command: one convenience order per selected
+/// unit, from the selection's common capability. Single-player matches only,
+/// exactly as the client's key.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ActionAutoLoad {}
 /// Move the seat's camera so its tactical view is centred on `center`, an
 /// absolute lepton coordinate (a unit's or cell's `Point`). The move is
 /// clamped to the map's scroll bounds exactly as the game's own centring is:
@@ -965,6 +1161,11 @@ pub mod action_toggle_mode {
         /// Planning Mode. Leaving commits the seat's plan with PLANCOMMIT, as the
         /// key does.
         Planning = 4,
+        /// The PlaceBeacon key's placement-mode transition
+        /// (`Enter_Beacon_Placement_Mode 0x00731A30`, refused once the seat's
+        /// house is out). The beacon's cell is the phase 6 spatial action; the
+        /// API seat has no selected-beacon store yet.
+        Beacon = 5,
     }
     impl Mode {
         /// String value of the enum field names used in the ProtoBuf definition.
@@ -978,6 +1179,7 @@ pub mod action_toggle_mode {
                 Self::Sell => "MODE_SELL",
                 Self::Online => "MODE_ONLINE",
                 Self::Planning => "MODE_PLANNING",
+                Self::Beacon => "MODE_BEACON",
             }
         }
         /// Creates an enum from field names used in the ProtoBuf definition.
@@ -988,6 +1190,7 @@ pub mod action_toggle_mode {
                 "MODE_SELL" => Some(Self::Sell),
                 "MODE_ONLINE" => Some(Self::Online),
                 "MODE_PLANNING" => Some(Self::Planning),
+                "MODE_BEACON" => Some(Self::Beacon),
                 _ => None,
             }
         }
@@ -1503,7 +1706,7 @@ pub struct RequestQuery {
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct Query {
-    #[prost(oneof = "query::Query", tags = "1, 2, 3, 4, 5, 7, 8, 9")]
+    #[prost(oneof = "query::Query", tags = "1, 2, 3, 4, 5, 7, 8, 9, 6")]
     pub query: ::core::option::Option<query::Query>,
 }
 /// Nested message and enum types in `Query`.
@@ -1526,7 +1729,40 @@ pub mod query {
         Threat(super::QueryThreat),
         #[prost(message, tag = "9")]
         Radar(super::QueryRadar),
+        #[prost(message, tag = "6")]
+        Abilities(super::QueryAbilities),
     }
+}
+/// The commands one seat-owned unit admits now (RFC 0002 section 15): the
+/// per-unit answer the click-resolution code gives, independent of a target.
+/// Read-only, under the seat's gate; the unit and its rules ID are echoed.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct QueryAbilities {
+    #[prost(uint64, tag = "1")]
+    pub unit_tag: u64,
+}
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct UnitAbility {
+    /// The `ActionRawOrder.command` row (RFC 0001 appendix 8.3).
+    #[prost(uint32, tag = "1")]
+    pub command: u32,
+    /// The row's command-table name.
+    #[prost(string, tag = "2")]
+    pub name: ::prost::alloc::string::String,
+    /// Issuing it names a cell or an object.
+    #[prost(bool, tag = "3")]
+    pub needs_point: bool,
+}
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct AbilitiesResult {
+    #[prost(uint64, tag = "1")]
+    pub unit_tag: u64,
+    /// The unit's rules ID.
+    #[prost(string, tag = "2")]
+    pub unit_type: ::prost::alloc::string::String,
+    /// In command-table row order.
+    #[prost(message, repeated, tag = "3")]
+    pub abilities: ::prost::alloc::vec::Vec<UnitAbility>,
 }
 /// Ask what the same context click as ActionSmart would do, without issuing it.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -1658,7 +1894,7 @@ pub struct ResponseQuery {
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct QueryResult {
-    #[prost(oneof = "query_result::Result", tags = "1, 2, 3, 4, 5, 7, 8, 9, 6")]
+    #[prost(oneof = "query_result::Result", tags = "1, 2, 3, 4, 5, 7, 8, 9, 10, 6")]
     pub result: ::core::option::Option<query_result::Result>,
 }
 /// Nested message and enum types in `QueryResult`.
@@ -1681,6 +1917,8 @@ pub mod query_result {
         CursorAction(super::CursorActionResult),
         #[prost(message, tag = "9")]
         Radar(super::RadarResult),
+        #[prost(message, tag = "10")]
+        Abilities(super::AbilitiesResult),
         /// The query names an object or cell contents the seat cannot read, or
         /// something unknown: nothing more is said.
         #[prost(string, tag = "6")]
@@ -3197,6 +3435,12 @@ pub struct Observation {
     /// The player's panels, from the seat interface (RFC 0002 section 12).
     #[prost(message, optional, tag = "5")]
     pub ui: ::core::option::Option<ObservationUi>,
+    /// What the current selection can do now (RFC 0002 section 10), the union
+    /// of the selected units' `abilities{unit}` answers with duplicates by
+    /// command removed, in command-table row order. Absent for a whole-map
+    /// reader, an observer and a replay.
+    #[prost(message, repeated, tag = "6")]
+    pub abilities: ::prost::alloc::vec::Vec<UnitAbility>,
 }
 /// The player's panels. Only the sidebar is built so far; the other section 12
 /// panels follow.
@@ -3349,6 +3593,21 @@ pub struct ResponseObservation {
     /// simulation command, is never hashed, and a replay does not record it.
     #[prost(message, repeated, tag = "8")]
     pub chat: ::prost::alloc::vec::Vec<ChatMessage>,
+    /// The taunts sent since this connection's previous observation: a seat's
+    /// own and the ones sent to it, or every taunt for an observer. Like chat,
+    /// a taunt is a network message, never a command, the hash or a replay.
+    #[prost(message, repeated, tag = "9")]
+    pub taunt: ::prost::alloc::vec::Vec<TauntMessage>,
+}
+/// One `ActionTaunt` another seat of this server sent.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct TauntMessage {
+    /// The sender's house.
+    #[prost(uint32, tag = "1")]
+    pub player_id: u32,
+    /// The Taunt1..8 number.
+    #[prost(uint32, tag = "2")]
+    pub number: u32,
 }
 /// A lockstep seat whose connection closed or whose step timed out. Its house
 /// stays in the match; it gets no further commands.
