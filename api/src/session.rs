@@ -1729,8 +1729,18 @@ impl Session {
         let seed = setup.seed;
         let tokens: Vec<_> = seats.iter().map(|seat| seat.token.clone()).collect();
         let connections: Vec<_> = seats.iter().map(|seat| seat.connection).collect();
+        // `InterfaceOptions` is the connection's, not the match's: a restart
+        // rebuilds the seat books from the setup alone, so carry the join-time
+        // options across the same seats.
+        let interface: Vec<_> = seats
+            .iter()
+            .map(|seat| seat.book.raw_affects_selection)
+            .collect();
         let response = match self.load_game(setup, tokens, connections, true) {
             Ok(mut game) => {
+                for (seat, raw_affects_selection) in game.seats.iter_mut().zip(interface) {
+                    seat.book.raw_affects_selection = raw_affects_selection;
+                }
                 // The match is the same match again: it stays started even
                 // while a seat's connection is away, and its observers keep
                 // watching.
@@ -1949,7 +1959,10 @@ impl Session {
             // in flight. Planned records are dispatched in the command tail,
             // never through `pending_frame_ingress`.
             let mut reservation = vera20k_core::sim::seat_planning::PlanReservation::default();
-            reservation.extend(book.ledger.plan_commands());
+            let sim = game.scenario.sim();
+            if let Some(&house) = sim.houses().order().get(player_id as usize) {
+                reservation.extend(sim, house, book.ledger.plan_commands());
+            }
             raw::act::check_actions_with_options(
                 &game.scenario,
                 player_id,
@@ -4914,6 +4927,50 @@ mod tests {
             assert!(matches!(rejoined, Handled::Reply(_)));
             assert!(
                 !session.game.as_ref().unwrap().seats[0]
+                    .book
+                    .raw_affects_selection
+            );
+        });
+    }
+
+    /// A restart rebuilds each seat's book from the setup, but the join-time
+    /// `InterfaceOptions` belong to the connection, not the match: they
+    /// survive the restart like the seat and its token do.
+    #[test]
+    #[ignore = "requires the retail install: creates a stock match"]
+    fn restart_keeps_the_seats_interface_options() {
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            let request::Request::CreateGame(create) = skirmish(13) else {
+                unreachable!()
+            };
+            let Some(response::Response::CreateGame(created)) =
+                send(&mut session, true, request::Request::CreateGame(create)).response
+            else {
+                panic!("create_game was refused");
+            };
+            let joined = send(
+                &mut session,
+                false,
+                request::Request::JoinGame(proto::RequestJoinGame {
+                    seat_token: created.seat_tokens[0].clone(),
+                    interface: Some(proto::InterfaceOptions {
+                        raw_affects_selection: true,
+                    }),
+                }),
+            );
+            assert!(matches!(
+                joined.response,
+                Some(response::Response::JoinGame(_))
+            ));
+            let restart = send(
+                &mut session,
+                true,
+                request::Request::RestartGame(proto::RequestRestartGame::default()),
+            );
+            assert!(restart.error.is_empty(), "{:?}", restart.error);
+            assert!(
+                session.game.as_ref().unwrap().seats[0]
                     .book
                     .raw_affects_selection
             );
@@ -8453,9 +8510,8 @@ mod tests {
             10,
             10,
         );
-        output.sound_events = vec![vera20k_core::sim::world::SimSoundEvent::RadarEvent {
-            radar: request,
-        }];
+        output.sound_events =
+            vec![vera20k_core::sim::world::SimSoundEvent::RadarEvent { radar: request }];
         keep_seat_frame(
             &scenario,
             &mut seat,
@@ -8484,5 +8540,4 @@ mod tests {
             "the creation frame ticks the event; admission must precede the advance"
         );
     }
-
 }

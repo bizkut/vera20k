@@ -12,7 +12,7 @@ use vera20k_core::sim::command::{CommandEnvelope, CommandRefusal};
 use vera20k_core::sim::intern::InternedId;
 use vera20k_core::sim::replay::ReplayInterfaceEntry;
 
-use super::act::{CheckedAction, command_unit, native_command_count, refusal_code};
+use super::act::{CheckedAction, command_unit, refusal_code};
 use crate::proto;
 
 /// One sealed action whose commands are not all executed yet.
@@ -29,11 +29,14 @@ struct InFlight {
     track_index: Option<usize>,
 }
 
-/// One command sent to the game, waiting for its verdict.
+/// One command sent to the game, waiting for its verdict. `action` is `None`
+/// for a command the seat's own interface commits beside the action (an
+/// OFFLINE `raw_affects_selection`'s Select): its verdict never decides
+/// whether the action executed.
 #[derive(Clone)]
 struct SentCommand {
     envelope: CommandEnvelope,
-    action: usize,
+    action: Option<usize>,
 }
 
 #[derive(Default, Clone)]
@@ -56,7 +59,7 @@ impl ActionLedger {
     pub(crate) fn staged_command_count(&self) -> usize {
         self.staged
             .iter()
-            .map(|(action, _)| native_command_count(&action.commands))
+            .map(|(action, _)| action.native_records())
             .sum()
     }
 
@@ -104,10 +107,16 @@ impl ActionLedger {
     /// not necessarily executed yet, so the next batch's plan limits count
     /// it whole (RFC 0002 section 9, "Plan").
     pub(crate) fn plan_commands(&self) -> Vec<vera20k_core::sim::command::Command> {
-        self.staged
+        // Issue order: the sent records were issued before the staged ones,
+        // so a later append's fan-out sees the tails they created.
+        self.sent
             .iter()
-            .flat_map(|(action, _)| action.commands.iter())
-            .chain(self.sent.iter().map(|sent| &sent.envelope.payload))
+            .map(|sent| &sent.envelope.payload)
+            .chain(
+                self.staged
+                    .iter()
+                    .flat_map(|(action, _)| action.commands.iter()),
+            )
             .filter(|command| {
                 matches!(
                     command,
@@ -135,7 +144,7 @@ impl ActionLedger {
             }
             // A context click can be consumed without producing an order.
             // Other commandless actions are refused rather than kept in flight.
-            if checked.commands.is_empty() {
+            if checked.commands.is_empty() && checked.selection_command.is_none() {
                 if checked.no_commands_ok {
                     continue;
                 }
@@ -172,7 +181,15 @@ impl ActionLedger {
                 envelopes.push(envelope.clone());
                 self.sent.push(SentCommand {
                     envelope,
-                    action: index,
+                    action: Some(index),
+                });
+            }
+            if let Some(command) = checked.selection_command {
+                let envelope = CommandEnvelope::new(house, execute_tick, command);
+                envelopes.push(envelope.clone());
+                self.sent.push(SentCommand {
+                    envelope,
+                    action: None,
                 });
             }
         }
@@ -244,7 +261,10 @@ impl ActionLedger {
         outcome: Option<Result<(), CommandRefusal>>,
         game_loop: u64,
     ) {
-        let Some(Some(action)) = self.in_flight.get_mut(sent.action) else {
+        let Some(index) = sent.action else {
+            return;
+        };
+        let Some(Some(action)) = self.in_flight.get_mut(index) else {
             return;
         };
         let unit = command_unit(&sent.envelope.payload);
@@ -277,7 +297,7 @@ impl ActionLedger {
         }
         action.pending = action.pending.saturating_sub(1);
         if action.pending == 0
-            && let Some(done) = self.in_flight[sent.action].take()
+            && let Some(done) = self.in_flight[index].take()
         {
             if done.applied {
                 let mut unit_tags = if done.applied_units.is_empty() {
@@ -375,6 +395,7 @@ mod tests {
                 units: Vec::new(),
                 commands: Vec::new(),
                 no_commands_ok: true,
+                selection_command: None,
             }],
             0,
             false,
@@ -399,6 +420,7 @@ mod tests {
                 units: vec![11, 12],
                 commands: vec![move_to(11, 40), move_to(12, 40)],
                 no_commands_ok: false,
+                selection_command: None,
             }],
             0,
             false,
@@ -430,6 +452,7 @@ mod tests {
                 units: vec![11],
                 commands: Vec::new(),
                 no_commands_ok: false,
+                selection_command: None,
             }],
             0,
             true,

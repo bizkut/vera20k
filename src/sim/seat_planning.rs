@@ -222,10 +222,30 @@ pub enum PlanRefusal {
 /// limit check counts its own earlier plan actions, the ledger's staged plan
 /// actions and the frame-ingress commands still waiting for their tick, so a
 /// plan over a limit is refused whole before any record is staged.
+/// One node earlier staged records created: `planning_append_shared_node`'s
+/// reuse test (frame, coordinates and the group house) and the actors riding
+/// it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ReservedAppend {
+    frame: i32,
+    coord: crate::sim::components::DriveCoord,
+    group: crate::sim::intern::InternedId,
+    members: Vec<u64>,
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct PlanReservation {
     nodes: std::collections::BTreeMap<u64, u32>,
     units: Vec<u64>,
+    /// The appends earlier staged records already created. A later record
+    /// whose source is on one adds nothing (`0x00638208`'s Joined); one in
+    /// another group house starts its own node, as `planning_append`'s
+    /// group-scoped reuse does.
+    appended: Vec<ReservedAppend>,
+    /// Each unit's newest reserved node, an index into `appended`: a later
+    /// append in the same batch fans out over that node's members, not the
+    /// pre-batch tail `planning_append_growth` read.
+    newest: std::collections::BTreeMap<u64, usize>,
 }
 
 impl PlanReservation {
@@ -233,26 +253,76 @@ impl PlanReservation {
         self.nodes.is_empty() && self.units.is_empty()
     }
 
-    /// Add one planned MegaMission append (or a connect, which adds none) to
-    /// the reservation.
-    pub fn record(&mut self, command: &crate::sim::command::Command) {
+    /// Add one planned record to the reservation as `planning_append` will
+    /// fan it out: its node lands on every live member of the source's tail
+    /// (`0x00639A50`), or on the source alone, and a same-frame,
+    /// same-coordinate node (`0x0063819C`) an earlier record started takes
+    /// nothing more from a source already on it. A tail an earlier staged
+    /// record created replaces the pre-batch one, so a unit that joined it
+    /// rides this append too.
+    pub fn record(
+        &mut self,
+        sim: &Simulation,
+        owner: crate::sim::intern::InternedId,
+        command: &crate::sim::command::Command,
+    ) {
         let crate::sim::command::Command::PlanningRecord { record } = command else {
             return;
         };
-        if record.opcode() == 0x04
-            && record.payload().get(22) == Some(&1)
-            && let Some(actor) = crate::sim::world::planning_record_actor(record)
+        let Some(growth) = sim.planning_append_growth(owner, record) else {
+            return;
+        };
+        let existing = self.appended.iter().position(|node| {
+            node.frame == growth.frame && node.coord == growth.coord && node.group == growth.group
+        });
+        if let Some(index) = existing
+            && self.appended[index].members.contains(&growth.source)
         {
-            *self.nodes.entry(actor).or_default() += 1;
-            if !self.units.contains(&actor) {
-                self.units.push(actor);
+            // Joined (0x00638208): planning_append returns before touching
+            // any path, so the source keeps the tail it had, not this node.
+            return;
+        }
+        let members = self
+            .newest
+            .get(&growth.source)
+            .and_then(|&index| self.appended.get(index))
+            .map(|node| node.members.clone())
+            .unwrap_or(growth.members);
+        for &member in &members {
+            *self.nodes.entry(member).or_default() += 1;
+        }
+        if !self.units.contains(&growth.source) {
+            self.units.push(growth.source);
+        }
+        let index = match existing {
+            Some(index) => index,
+            None => {
+                self.appended.push(ReservedAppend {
+                    frame: growth.frame,
+                    coord: growth.coord,
+                    group: growth.group,
+                    members: Vec::new(),
+                });
+                self.appended.len() - 1
             }
+        };
+        let node = &mut self.appended[index].members;
+        for member in members {
+            if !node.contains(&member) {
+                node.push(member);
+            }
+            self.newest.insert(member, index);
         }
     }
 
-    pub fn extend(&mut self, commands: impl IntoIterator<Item = crate::sim::command::Command>) {
+    pub fn extend(
+        &mut self,
+        sim: &Simulation,
+        owner: crate::sim::intern::InternedId,
+        commands: impl IntoIterator<Item = crate::sim::command::Command>,
+    ) {
         for command in commands {
-            self.record(&command);
+            self.record(sim, owner, &command);
         }
     }
 
@@ -300,28 +370,26 @@ pub fn admit_plan_selection_reserved(
     Ok(())
 }
 
-/// The 16-node path bound: every actor an append touches (the selected actor
-/// and every live member of the tail node it extends) must have room for
-/// `added` more nodes. The append itself merges same-cell nodes and may refuse
-/// for a loop; those receiver refusals stay execution results, but a plan over
-/// the path bound is refused whole at issue (RFC 0002 section 9, "Plan").
-pub fn admit_plan_node_room(
+/// The 16-node path bound over the appends `reserved` holds: every actor an
+/// append touches (the selected actors and every live member of the tail
+/// nodes they extend, plus every actor a reserved record fans out to) must
+/// have room for the nodes counted for it. The append itself merges
+/// same-frame nodes and may refuse for a loop; those receiver refusals stay
+/// execution results, but a plan over the path bound is refused whole at
+/// issue (RFC 0002 section 9, "Plan").
+pub fn admit_plan_node_bound(
     sim: &Simulation,
     selected: &[u64],
-    added: usize,
-) -> Result<(), PlanRefusal> {
-    admit_plan_node_room_reserved(sim, selected, added, &PlanReservation::default())
-}
-
-/// [`admit_plan_node_room`] counting a previous batch's reserved nodes.
-pub fn admit_plan_node_room_reserved(
-    sim: &Simulation,
-    selected: &[u64],
-    added: usize,
     reserved: &PlanReservation,
 ) -> Result<(), PlanRefusal> {
-    for actor in sim.planning_connect_actors(selected) {
-        let total = sim.planning_path_node_count(actor) + added + reserved.added_nodes(actor);
+    let mut actors = sim.planning_connect_actors(selected);
+    for &actor in reserved.nodes.keys() {
+        if !actors.contains(&actor) {
+            actors.push(actor);
+        }
+    }
+    for actor in actors {
+        let total = sim.planning_path_node_count(actor) + reserved.added_nodes(actor);
         if total > 16 {
             return Err(PlanRefusal::NodeLimit);
         }

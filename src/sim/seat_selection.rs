@@ -1130,7 +1130,15 @@ pub fn category_selection(
     selected: Vec<u64>,
     replace: bool,
 ) -> Option<CategorySelection> {
-    if !selection_navigation_allowed(sim) {
+    // The A8B538 defeat guard reads the viewer's own house: the windowed
+    // client's projection names PlayerPtr, a named API seat names its own
+    // house. Re-checking the one local player here would refuse a surviving
+    // seat while another house is defeated.
+    if let Some(viewer) = control.local_command_house() {
+        if !selection_navigation_allowed_for(sim, viewer) {
+            return None;
+        }
+    } else if !selection_navigation_allowed(sim) {
         return None;
     }
     // Rust's typed GameEntity store represents the Techno abstract bit. The
@@ -1418,13 +1426,20 @@ mod tests {
             let units = sim.intern("Units");
             let full = sim.intern("Full");
             for (index, house) in [primary, units, full].into_iter().enumerate() {
-                sim.houses_mut_for_test()
-                    .register(HouseState::new(house, index as u8, None, true, 0, 1));
+                sim.houses_mut_for_test().register(HouseState::new(
+                    house,
+                    index as u8,
+                    None,
+                    true,
+                    0,
+                    1,
+                ));
             }
             sim.session_mut_for_test()
                 .set_current_house_for_test(Some(units));
             install_session_mode(&mut sim.session, &mut sim.mapgen_rng, ScenarioGameMode::Lan);
-            sim.session.install_shared_house_sources(vec![0, 0, 1, 2], Some(0));
+            sim.session
+                .install_shared_house_sources(vec![0, 0, 1, 2], Some(0));
             install_control_grants(
                 &mut sim.session,
                 &sim.houses,
@@ -1442,7 +1457,9 @@ mod tests {
                 ],
             )
             .unwrap();
-            let own = sim.spawn_object("E1", "Primary", 10, 10, 0, &rules).unwrap();
+            let own = sim
+                .spawn_object("E1", "Primary", 10, 10, 0, &rules)
+                .unwrap();
             let delegated = sim.spawn_object("E1", "Units", 12, 10, 0, &rules).unwrap();
             let control =
                 ControlProjection::for_seat(sim.session(), sim.houses(), primary, Some(1))
@@ -1601,6 +1618,53 @@ mod tests {
         });
     }
 
+    /// `P732280`, `Health733380` and `Y7336C0` gate on the viewer's own
+    /// house: a named seat whose house survives keeps its category
+    /// navigation while the session's one local player is defeated.
+    #[test]
+    fn category_navigation_checks_the_viewers_house_not_the_local_player() {
+        crate::test_fixture::on_game_stack(|| {
+            use crate::sim::house_state::HouseState;
+
+            let rules = test_rules();
+            let mut sim = Simulation::new();
+            let local = sim.intern("Local");
+            let seat = sim.intern("Seat");
+            sim.session_mut_for_test()
+                .set_current_house_for_test(Some(local));
+            sim.houses_mut_for_test()
+                .register(HouseState::new(local, 0, None, true, 0, 10));
+            sim.houses_mut_for_test()
+                .register(HouseState::new(seat, 1, None, true, 0, 10));
+            sim.resolve_type_handles(&rules);
+            let id = sim
+                .spawn_object("E1", "Seat", 10, 10, 0, &rules)
+                .expect("the seat's E1");
+            sim.houses_mut_for_test()
+                .get_mut(&local)
+                .expect("the local house")
+                .set_is_defeated_for_test(true);
+            assert!(!selection_navigation_allowed(&sim));
+            assert!(selection_navigation_allowed_for(&sim, seat));
+            let control = ControlProjection::for_seat(sim.session(), sim.houses(), seat, None)
+                .expect("the seat is a human house");
+            let mut navigation = CategoryNavigation::default();
+            let result = category_selection(
+                &sim,
+                &rules,
+                &control,
+                &mut navigation,
+                CategoryNavigationKind::Health,
+                false,
+                &[id],
+                vec![id],
+                true,
+            )
+            .expect("the surviving seat navigates its own selection");
+            assert!(result.has_candidates);
+        });
+    }
+
     #[test]
     fn type_select_without_a_seed_turns_to_the_map() {
         crate::test_fixture::on_game_stack(|| {
@@ -1680,8 +1744,7 @@ impl SeatSelection {
                 sim.entities().get(*id).is_some_and(|entity| {
                     entity.lifecycle.object_alive()
                         && !entity.lifecycle.in_limbo()
-                        && (entity.owner() == viewer
-                            || control.can_order(entity.owner()))
+                        && (entity.owner() == viewer || control.can_order(entity.owner()))
                 })
             })
             .collect()
