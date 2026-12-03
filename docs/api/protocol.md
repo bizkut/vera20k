@@ -1,7 +1,7 @@
 # Machine API protocol
 
 How a program plays VERA20k without the window: the wire, the roles, the match's statuses and
-every request of protocol version 0.13. The design and its later phases are
+every request of protocol version 0.16. The design and its later phases are
 [RFC 0002](../rfcs/0002-machine-api-and-rl-environment.md); the messages are
 [`api/proto/vera20k_api/api.proto`](../../api/proto/vera20k_api/api.proto) and
 [`raw.proto`](../../api/proto/vera20k_api/raw.proto), whose comments describe each field. A
@@ -371,11 +371,15 @@ not. An append fans out over every live member of the tail it extends, selected 
 command-table row plus a cell or object, and a row the planning producer cannot carry refuses
 the plan whole (`ACTION_RESULT_NOT_SUPPORTED`). `mode` toggles a seat-interface order mode:
 `MODE_REPAIR`, `MODE_SELL`, `MODE_ONLINE` (Ares' TogglePower, `NOT_SUPPORTED` without Ares
-`TogglePowerAllowed`) and `MODE_PLANNING`. These are interface state, never commands: entering
-Planning Mode emits nothing, leaving it emits the `PLANCOMMIT` the key emits, and a mode toggle
-that enables Repair, Sell or Power clears the seat's selection as the game does. Beacon
-placement, building placement, superweapon targeting and the cursor clicks in those modes are
-the phase 6 spatial actions; beacons stay with the client's out-of-band owner.
+`TogglePowerAllowed`), `MODE_PLANNING` and `MODE_BEACON` (the PlaceBeacon key's placement
+transition; a network match only, `NOT_PERMITTED` offline exactly as the key is, and a defeated
+seat is refused `VETOED`). These are interface state, never commands: entering Planning Mode
+emits nothing, leaving it emits the `PLANCOMMIT` the key emits, and a mode toggle that enables
+Repair, Sell or Power clears the seat's selection as the game does, sending the offline
+client's own empty `Select`; a lockstep beacon entry clears the seat's own selection and
+commits nothing. Beacon placement, building placement, superweapon targeting and the cursor
+clicks in those modes are the phase 6 spatial actions; beacons stay with the client's
+out-of-band owner.
 
 `camera_move` moves the seat's camera to the tactical view's centre at one absolute lepton
 coordinate (`Point`, including Z). It is interface state, never a command, and enters neither
@@ -386,6 +390,36 @@ it is never refused. `PlayerRaw.camera` reports the battlefield's top-left in wo
 its size (the stock 1024 × 768 layout gives 856 × 736) for a live seat with a house; a
 whole-map reader, an observer and a replay have none. The spatial minimap form, the camera
 revision and the feature-layer tensors are phase 6.
+
+`camera` is the remaining keyboard camera commands on the seat's own camera (RFC 0002
+section 10, `ActionUI`): `KIND_CENTER_BASE` (the house's `Get_Base_Or_Starting_Coord
+0x0050DF30` view), `KIND_CENTER_VIEW` (`CenterViewCommandClass::Execute 0x00536E00`),
+`KIND_BOOKMARK_SET`/`KIND_BOOKMARK_RECALL` (`SetView1..4`/`View1..4`; `slot` 0..3),
+`KIND_RADAR_EVENT` (the eight-cell review ring's next cell, `0x00734200`), `KIND_FOLLOW`
+(`FollowCommandClass::Execute 0x00537A10`, latching the first selected object and driving at
+the end of every frame, `LogicClass__PerTickUpdate 0x0055B6B8`), and `KIND_SCROLL` (a held
+scroll key's world-pixel delta, `Scroll_Map 0x004A9840 -> 0x006D8530`). All of it is
+interface state: no command, frame, replay or hash. A key that finds no base, selection,
+bookmark or radar event changes nothing and still succeeds.
+
+`ui_mode` arms the remaining `ActionUI` input modes: `MODE_FORMATION_LINE` sets the seat's held
+key state; `MODE_FERRY` and `MODE_GUARD_ZONE` arm only when the selection holds a transport or
+an armed, orderable unit (`sim::seat_input_modes`), and arming one disarms the other, as the
+keys do; `MODE_FORMATION_LOCK` runs the client's toggle (`sim::seat_formation`): `on` locks the
+selection's places or unlocks it when it is one locked formation already, fewer than two units
+do nothing, and `off` unlocks. The tactical point each armed mode completes is the phase 6
+spatial action. `delete_marked` is the Delete key: it deletes the seat's retained Planning Mode
+highlight (`DeleteCommand731A10`); the beacon half of that key is phase 6, because an API seat
+has no selected-beacon store. `fire_tactical_sw` is Phobos' FireTacticalSW1..10: the key
+presses the windowed client's superweapon sidebar, whose ordering, filters and expanded state
+are the phase 6 spatial work, so the action answers `NOT_SUPPORTED` (the catalog test
+classifies the key as this action, never presentation only). `auto_load` is VERA's Ctrl+D
+smart command: one convenience order per selected unit from the selection's common
+capability, `NOT_SUPPORTED` in a lockstep match exactly as the client's key is single-player
+only. `taunt` is the native taunt packet (`TauntCommandClass::Execute 0x00536350`): number 1..8,
+a network match only, the sender's house still playing, and at most one every 5000 ms. It is
+relayed to every seat and observer as `ResponseObservation.taunt` (`player_id`, `number`) and
+is never a command, the hash or a replay.
 
 `sidebar_tab`, `sidebar_scroll` and `cameo_click` are the sidebar's own input (RFC 0002
 section 12), moved to `sim::seat_sidebar`. Each API seat keeps its own active tab, scroll rows
@@ -488,6 +522,11 @@ The tables also carry what the game's own target choice reads:
 - what the sidebar offers;
 - whether a shooter can engage a target;
 - whether a superweapon may strike a cell;
+- `abilities`: the commands one seat-owned unit admits now, from the click-resolution code,
+  independent of a target; each answer echoes the unit tag and rules ID and lists the
+  command-table row, its name and whether issuing it needs a point. `Observation.abilities`
+  gives the union over the current selection, in row order; both are absent for a whole-map
+  reader, an observer and a replay, and both are read-only;
 - `threat`: what a seat unit's Hunt scan (`TechnoClass::Greatest_Threat @ 0x006F8DF0`, the
   whole-map scan a unit on Hunt runs) makes of up to 256 candidates, 4096 over one request.
   - Each answer is admitted with its score and weapon slot, or refused.
@@ -605,7 +644,14 @@ recording (E12) is not built.
 
 Field numbers and enum values never change meaning. A later version adds fields, enum values and
 request kinds; the numbers of the kinds the RFC plans are reserved in `Request` and `Response`
-now. A server answers a kind it does not know with `Response.error`. Version 0.15 moves radar
+now. A server answers a kind it does not know with `Response.error`. Version 0.16 completes RFC 0002 section 10's `ActionUI` mapping (protocol 0.16): `camera`
+(`ActionCamera`: center base, center view, bookmark set/recall, radar event, follow, held
+scroll), `ui_mode` (`ActionUiMode`: Formation Line, Formation Lock, Ferry, Guard Zone),
+`delete_marked`, `fire_tactical_sw`, `auto_load`, `taunt`, `ActionToggleMode.MODE_BEACON`,
+`Observation.abilities` (the selection's admitted commands) and the `abilities` query
+(`QueryAbilities`, `QueryResult.abilities`), with taunt relay in `ResponseObservation.taunt`.
+The keyboard catalog test (`keyboard_catalog_test`) classifies every registered keyboard
+command as one of these actions or presentation only. Version 0.15 moves radar
 events and the cell ↔ radar-pixel projection to the core seat interface. It adds the `radar`
 query (`QueryRadar`; `QueryResult.radar`): a cell answers its generated primary-surface pixel,
 and a surface pixel answers the signed cell its inverse names, with the generated size, zoom and

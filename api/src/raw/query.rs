@@ -66,6 +66,9 @@ pub(crate) fn query(
                 Some(proto::query::Query::Radar(radar)) => {
                     radar_answer(radar_geometry.geometry(sim), radar)
                 }
+                Some(proto::query::Query::Abilities(abilities)) => {
+                    abilities_answer(sim, rules, &view, seat, house, abilities)
+                }
                 Some(proto::query::Query::Threat(threat)) => {
                     let Some(left) = threat_budget.checked_sub(threat.candidate_tags.len()) else {
                         return unknown(TOO_MANY_PAIRS);
@@ -144,6 +147,56 @@ fn radar_answer(
     }
     proto::QueryResult {
         result: Some(proto::query_result::Result::Radar(result)),
+    }
+}
+
+/// `abilities{unit}` (RFC 0002 section 15): the commands the unit admits now,
+/// from the click-resolution predicates. The unit gate is the pathing query's
+/// own: the seat must read the unit and it must be the seat's, so a missing,
+/// hidden or another player's unit answers one `Unknown` and the question
+/// never leaks what the seat cannot see.
+fn abilities_answer(
+    sim: &Simulation,
+    rules: &RuleSet,
+    view: &ClientView<'_>,
+    seat: u32,
+    house: InternedId,
+    query: &proto::QueryAbilities,
+) -> proto::QueryResult {
+    if readable_owner(view, query.unit_tag) != Some(house_ref(seat as usize)) {
+        return unknown(UNKNOWN_OBJECT);
+    }
+    let Some(control) = super::click::control(sim, seat, house) else {
+        return unknown(UNKNOWN_SEAT);
+    };
+    let Some(entity) = sim.entities().get(query.unit_tag) else {
+        return unknown(UNKNOWN_OBJECT);
+    };
+    let Some(abilities) = vera20k_core::sim::seat_abilities::unit_abilities(
+        sim,
+        rules,
+        &control,
+        house,
+        query.unit_tag,
+    ) else {
+        return unknown(UNKNOWN_OBJECT);
+    };
+    let unit_type = sim.interner().resolve(entity.type_ref()).to_owned();
+    proto::QueryResult {
+        result: Some(proto::query_result::Result::Abilities(
+            proto::AbilitiesResult {
+                unit_tag: query.unit_tag,
+                unit_type,
+                abilities: abilities
+                    .into_iter()
+                    .map(|ability| proto::UnitAbility {
+                        command: ability.command,
+                        name: super::act::row_name(ability.command).to_owned(),
+                        needs_point: ability.needs_point,
+                    })
+                    .collect(),
+            },
+        )),
     }
 }
 

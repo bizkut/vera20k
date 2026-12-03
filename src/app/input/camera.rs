@@ -2290,9 +2290,9 @@ pub(crate) fn apply_home_camera(
     frontend: &FrontendState,
     match_state: &mut MatchState,
     persistence: &PersistenceState,
-    coord: Option<[i32; 3]>,
+    home: crate::sim::seat_camera::HomeTransition,
 ) {
-    if let Some([x, y, z]) = coord {
+    if let Some([x, y, z]) = home.coord {
         center_camera_on_lepton_point(
             platform,
             renderer,
@@ -2411,36 +2411,34 @@ pub(crate) fn update_follow_camera(
     let Some(id) = match_state.input.follow_target else {
         return;
     };
-    if outputs.contains(&crate::sim::world::LifecycleOutput::FollowReleased { stable_id: id }) {
-        match_state.input.follow_target = None;
-        return;
-    }
-    let coord = match_state
+    let Some(sim) = match_state
         .sim_runtime
         .runtime()
         .map(|rt| &rt.simulation)
-        .and_then(|sim| {
-            sim.entities()
-                .get(id)
-                .filter(|entity| {
-                    entity.lifecycle.object_alive() && entity.seldom.selection.is_selected()
-                })
-                .map(|entity| entity_lepton_coord(sim, entity))
-        });
-    let Some((x, y, z)) = coord else {
-        match_state.input.follow_target = None;
+    else {
         return;
     };
-    center_camera_on_lepton_point(
-        platform,
-        renderer,
-        screen,
-        match_state,
-        persistence,
-        x,
-        y,
-        z,
-    );
+    let still_selected = sim
+        .entities()
+        .get(id)
+        .is_some_and(|entity| entity.seldom.selection.is_selected());
+    match crate::sim::seat_camera::follow_step(sim, id, still_selected, outputs) {
+        crate::sim::seat_camera::FollowStep::Released => {
+            match_state.input.follow_target = None;
+        }
+        crate::sim::seat_camera::FollowStep::Centre([x, y, z]) => {
+            center_camera_on_lepton_point(
+                platform,
+                renderer,
+                screen,
+                match_state,
+                persistence,
+                x,
+                y,
+                z,
+            );
+        }
+    }
 }
 
 pub(crate) fn center_camera_on_cell(

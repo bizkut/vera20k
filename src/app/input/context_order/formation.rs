@@ -12,31 +12,11 @@ use crate::app::persistence::PersistenceState;
 use crate::app::process_assets::ProcessAssets;
 use crate::app::renderer_state::RendererState;
 use crate::audio::sfx::SfxPlayer;
-use crate::map::entities::EntityCategory;
 use crate::sim::combat::TargetKind;
 use crate::sim::command::CommandEnvelope;
 use crate::sim::intern::InternedId;
 use crate::sim::seat_formation::standing_cell;
 
-/// The selection's units that take a place in a VERA formation, in selection
-/// order: the click's receivers but buildings, each with the cell from
-/// `place`.
-fn formation_units(
-    sim: &crate::sim::world::Simulation,
-    current_objects: &[u64],
-    place: impl Fn(&crate::sim::game_entity::GameEntity) -> (i32, i32),
-    ares: bool,
-) -> Vec<(u64, (i32, i32))> {
-    let control = sim.control_projection();
-    sim.click_order_receivers(current_objects, ares)
-        .into_iter()
-        .filter(|&id| context_order_receiver(sim, &control, id))
-        .filter_map(|id| {
-            let entity = sim.entities().get(id)?;
-            (entity.category() != EntityCategory::Structure).then(|| (id, place(entity)))
-        })
-        .collect()
-}
 
 /// How many of the selection's units a VERA formation line or block would
 /// order: one dot each.
@@ -50,8 +30,9 @@ pub(crate) fn formation_unit_count(frontend: &FrontendState, match_state: &Match
         &match_state.input.selection_order,
         match_state.input.selection_order_pending,
     );
-    formation_units(
+    crate::sim::seat_formation::formation_units(
         &rt.simulation,
+        &rt.simulation.control_projection(),
         &current_objects,
         standing_cell,
         rt.resources.rules.ares(),
@@ -60,22 +41,6 @@ pub(crate) fn formation_unit_count(frontend: &FrontendState, match_state: &Match
 }
 
 
-/// The cell a unit is heading for, its last queued destination first; the
-/// cell it stands on when it has none or is heading for an object.
-fn heading_cell(entity: &crate::sim::game_entity::GameEntity) -> (i32, i32) {
-    let heading = entity
-        .navigation
-        .nav_queue()
-        .last()
-        .copied()
-        .or(entity.navigation.nav_com());
-    match heading {
-        Some(crate::sim::components::NavTargetRef::Cell { rx, ry }) => {
-            (i32::from(rx), i32::from(ry))
-        }
-        _ => standing_cell(entity),
-    }
-}
 
 /// VERA formation line (`input::formation_line`), not gamemd: the selection's
 /// units each take their own point on the drawn line or in the dragged block;
@@ -123,7 +88,13 @@ pub(crate) fn queue_formation_line(
     let control = sim.control_projection();
     let mut current_objects = current_objects;
     current_objects.retain(|&actor| context_order_receiver(sim, &control, actor));
-    let units = formation_units(sim, &current_objects, standing_cell, resources.rules.ares());
+    let units = crate::sim::seat_formation::formation_units(
+        sim,
+        &control,
+        &current_objects,
+        standing_cell,
+        resources.rules.ares(),
+    );
     if units.len() < 2 {
         return false;
     }
@@ -223,22 +194,14 @@ pub(crate) fn toggle_formation_lock(
         return;
     };
     let sim = &rt.simulation;
-    let units = formation_units(
+    let ares = rt.resources.rules.ares();
+    let Some((locked, count)) = crate::sim::seat_formation::toggle_formation_lock(
         sim,
+        &sim.control_projection(),
         &current_objects,
-        heading_cell,
-        rt.resources.rules.ares(),
-    );
-    let ids: Vec<u64> = units.iter().map(|&(id, _)| id).collect();
-    let locks = &mut match_state.input.formation_locks;
-    locks.retain(|id| sim.entities().get(id).is_some());
-    let locked = if locks.is_one_formation(&ids) {
-        locks.unlock(&ids);
-        false
-    } else if units.len() >= 2 {
-        locks.lock(&units);
-        true
-    } else {
+        &mut match_state.input.formation_locks,
+        ares,
+    ) else {
         return;
     };
     crate::app::input::messages::post_formation_lock(
@@ -251,7 +214,7 @@ pub(crate) fn toggle_formation_lock(
         sfx_player,
         persistence,
         locked,
-        units.len(),
+        count,
     );
 }
 

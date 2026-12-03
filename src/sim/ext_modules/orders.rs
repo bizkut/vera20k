@@ -935,6 +935,27 @@ pub struct CommandLabel {
     pub value: Option<u8>,
 }
 
+/// Whether command-table row `kind` names a point in `target` (a `Cell`, an
+/// `Object` or either, `Any`): the `needs_point` flag of RFC 0002 section
+/// 15's `abilities{unit}` answer. `None` for row 15 and every command this
+/// engine does not run.
+pub fn row_target_takes_point(kind: i32) -> Option<bool> {
+    let (target, _, _) = command_spec(kind)?;
+    Some(matches!(
+        target,
+        TargetKindSpec::Cell | TargetKindSpec::Object | TargetKindSpec::Any
+    ))
+}
+
+impl CommandLabel {
+    /// [`row_target_takes_point`] on the type `ext_modules` re-exports, so
+    /// modules outside this private one (RFC 0002 section 15's abilities
+    /// owner) read the same table instead of a copy.
+    pub fn row_target_takes_point(kind: i32) -> Option<bool> {
+        row_target_takes_point(kind)
+    }
+}
+
 impl Simulation {
     /// `command` as the order table's row its house's player would send, the
     /// way `Commanded` reads it; `None` for a command no row expresses

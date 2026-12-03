@@ -86,18 +86,10 @@ pub(super) fn guard_factory_alive<'a>(
     id: u64,
     owner: InternedId,
 ) -> Option<(&'a GameEntity, &'a ObjectType, GuardKind)> {
-    let entity = sim.entities().get(id)?;
-    if entity.category() != EntityCategory::Structure
-        || !entity.is_alive()
-        || entity.death.is_dying()
-        || entity.lifecycle.in_limbo()
-        || !control.can_order_from(entity.owner(), owner)
-    {
-        return None;
-    }
-    let object = sim.interner().object_type(entity.type_ref(), rules)?;
-    let kind = factory_guard_kind(object)?;
-    Some((entity, object, kind))
+    // Admission is core's one owner; the Guard Kind is this panel's.
+    let (entity, object) =
+        crate::sim::seat_interface::guard_factory_alive(sim, control, rules, id, owner)?;
+    Some((entity, object, factory_guard_kind(object)?))
 }
 
 fn factory_guard_kind(object: &ObjectType) -> Option<GuardKind> {

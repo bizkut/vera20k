@@ -129,6 +129,27 @@ impl Simulation {
             cells,
         )
     }
+
+    /// The named-seat arm of [`Simulation::home_camera_coordinate`]: the same
+    /// Home7315A0 walk for `house`, not the session's current house.
+    pub fn home_camera_coordinate_for_house(
+        &self,
+        rules: &RuleSet,
+        cells: Option<&NativeCellQuery<'_>>,
+        house: crate::sim::intern::InternedId,
+    ) -> Option<[i32; 3]> {
+        home_camera_coordinate_for_house(
+            &self.substrate.entities,
+            &self.interner,
+            &self.production,
+            &self.session,
+            &self.houses,
+            self.map.resolved_terrain.as_ref(),
+            rules,
+            cells,
+            house,
+        )
+    }
 }
 
 /// Native Home7315A0 (Steam gamemd). The current
@@ -155,6 +176,23 @@ pub fn home_camera_coordinate(
     cells: Option<&NativeCellQuery<'_>>,
 ) -> Option<[i32; 3]> {
     let owner = session.current_house()?;
+    home_camera_coordinate_for_house(
+        entities, interner, production, session, houses, terrain, rules, cells, owner,
+    )
+}
+
+/// [`home_camera_coordinate`] for an explicit house: the named-seat arm.
+pub fn home_camera_coordinate_for_house(
+    entities: &EntityStore,
+    interner: &StringInterner,
+    production: &ProductionState,
+    session: &ScenarioSession,
+    houses: &Houses,
+    terrain: Option<&ResolvedTerrainGrid>,
+    rules: &RuleSet,
+    cells: Option<&NativeCellQuery<'_>>,
+    owner: crate::sim::intern::InternedId,
+) -> Option<[i32; 3]> {
     let house = houses.get(&owner)?;
     let mut preferred = NO_COORD;
     let mut fallback = NO_COORD;

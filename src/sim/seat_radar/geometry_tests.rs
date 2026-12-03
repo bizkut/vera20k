@@ -212,3 +212,9 @@ fn moved_from_playfield_matches_the_pre_move_client() {
         );
     }
 }
+
+/// Refactor-parity corpus runs for the `seat_interface_parity` suite.
+pub(super) fn parity_corpus() {
+    moved_projection_matches_the_pre_move_client_on_retail_maps();
+    moved_from_playfield_matches_the_pre_move_client();
+}

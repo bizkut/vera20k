@@ -643,3 +643,9 @@ pub fn saved_radar_fixture() -> SavedRadarEvents {
 #[cfg(all(test, tests_sim_p_s))]
 #[path = "events_tests.rs"]
 mod tests;
+
+/// The radar event part of the phase 5 `seat_interface_parity` suite.
+#[cfg(all(test, tests_sim_p_s))]
+pub(crate) fn parity_corpus() {
+    tests::parity_corpus();
+}

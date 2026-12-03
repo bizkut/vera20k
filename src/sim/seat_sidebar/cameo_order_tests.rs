@@ -759,3 +759,15 @@ fn a_lit_empty_record_survives_save_and_load() {
     loaded.set_frame(1001);
     assert!(loaded.empty_slot_flash_darkened(SidebarTab::Vehicle, 1));
 }
+
+/// The native cameo-order corpus for the `seat_interface_parity` suite.
+pub(super) fn parity_corpus() {
+    original_pair_matrix_covers_utf16_ties_flag_overlap_and_key_hierarchy();
+    original_cost_contexts_use_country_plant_and_free_unit_owners();
+    original_histories_preserve_survivors_and_reinsert_using_current_costs();
+    original_capacity_gate_and_duplicate_rejection_do_not_move_entries();
+    reconciliation_adds_before_pruning_and_retries_on_the_next_recheck();
+    native_tab_transitions_follow_add_cameo_and_recalculate();
+    original_super_recharge_input_keeps_reader_history_and_native_rounding();
+    original_complete_recalculate_preserves_order_and_adjusts_each_strip_scroll();
+}

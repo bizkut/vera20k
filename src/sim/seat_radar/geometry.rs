@@ -446,3 +446,9 @@ pub fn world_to_minimap_pixel(
 #[cfg(all(test, tests_sim_p_s))]
 #[path = "geometry_tests.rs"]
 mod tests;
+
+/// The radar geometry part of the phase 5 `seat_interface_parity` suite.
+#[cfg(all(test, tests_sim_p_s))]
+pub(crate) fn parity_corpus() {
+    tests::parity_corpus();
+}

@@ -530,6 +530,11 @@ message Observation {
   Score score = 4;
   // The player's panels, from the seat interface (RFC 0002 section 12).
   ObservationUI ui = 5;
+  // What the current selection can do now (RFC 0002 section 10), the union
+  // of the selected units' `abilities{unit}` answers with duplicates by
+  // command removed, in command-table row order. Absent for a whole-map
+  // reader, an observer and a replay.
+  repeated UnitAbility abilities = 6;
 }
 
 // The player's panels. Only the sidebar is built so far; the other section 12
@@ -646,6 +651,18 @@ message ResponseObservation {
   // message the API delivers between this server's connections; it is not a
   // simulation command, is never hashed, and a replay does not record it.
   repeated ChatMessage chat = 8;
+  // The taunts sent since this connection's previous observation: a seat's
+  // own and the ones sent to it, or every taunt for an observer. Like chat,
+  // a taunt is a network message, never a command, the hash or a replay.
+  repeated TauntMessage taunt = 9;
+}
+
+// One `ActionTaunt` another seat of this server sent.
+message TauntMessage {
+  // The sender's house.
+  uint32 player_id = 1;
+  // The Taunt1..8 number.
+  uint32 number = 2;
 }
 
 // A lockstep seat whose connection closed or whose step timed out. Its house

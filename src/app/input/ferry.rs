@@ -40,6 +40,7 @@ use crate::sim::command::Command;
 use crate::sim::components::DriveCoord;
 use crate::sim::game_entity::GameEntity;
 use crate::sim::intern::InternedId;
+use crate::sim::seat_input_modes::ferry_transport;
 use crate::sim::mission::MissionType;
 use crate::sim::movement::locomotor::MovementLayer;
 use crate::sim::occupancy::CellObjectMember;
@@ -651,31 +652,6 @@ fn on_the_way_aboard(sim: &Simulation, id: u64) -> bool {
     })
 }
 
-/// The live transport of a route: the owner's own controllable vehicle or
-/// aircraft of a type with `Passengers=`.
-fn ferry_transport<'a>(
-    sim: &'a Simulation,
-    control: &ControlProjection<'_>,
-    rules: &'a RuleSet,
-    id: u64,
-    owner: InternedId,
-) -> Option<(&'a GameEntity, &'a ObjectType)> {
-    let entity = sim.entities().get(id)?;
-    if !entity.is_alive()
-        || entity.death.is_dying()
-        || !control.can_order_from(entity.owner(), owner)
-        || !matches!(
-            entity.category(),
-            EntityCategory::Unit | EntityCategory::Aircraft
-        )
-        || entity.passenger_role().is_inside_transport()
-    {
-        return None;
-    }
-    let object = sim.interner().object_type(entity.type_ref(), rules)?;
-    (object.passengers > 0 && sim.local_techno_controllable_with(control, id, rules))
-        .then_some((entity, object))
-}
 
 /// The cell this crossing heads for: the one nearest the drop spot that holds
 /// nothing on the ground, is not `claimed`, lies clear of the pick-up circle,

@@ -508,7 +508,7 @@ pub(super) fn deploy_key_commands(
         entity.category() == EntityCategory::Structure
             && entity.passenger_role().occupants().count() > 0
     }) {
-        return deploy_key_command_with(sim, &control, rules, building.stable_id(), local_owner)
+        return crate::sim::seat_interface::deploy_key_command(sim, &control, rules, building.stable_id(), local_owner)
             .into_iter()
             .collect();
     }
@@ -529,16 +529,10 @@ pub(super) fn deploy_key_commands(
     selected
         .filter(|&id| {
             rules.is_none_or(|rules| {
-                (sim.local_techno_controllable_with(&control, id, rules)
-                    || sim.local_techno_is_active_with(&control, id, rules))
-                    && sim.can_deploy_slash_unload(id, rules)
-            }) && sim
-                .entities()
-                .get(id)
-                .is_some_and(|entity| !entity.berserk.is_active())
-                && !(mixed && deployed(id) == Some(true))
+                crate::sim::seat_interface::deploy_key_admits(sim, &control, rules, id)
+            }) && !(mixed && deployed(id) == Some(true))
         })
-        .filter_map(|id| deploy_key_command_with(sim, &control, rules, id, local_owner))
+        .filter_map(|id| crate::sim::seat_interface::deploy_key_command(sim, &control, rules, id, local_owner))
         .collect()
 }
 
@@ -579,63 +573,11 @@ pub(super) fn deploy_key_command(
     entity_id: u64,
     local_owner: Option<crate::sim::intern::InternedId>,
 ) -> Option<Command> {
-    deploy_key_command_with(
+    crate::sim::seat_interface::deploy_key_command(
         sim,
         &sim.control_projection(),
         rules,
         entity_id,
         local_owner,
     )
-}
-
-fn deploy_key_command_with(
-    sim: &crate::sim::world::Simulation,
-    control: &ControlProjection<'_>,
-    rules: Option<&crate::rules::ruleset::RuleSet>,
-    entity_id: u64,
-    local_owner: Option<crate::sim::intern::InternedId>,
-) -> Option<Command> {
-    let entity = sim.entities().get(entity_id)?;
-    let local_owner = if sim.session().has_custom_control_grants() {
-        if !control.can_order(entity.owner()) {
-            return None;
-        }
-        control.local_command_house()
-    } else {
-        local_owner
-    };
-    let obj = rules.and_then(|rules| sim.interner().object_type(entity.type_ref(), rules));
-    match entity.category() {
-        // Selection730B28..730B5E sends Event9 for an occupied Building.
-        // Its native receiver owns NULL setters and Unload; self-click keeps
-        // the separate MEGAMISSION/absorber admission in transport_orders.
-        EntityCategory::Structure => (!entity.passenger_role().occupants().is_empty()
-            && local_owner.is_none_or(|owner| control.can_order_from(entity.owner(), owner)))
-        .then_some(Command::DeployMcv { entity_id }),
-        EntityCategory::Infantry => Some(Command::ToggleInfantryDeploy { entity_id }),
-        // A unit in a tank bunker deploys out of it: its Unload's bunker arm
-        // (`0x0073D63B`) runs before the transport arm.
-        EntityCategory::Unit if entity.bunker.link().installed_in().is_some() => {
-            Some(Command::DeployMcv { entity_id })
-        }
-        // Unit D emits Event9 without a cargo-count test (`0x00730D15` →
-        // `0x006FFE00`); self-click keeps its separate loaded-only admission.
-        // Native controls: tools/spatial_oracle/ground_transport_deploy.json.
-        EntityCategory::Unit if obj.is_some_and(|object| object.passengers > 0) => {
-            Some(Command::DeployMcv { entity_id })
-        }
-        _ => {
-            // Aircraft and other deployers retain their existing routing.
-            crate::sim::seat_interface::unload_command_with(sim, control, entity, obj, local_owner)
-                .or_else(|| {
-                    let object = obj?;
-                    (crate::sim::seat_interface::is_simple_deploy_unit(entity, object)
-                        || object.deploys_into.is_some()
-                        || rules.is_some_and(|rules| {
-                            crate::sim::deploy::unit_fires_on_deploy(sim.interner(), entity, rules)
-                        }))
-                    .then_some(Command::DeployMcv { entity_id })
-                })
-        }
-    }
 }
