@@ -208,6 +208,24 @@ impl NativeRadarSurfaceGeometry {
         (packed.0 as i16, packed.1 as i16)
     }
 
+    /// The camera cell a radar click at `pixel` centres on: the signed inverse
+    /// then the live `RadarClass` input owner's viewport clamp
+    /// (`0x00653D7A..0x00653E66`). The windowed client's radar click and a
+    /// headless seat share this owner.
+    pub fn click_camera_cell(
+        self,
+        pixel: (i32, i32),
+        map_size: (i32, i32),
+        tactical_size: (i32, i32),
+    ) -> (u16, u16) {
+        let clamped = clamp_radar_click_cell(
+            self.surface_pixel_to_signed_cell(pixel),
+            map_size,
+            tactical_size,
+        );
+        (clamped.0 as u16, clamped.1 as u16)
+    }
+
     /// `FUN_006557F0 @ 0x006557F0`, relative to the generated primary
     /// surface. `TechnoClass+0x4A0 @ 0x0070D990` uses this exact current-world
     /// projection for its cached tracker coordinate.
@@ -291,6 +309,63 @@ impl NativeRadarSurfaceGeometry {
     pub const fn raw_size(self) -> (i32, i32) {
         (self.raw_width, self.raw_height)
     }
+}
+
+/// The signed-word clamp in the live `RadarClass` input owner
+/// `0x00653D7A..0x00653E66`.
+///
+/// The four corrections deliberately are not collapsed to `clamp`: native
+/// adjusts both packed cell words by the complete delta, in this exact order,
+/// and each write wraps as i16 before the next signed comparison. Shared by
+/// the windowed radar click and a headless seat's minimap camera move.
+pub fn clamp_radar_click_cell(
+    cell: (i16, i16),
+    map_size: (i32, i32),
+    tactical_size: (i32, i32),
+) -> (i16, i16) {
+    let horizontal_cells = tactical_size.0 / 60;
+    let horizontal_half = horizontal_cells.wrapping_add(2) / 2;
+    let difference_limit = map_size.0.wrapping_sub(horizontal_half).wrapping_sub(1);
+    let vertical_cells = tactical_size.1 / 60;
+    let minimum_sum = vertical_cells.wrapping_add(map_size.0).wrapping_add(1);
+    let maximum_sum = map_size
+        .1
+        .wrapping_mul(2)
+        .wrapping_sub(vertical_cells)
+        .wrapping_add(map_size.0)
+        .wrapping_sub(1);
+    let (mut x, mut y) = cell;
+
+    let y_minus_x = i32::from(y).wrapping_sub(i32::from(x));
+    if y_minus_x > difference_limit {
+        let delta = y_minus_x.wrapping_sub(difference_limit) as i16;
+        y = y.wrapping_sub(delta);
+        x = x.wrapping_add(delta);
+    }
+
+    let x_minus_y = i32::from(x).wrapping_sub(i32::from(y));
+    if x_minus_y > difference_limit.wrapping_sub(1) {
+        let delta = x_minus_y.wrapping_sub(difference_limit).wrapping_add(1) as i16;
+        y = y.wrapping_add(delta);
+        x = x.wrapping_sub(delta);
+    }
+
+    let sum = i32::from(x).wrapping_add(i32::from(y));
+    if sum < minimum_sum {
+        let delta = minimum_sum
+            .wrapping_sub(i32::from(y))
+            .wrapping_sub(i32::from(x)) as i16;
+        x = x.wrapping_add(delta);
+        y = y.wrapping_add(delta);
+    }
+
+    let sum = i32::from(x).wrapping_add(i32::from(y));
+    if sum > maximum_sum {
+        let delta = sum.wrapping_sub(maximum_sum) as i16;
+        x = x.wrapping_sub(delta);
+        y = y.wrapping_sub(delta);
+    }
+    (x, y)
 }
 
 fn native_aspect_fit(raw_width: i32, raw_height: i32) -> (f32, i32, i32) {

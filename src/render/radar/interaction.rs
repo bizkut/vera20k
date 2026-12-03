@@ -29,62 +29,6 @@ pub(crate) struct NativeRadarInputTarget {
     pub(crate) tracker_hit: Option<u64>,
 }
 
-/// The signed-word clamp in the live RadarClass input owner
-/// `0x00653D7A..0x00653E66`.
-///
-/// The four corrections deliberately are not collapsed to `clamp`: native
-/// adjusts both packed cell words by the complete delta, in this exact order,
-/// and each write wraps as i16 before the next signed comparison.
-fn clamp_native_radar_click_cell(
-    cell: (i16, i16),
-    map_size: (i32, i32),
-    tactical_size: (i32, i32),
-) -> (i16, i16) {
-    let horizontal_cells = tactical_size.0 / 60;
-    let horizontal_half = horizontal_cells.wrapping_add(2) / 2;
-    let difference_limit = map_size.0.wrapping_sub(horizontal_half).wrapping_sub(1);
-    let vertical_cells = tactical_size.1 / 60;
-    let minimum_sum = vertical_cells.wrapping_add(map_size.0).wrapping_add(1);
-    let maximum_sum = map_size
-        .1
-        .wrapping_mul(2)
-        .wrapping_sub(vertical_cells)
-        .wrapping_add(map_size.0)
-        .wrapping_sub(1);
-    let (mut x, mut y) = cell;
-
-    let y_minus_x = i32::from(y).wrapping_sub(i32::from(x));
-    if y_minus_x > difference_limit {
-        let delta = y_minus_x.wrapping_sub(difference_limit) as i16;
-        y = y.wrapping_sub(delta);
-        x = x.wrapping_add(delta);
-    }
-
-    let x_minus_y = i32::from(x).wrapping_sub(i32::from(y));
-    if x_minus_y > difference_limit.wrapping_sub(1) {
-        let delta = x_minus_y.wrapping_sub(difference_limit).wrapping_add(1) as i16;
-        y = y.wrapping_add(delta);
-        x = x.wrapping_sub(delta);
-    }
-
-    let sum = i32::from(x).wrapping_add(i32::from(y));
-    if sum < minimum_sum {
-        let delta = minimum_sum
-            .wrapping_sub(i32::from(y))
-            .wrapping_sub(i32::from(x)) as i16;
-        x = x.wrapping_add(delta);
-        y = y.wrapping_add(delta);
-    }
-
-    let sum = i32::from(x).wrapping_add(i32::from(y));
-    if sum > maximum_sum {
-        let delta = sum.wrapping_sub(maximum_sum) as i16;
-        x = x.wrapping_sub(delta);
-        y = y.wrapping_sub(delta);
-    }
-    (x, y)
-}
-
 fn signed_tracker_or_inverse_cell(
     surface: NativeRadarSurfaceGeometry,
     pixel: (i32, i32),
@@ -167,30 +111,23 @@ fn tracker_object_signed_cell(
     Some((stable_id, cell))
 }
 
-fn native_camera_cell_from_signed(
-    signed: (i16, i16),
-    map_size: (i32, i32),
-    tactical_size: (i32, i32),
-) -> (u16, u16) {
-    let clamped = clamp_native_radar_click_cell(signed, map_size, tactical_size);
-    (clamped.0 as u16, clamped.1 as u16)
-}
-
 fn native_camera_target_from_signed(
     signed: (i16, i16),
     map_size: (i32, i32),
     tactical_size: (i32, i32),
     terrain: &crate::map::resolved_terrain::ResolvedTerrainGrid,
 ) -> Option<NativeRadarCameraTarget> {
-    let (rx, ry) = native_camera_cell_from_signed(signed, map_size, tactical_size);
-    let cell = terrain.cell(rx, ry)?;
-    // `CellClass::Get_Center_Coords @ 0x00480A30` reads the cell object's
-    // signed packed coordinate, forms X/Y at subcell (128,128), and asks
-    // `0x0047B3A0` for ground Z. It does not add bridge-deck height.
-    let point = crate::sim::cell_rect::CellRef::Real(cell).center_coordinate()?;
+    // The clamped cell and its `Get_Center_Coords` centre are one core owner
+    // the windowed client and a headless seat share (RFC 0002 section 11).
+    let (cell, [x, y, z]) = crate::sim::seat_spatial::radar_click_camera_target(
+        signed,
+        map_size,
+        tactical_size,
+        terrain,
+    )?;
     Some(NativeRadarCameraTarget {
-        cell: (cell.rx, cell.ry),
-        world_leptons: (point.x, point.y, point.z),
+        cell,
+        world_leptons: (x, y, z),
         tracker_hit: None,
     })
 }
@@ -454,7 +391,7 @@ impl MinimapRenderer {
 #[cfg(all(test, tests_render_a_r))]
 mod tests {
     use super::*;
-    use crate::sim::seat_radar::geometry::NativeRadarSurfaceGeometry;
+    use crate::sim::seat_radar::geometry::{NativeRadarSurfaceGeometry, clamp_radar_click_cell};
     use crate::render::radar::tracker::RetainedRadarTracker;
     use crate::sim::seat_radar::visibility::{
         RadarMobileVisibilityFacts, RadarObjectUpdate, RadarRegistrationVisibilityFacts,
@@ -489,44 +426,6 @@ mod tests {
             local_front: false,
             surface_edge: None,
         }
-    }
-
-    #[test]
-    fn native_click_clamp_preserves_signed_words_and_strict_branch_equality() {
-        let map = (100, 100);
-        let tactical = (632, 570);
-        assert_eq!(
-            clamp_native_radar_click_cell((50, 143), map, tactical),
-            (50, 143)
-        );
-        assert_eq!(
-            clamp_native_radar_click_cell((50, 144), map, tactical),
-            (51, 143)
-        );
-        assert_eq!(
-            clamp_native_radar_click_cell((142, 50), map, tactical),
-            (142, 50)
-        );
-        assert_eq!(
-            clamp_native_radar_click_cell((143, 50), map, tactical),
-            (142, 51)
-        );
-        assert_eq!(
-            clamp_native_radar_click_cell((55, 55), map, tactical),
-            (55, 55)
-        );
-        assert_eq!(
-            clamp_native_radar_click_cell((54, 55), map, tactical),
-            (55, 56)
-        );
-        assert_eq!(
-            clamp_native_radar_click_cell((145, 145), map, tactical),
-            (145, 145)
-        );
-        assert_eq!(
-            clamp_native_radar_click_cell((145, 146), map, tactical),
-            (144, 145)
-        );
     }
 
     #[test]
@@ -807,7 +706,7 @@ mod tests {
         let signed = signed_tracker_or_inverse_cell(surface, pixel, None);
         assert_eq!(signed, (-4, 25));
         assert_eq!(
-            clamp_native_radar_click_cell(signed, (100, 100), (632, 570)),
+            clamp_radar_click_cell(signed, (100, 100), (632, 570)),
             (85, 114)
         );
     }
@@ -867,7 +766,7 @@ mod tests {
                 let signed = signed_tracker_or_inverse_cell(surface, pixel, None);
                 (
                     signed,
-                    clamp_native_radar_click_cell(signed, (100, 100), (632, 570)),
+                    clamp_radar_click_cell(signed, (100, 100), (632, 570)),
                 )
             });
             assert_eq!(cells, expected);

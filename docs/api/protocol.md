@@ -1,7 +1,7 @@
 # Machine API protocol
 
 How a program plays VERA20k without the window: the wire, the roles, the match's statuses and
-every request of protocol version 0.16. The design and its later phases are
+every request of protocol version 0.17. The design and its later phases are
 [RFC 0002](../rfcs/0002-machine-api-and-rl-environment.md); the messages are
 [`api/proto/vera20k_api/api.proto`](../../api/proto/vera20k_api/api.proto) and
 [`raw.proto`](../../api/proto/vera20k_api/raw.proto), whose comments describe each field. A
@@ -296,7 +296,7 @@ know. A value the seat may not read is absent, never guessed.
 | Part | Contents |
 | --- | --- |
 | `player_common` | The seat's house: credits, power, tech level, country, side, color, score counters |
-| `raw_data.player` | Its sidebar: production by factory kind, build options, ready buildings, superweapons, the timers its screen lists, its stance toward each house, counts; its camera origin and viewport |
+| `raw_data.player` | Its sidebar: production by factory kind, build options, ready buildings, superweapons, the timers its screen lists, its stance toward each house, counts; its camera origin, viewport, revision and layer sizes |
 | `raw_data.units` | Every object the seat can read, by tag. Another house's object only in sight, with the fields its screen shows (type, owner, health, position, building state; a disguise as worn). Own objects have every field, also inside a transport or a factory: an own object off the map has no `pos` and takes no orders |
 | `raw_data.map_state` | Grids in the cell frame of `start_raw`: shroud and sight, and ore, gems, overlay, obstruction, radiation and crates on cells in sight |
 | `raw_data.snapshots` | Under Fog of War, the buildings the seat remembers |
@@ -388,8 +388,39 @@ action reads the moved camera. The point is clamped to the map's scroll bounds e
 client's `Tactical::ClampViewCenter 0x006D8640` clamps: a point off the map lands on the bound,
 it is never refused. `PlayerRaw.camera` reports the battlefield's top-left in world pixels and
 its size (the stock 1024 × 768 layout gives 856 × 736) for a live seat with a house; a
-whole-map reader, an observer and a replay have none. The spatial minimap form, the camera
-revision and the feature-layer tensors are phase 6.
+whole-map reader, an observer and a replay have none.
+
+`PlayerRaw.camera.revision` is the seat's camera revision (RFC 0002 section 11). It starts at 0
+and counts every committed change of the camera position or viewport — a `camera_move`, a
+camera key, a follow step, a clamp after the map's bounds change — and the same value again is
+not a change. A move the bounds clamp is committed once: pushing against the edge counts
+nothing. The revision is monotonic per seat across a restart and a quick load, which restore the
+camera one move past the revision the seat had. It is interface state and is never hashed, replayed or exchanged. `camera`
+carries it beside `x`, `y`, `width` and `height` (the viewport in tactical pixels at zoom 1)
+and the seat's requested `screen_width`/`screen_height` and `minimap_width`/`minimap_height`
+layer sizes. A spatial action will name the revision it was aimed with in
+`Action.camera_revision` and be refused as stale when the camera has moved since; an absent or
+0 stamp names no revision, and a non-spatial action ignores the stamp. The spatial actions
+themselves, the minimap camera form and the feature-layer tensors remain later chains.
+
+### The spatial setup
+
+`RequestJoinGame.interface.spatial` (`SpatialCameraSetup`) chooses the seat's feature-layer
+grid (RFC 0002 section 11): the screen `(W, H)` and minimap resolution in layer pixels, and the
+viewport in tactical pixels the screen layers cover. Every field is optional: an absent pair
+keeps the stock value — 64 × 64 screen and minimap layers over the 856 × 736 tactical
+battlefield — and the viewport becomes the seat camera's `CameraView` (the stock frame corner
+and zoom 1), so clamping and the screen-scoped selection stage use it. A zero dimension, a pair
+given one side only, or a dimension above 4096 refuses the join with
+`ResponseJoinGame.error = INVALID_INTERFACE` before the seat changes. The option is per seat and
+fixed by its join; a restart carries it with the seat, like `raw_affects_selection`.
+
+A bin `(i, j)` of a screen layer covers the half-open
+`[j·vw/W, (j+1)·vw/W) × [i·vh/H, (i+1)·vh/H)` rectangle of the viewport and samples its centre,
+through the game's own `screen_to_cell_tactical_inverse` (`0x006D6590`). A minimap layer pixel
+is resampled onto the radar's generated primary surface and names its cell through
+`RenderCellPixel 0x00655CB8`, with the radar click's viewport clamp for a camera move. The
+mapping owner is `sim::seat_spatial`; it computes no layer.
 
 `camera` is the remaining keyboard camera commands on the seat's own camera (RFC 0002
 section 10, `ActionUI`): `KIND_CENTER_BASE` (the house's `Get_Base_Or_Starting_Coord
@@ -456,7 +487,8 @@ A seat that joins with `InterfaceOptions.raw_affects_selection` has the admitted
 last raw order in a batch that names units become its own selection, as if the player had boxed them. Without the
 option raw orders leave selection alone. The option is per seat and is fixed by its join. Like a
 selection action it changes only that seat's selection owner, never the shared local byte or a
-command list.
+command list. `InterfaceOptions.spatial` is the seat's spatial grid and viewport (see
+[the spatial setup](#the-spatial-setup)).
 
 `smart` is a context click for an explicit list of seat-owned unit tags. Its target is exactly
 one cell or unit tag, and `modifiers` carries the Ctrl, Shift and Alt key states. The same inputs
@@ -644,7 +676,13 @@ recording (E12) is not built.
 
 Field numbers and enum values never change meaning. A later version adds fields, enum values and
 request kinds; the numbers of the kinds the RFC plans are reserved in `Request` and `Response`
-now. A server answers a kind it does not know with `Response.error`. Version 0.16 completes RFC 0002 section 10's `ActionUI` mapping (protocol 0.16): `camera`
+now. A server answers a kind it does not know with `Response.error`. Version 0.17 adds the RFC 0002
+section 11 spatial metadata: `RequestJoinGame.interface.spatial` (`SpatialCameraSetup`: screen and
+minimap layer sizes and the tactical viewport), `PlayerRaw.camera.revision` with the screen and
+minimap sizes, and `Action.camera_revision`, the stamp a spatial action names its observation's
+camera revision with. The projection owner (`sim::seat_spatial`) maps screen bins and minimap
+pixels to cells and carries the radar click's camera centring; the feature layers and spatial
+actions themselves remain later chains. Version 0.16 completes RFC 0002 section 10's `ActionUI` mapping (protocol 0.16): `camera`
 (`ActionCamera`: center base, center view, bookmark set/recall, radar event, follow, held
 scroll), `ui_mode` (`ActionUiMode`: Formation Line, Formation Lock, Ferry, Guard Zone),
 `delete_marked`, `fire_tactical_sw`, `auto_load`, `taunt`, `ActionToggleMode.MODE_BEACON`,

@@ -368,10 +368,28 @@ class RequestJoinGame(_message.Message):
     def __init__(self, seat_token: _Optional[str] = ..., interface: _Optional[_Union[InterfaceOptions, _Mapping]] = ...) -> None: ...
 
 class InterfaceOptions(_message.Message):
-    __slots__ = ("raw_affects_selection",)
+    __slots__ = ("raw_affects_selection", "spatial")
     RAW_AFFECTS_SELECTION_FIELD_NUMBER: _ClassVar[int]
+    SPATIAL_FIELD_NUMBER: _ClassVar[int]
     raw_affects_selection: bool
-    def __init__(self, raw_affects_selection: _Optional[bool] = ...) -> None: ...
+    spatial: SpatialCameraSetup
+    def __init__(self, raw_affects_selection: _Optional[bool] = ..., spatial: _Optional[_Union[SpatialCameraSetup, _Mapping]] = ...) -> None: ...
+
+class SpatialCameraSetup(_message.Message):
+    __slots__ = ("screen_width", "screen_height", "minimap_width", "minimap_height", "viewport_width", "viewport_height")
+    SCREEN_WIDTH_FIELD_NUMBER: _ClassVar[int]
+    SCREEN_HEIGHT_FIELD_NUMBER: _ClassVar[int]
+    MINIMAP_WIDTH_FIELD_NUMBER: _ClassVar[int]
+    MINIMAP_HEIGHT_FIELD_NUMBER: _ClassVar[int]
+    VIEWPORT_WIDTH_FIELD_NUMBER: _ClassVar[int]
+    VIEWPORT_HEIGHT_FIELD_NUMBER: _ClassVar[int]
+    screen_width: int
+    screen_height: int
+    minimap_width: int
+    minimap_height: int
+    viewport_width: int
+    viewport_height: int
+    def __init__(self, screen_width: _Optional[int] = ..., screen_height: _Optional[int] = ..., minimap_width: _Optional[int] = ..., minimap_height: _Optional[int] = ..., viewport_width: _Optional[int] = ..., viewport_height: _Optional[int] = ...) -> None: ...
 
 class ResponseJoinGame(_message.Message):
     __slots__ = ("error", "error_details", "player_id", "observer")
@@ -382,11 +400,13 @@ class ResponseJoinGame(_message.Message):
         SEAT_TAKEN: _ClassVar[ResponseJoinGame.Error]
         ALREADY_JOINED: _ClassVar[ResponseJoinGame.Error]
         TOO_MANY_OBSERVERS: _ClassVar[ResponseJoinGame.Error]
+        INVALID_INTERFACE: _ClassVar[ResponseJoinGame.Error]
     ERROR_UNSPECIFIED: ResponseJoinGame.Error
     INVALID_SEAT_TOKEN: ResponseJoinGame.Error
     SEAT_TAKEN: ResponseJoinGame.Error
     ALREADY_JOINED: ResponseJoinGame.Error
     TOO_MANY_OBSERVERS: ResponseJoinGame.Error
+    INVALID_INTERFACE: ResponseJoinGame.Error
     ERROR_FIELD_NUMBER: _ClassVar[int]
     ERROR_DETAILS_FIELD_NUMBER: _ClassVar[int]
     PLAYER_ID_FIELD_NUMBER: _ClassVar[int]

@@ -218,3 +218,27 @@ pub(super) fn parity_corpus() {
     moved_projection_matches_the_pre_move_client_on_retail_maps();
     moved_from_playfield_matches_the_pre_move_client();
 }
+
+/// The live `RadarClass` input owner's camera-branch clamp
+/// (`0x00653D7A..0x00653E66`), moved from `render/radar/interaction.rs`: the
+/// four corrections are signed-word deltas applied in this order, and each
+/// branch is strict.
+#[test]
+fn radar_click_clamp_preserves_signed_words_and_strict_branch_equality() {
+    let map = (100, 100);
+    let tactical = (632, 570);
+    assert_eq!(clamp_radar_click_cell((50, 143), map, tactical), (50, 143));
+    assert_eq!(clamp_radar_click_cell((50, 144), map, tactical), (51, 143));
+    assert_eq!(clamp_radar_click_cell((142, 50), map, tactical), (142, 50));
+    assert_eq!(clamp_radar_click_cell((143, 50), map, tactical), (142, 51));
+    assert_eq!(clamp_radar_click_cell((55, 55), map, tactical), (55, 55));
+    assert_eq!(clamp_radar_click_cell((54, 55), map, tactical), (55, 56));
+    assert_eq!(
+        clamp_radar_click_cell((145, 145), map, tactical),
+        (145, 145)
+    );
+    assert_eq!(
+        clamp_radar_click_cell((145, 146), map, tactical),
+        (144, 145)
+    );
+}

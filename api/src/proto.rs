@@ -292,7 +292,11 @@ pub struct PlayerRaw {
 }
 /// A seat's camera viewport. The stage is the original's tactical projection:
 /// `x`/`y` are the world point at the battlefield's top-left corner and
-/// `width`/`height` its size, both in world pixels at zoom 1.
+/// `width`/`height` its size, both in world pixels at zoom 1 (the viewport in
+/// tactical pixels). `revision` is the seat's camera revision (RFC 0002
+/// section 11): it changes whenever the camera position or viewport changes,
+/// and a spatial action names the revision it was aimed with. The screen and
+/// minimap sizes are the seat's requested layer grid.
 #[derive(Clone, Copy, PartialEq, ::prost::Message)]
 pub struct Camera {
     #[prost(float, tag = "1")]
@@ -303,6 +307,16 @@ pub struct Camera {
     pub width: u32,
     #[prost(uint32, tag = "4")]
     pub height: u32,
+    #[prost(uint64, tag = "5")]
+    pub revision: u64,
+    #[prost(uint32, tag = "6")]
+    pub screen_width: u32,
+    #[prost(uint32, tag = "7")]
+    pub screen_height: u32,
+    #[prost(uint32, tag = "8")]
+    pub minimap_width: u32,
+    #[prost(uint32, tag = "9")]
+    pub minimap_height: u32,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct CategoryCount {
@@ -729,6 +743,12 @@ pub struct Action {
     /// Chosen by the client and echoed in every result.
     #[prost(uint32, tag = "1")]
     pub action_id: u32,
+    /// The camera revision this action was aimed with (RFC 0002 section 11).
+    /// Absent or 0: the action names no revision. A spatial action stamped with
+    /// a revision the seat's camera has moved past is refused as stale; a
+    /// non-spatial action ignores the stamp.
+    #[prost(uint64, tag = "22")]
+    pub camera_revision: u64,
     #[prost(
         oneof = "action::Action",
         tags = "2, 3, 4, 5, 6, 10, 11, 9, 12, 13, 14, 15, 8, 16, 17, 18, 19, 20, 21"
@@ -3129,8 +3149,8 @@ pub struct RequestJoinGame {
     pub interface: ::core::option::Option<InterfaceOptions>,
 }
 /// What a joining seat's interface does (RFC 0002 sections 10 and 11). The
-/// spatial, feature-layer and UI interfaces remain later chains; only the
-/// seating option the phase 5 raw interface needs is here.
+/// feature-layer and UI interfaces remain later chains; only the seating
+/// options the raw and spatial interfaces need are here.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct InterfaceOptions {
     /// With this on, the admitted units of a raw order become the seat's
@@ -3138,6 +3158,33 @@ pub struct InterfaceOptions {
     /// boxed them (RFC 0002 section 8, "Selection").
     #[prost(bool, tag = "1")]
     pub raw_affects_selection: bool,
+    /// The seat's spatial layer grid and tactical viewport (RFC 0002 section
+    /// 11). Absent: the stock setup. A join with a refused setup is answered
+    /// INVALID_INTERFACE.
+    #[prost(message, optional, tag = "2")]
+    pub spatial: ::core::option::Option<SpatialCameraSetup>,
+}
+/// A seat's spatial layer grid (RFC 0002 section 11). Each dimension is in
+/// layer pixels; the viewport is in tactical pixels. A field left out keeps
+/// the stock value: 64 × 64 screen and minimap layers over the stock
+/// 856 × 736 tactical viewport. A pair given one side only, a zero dimension,
+/// or one larger than 4096 is refused at join.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SpatialCameraSetup {
+    #[prost(uint32, optional, tag = "1")]
+    pub screen_width: ::core::option::Option<u32>,
+    #[prost(uint32, optional, tag = "2")]
+    pub screen_height: ::core::option::Option<u32>,
+    #[prost(uint32, optional, tag = "3")]
+    pub minimap_width: ::core::option::Option<u32>,
+    #[prost(uint32, optional, tag = "4")]
+    pub minimap_height: ::core::option::Option<u32>,
+    /// The part of the tactical projection the screen layers cover; this is
+    /// the seat camera's viewport.
+    #[prost(uint32, optional, tag = "5")]
+    pub viewport_width: ::core::option::Option<u32>,
+    #[prost(uint32, optional, tag = "6")]
+    pub viewport_height: ::core::option::Option<u32>,
 }
 /// A lockstep match starts when every participant has joined. A join before
 /// that is answered once the last one has joined.
@@ -3179,6 +3226,9 @@ pub mod response_join_game {
         AlreadyJoined = 3,
         /// The match has as many observers as it admits.
         TooManyObservers = 4,
+        /// The seat's `InterfaceOptions.spatial` names a zero, incomplete or
+        /// absurd dimension.
+        InvalidInterface = 5,
     }
     impl Error {
         /// String value of the enum field names used in the ProtoBuf definition.
@@ -3192,6 +3242,7 @@ pub mod response_join_game {
                 Self::SeatTaken => "SEAT_TAKEN",
                 Self::AlreadyJoined => "ALREADY_JOINED",
                 Self::TooManyObservers => "TOO_MANY_OBSERVERS",
+                Self::InvalidInterface => "INVALID_INTERFACE",
             }
         }
         /// Creates an enum from field names used in the ProtoBuf definition.
@@ -3202,6 +3253,7 @@ pub mod response_join_game {
                 "SEAT_TAKEN" => Some(Self::SeatTaken),
                 "ALREADY_JOINED" => Some(Self::AlreadyJoined),
                 "TOO_MANY_OBSERVERS" => Some(Self::TooManyObservers),
+                "INVALID_INTERFACE" => Some(Self::InvalidInterface),
                 _ => None,
             }
         }
