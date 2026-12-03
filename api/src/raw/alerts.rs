@@ -87,7 +87,7 @@ pub(crate) struct RadarGeometryCache {
 }
 
 impl RadarGeometryCache {
-    fn geometry(&mut self, sim: &Simulation) -> Option<NativeRadarSurfaceGeometry> {
+    pub(crate) fn geometry(&mut self, sim: &Simulation) -> Option<NativeRadarSurfaceGeometry> {
         let revision = sim.playfield_revision();
         if self.revision != Some(revision) {
             self.revision = Some(revision);

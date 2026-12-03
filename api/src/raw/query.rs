@@ -36,6 +36,8 @@ pub(crate) fn query(
     let house = sim.houses().order().get(seat as usize).copied();
     // The request's `threat` work: candidates summed over its queries.
     let mut threat_budget = MAX_THREAT_PAIRS;
+    // The generated radar surface is map-level: build it once per request.
+    let mut radar_geometry = super::alerts::RadarGeometryCache::default();
     let results = request
         .queries
         .iter()
@@ -61,7 +63,9 @@ pub(crate) fn query(
                 Some(proto::query::Query::SuperweaponTarget(target)) => {
                     superweapon_target_answer(sim, rules, &view, house, target)
                 }
-                Some(proto::query::Query::Radar(radar)) => radar_answer(sim, radar),
+                Some(proto::query::Query::Radar(radar)) => {
+                    radar_answer(radar_geometry.geometry(sim), radar)
+                }
                 Some(proto::query::Query::Threat(threat)) => {
                     let Some(left) = threat_budget.checked_sub(threat.candidate_tags.len()) else {
                         return unknown(TOO_MANY_PAIRS);
@@ -97,16 +101,11 @@ fn unknown(reason: &str) -> proto::QueryResult {
 /// The generated primary radar surface's cell ↔ pixel projection (RFC 0002
 /// section 11, moved to `sim::seat_radar`): geometry only, no object and no
 /// visibility, and it changes no state.
-fn radar_answer(sim: &Simulation, query: &proto::QueryRadar) -> proto::QueryResult {
-    let Some(surface) =
-        sim.resolved_terrain()
-            .zip(sim.playfield_bounds())
-            .and_then(|(terrain, bounds)| {
-                vera20k_core::sim::seat_radar::geometry::NativeRadarSurfaceGeometry::from_playfield(
-                    terrain, bounds,
-                )
-            })
-    else {
+fn radar_answer(
+    surface: Option<vera20k_core::sim::seat_radar::geometry::NativeRadarSurfaceGeometry>,
+    query: &proto::QueryRadar,
+) -> proto::QueryResult {
+    let Some(surface) = surface else {
         return unknown(UNKNOWN_RADAR);
     };
     let (generated_width, generated_height) = surface.generated_size();
@@ -125,7 +124,10 @@ fn radar_answer(sim: &Simulation, query: &proto::QueryRadar) -> proto::QueryResu
     };
     match query.ask.as_ref() {
         Some(proto::query_radar::Ask::Cell(cell)) => {
-            let (x, y) = surface.cell_to_surface_pixel((cell.x as u16, cell.y as u16));
+            let (Ok(x), Ok(y)) = (u16::try_from(cell.x), u16::try_from(cell.y)) else {
+                return unknown(UNKNOWN_CELL);
+            };
+            let (x, y) = surface.cell_to_surface_pixel((x, y));
             result.mapped = Some(proto::radar_result::Mapped::Pixel(proto::RadarPoint {
                 x,
                 y,
@@ -1024,6 +1026,14 @@ mod tests {
                         })),
                     })),
                 },
+                proto::Query {
+                    query: Some(proto::query::Query::Radar(proto::QueryRadar {
+                        ask: Some(proto::query_radar::Ask::Cell(proto::CellPoint {
+                            x: 70_000,
+                            y: u32::from(cell.1),
+                        })),
+                    })),
+                },
             ]);
             let response = query(&scenario, 0, &request);
             let (generated_width, generated_height) = geometry.generated_size();
@@ -1068,6 +1078,16 @@ mod tests {
                     x: i32::from(signed_x),
                     y: i32::from(signed_y),
                 }))
+            );
+            assert_eq!(
+                response
+                    .results
+                    .get(2)
+                    .and_then(|result| result.result.clone()),
+                Some(proto::query_result::Result::Unknown(
+                    super::UNKNOWN_CELL.to_owned()
+                )),
+                "a cell past u16 is unknown, never wrapped onto another cell"
             );
             assert_eq!(sim.state_hash(), before, "the query changes nothing");
         });

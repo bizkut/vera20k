@@ -117,3 +117,40 @@ fn draw_line(
         }
     }
 }
+
+#[cfg(all(test, tests_render_a_r))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_native_drawing_types_have_outline_colors() {
+        let white = ([255, 255, 255, 255], [128, 128, 128, 255]);
+        let yellow = ([255, 255, 0, 255], [128, 128, 0, 255]);
+        let cyan = ([0, 255, 255, 255], [0, 128, 128, 255]);
+        for (event_type, colors) in [
+            (RadarEventType::Combat, white),
+            (RadarEventType::Noncombat, yellow),
+            (RadarEventType::Dropzone, yellow),
+            (RadarEventType::BaseUnderAttack, white),
+            (RadarEventType::HarvesterUnderAttack, white),
+            (RadarEventType::EnemyObjectSensed, cyan),
+            (RadarEventType::BeaconPlaced, yellow),
+            (RadarEventType::ConstructionComplete, yellow),
+        ] {
+            assert_eq!(outline_colors(event_type), Some(colors));
+        }
+        for event_type in [
+            RadarEventType::UnitReady,
+            RadarEventType::UnitLost,
+            RadarEventType::UnitRepaired,
+            RadarEventType::SpyInfiltration,
+            RadarEventType::BuildingCaptured,
+            RadarEventType::ImpactSilent,
+            RadarEventType::BridgeRepaired,
+            RadarEventType::StructureAbandoned,
+            RadarEventType::AllyUnderAttack,
+        ] {
+            assert_eq!(outline_colors(event_type), None);
+        }
+    }
+}
