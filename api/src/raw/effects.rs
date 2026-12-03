@@ -14,7 +14,7 @@
 
 use vera20k_core::headless_scenario::HeadlessScenario;
 use vera20k_core::map::resolved_terrain::ResolvedTerrainGrid;
-use vera20k_core::sim::combat::splash_cells;
+use vera20k_core::sim::combat::area_damage_cells;
 use vera20k_core::sim::ext_modules::client_reads::{self, ClientView};
 use vera20k_core::sim::ext_modules::house_ref;
 use vera20k_core::sim::intern::InternedId;
@@ -287,13 +287,40 @@ fn area_effect(
     }
 }
 
+/// The cells a nuclear strike covers from `center`: the damage owner's own
+/// `area_damage_cells` walk for the warhead's `CellSpread`, so a stock game
+/// and an Ares game paint what `Apply_area_damage` damages (band 11 and wider
+/// bands differ under Ares). Off-map cells are dropped.
+fn nuclear_area_cells(
+    center: (u16, u16),
+    cell_spread: f64,
+    ares: bool,
+    on_map: &impl Fn(u16, u16) -> bool,
+) -> Vec<(u16, u16)> {
+    let offset = |value: u16, delta: i16| -> Option<u16> {
+        i32::from(value)
+            .checked_add(i32::from(delta))?
+            .try_into()
+            .ok()
+    };
+    area_damage_cells(cell_spread, ares)
+        .filter_map(|(dx, dy)| {
+            let (Some(rx), Some(ry)) = (offset(center.0, dx), offset(center.1, dy)) else {
+                return None;
+            };
+            on_map(rx, ry).then_some((rx, ry))
+        })
+        .collect()
+}
+
 /// The cells an effect covers for the spatial `effects` layer, using the
 /// same sim owner that decides its area: gap cover carries its cells, a
 /// radiation site the square its own field level is positive in
 /// (`RadiationState::cell_level` over the site's spread), a nuclear strike
-/// the warhead's `Apply_area_damage` splash cells (`splash_cells`), and every
-/// other effect only its centre cell (no owner area shape). Off-map cells are
-/// dropped.
+/// the warhead's damage area (`area_damage_cells`, the same owner
+/// `Apply_area_damage` walks, Ares band 11 and wider bands included), and
+/// every other effect only its centre cell (no owner area shape). Off-map
+/// cells are dropped.
 pub(crate) fn effect_area_cells(
     scenario: &HeadlessScenario,
     effect: &proto::Effect,
@@ -363,15 +390,7 @@ pub(crate) fn effect_area_cells(
                 if !warhead.nuke_maker {
                     continue;
                 }
-                for (dx, dy) in splash_cells(warhead.cell_spread_f64) {
-                    let (Some(rx), Some(ry)) = (offset(center.0, *dx), offset(center.1, *dy))
-                    else {
-                        continue;
-                    };
-                    if on_map(rx, ry) {
-                        cells.push((rx, ry));
-                    }
-                }
+                cells = nuclear_area_cells(center, warhead.cell_spread_f64, rules.ares(), &on_map);
                 break;
             }
             if cells.is_empty() {
@@ -430,5 +449,50 @@ mod effect_area_tests {
             frames_left: None,
         };
         assert_eq!(explicit_cells(&effect), vec![(3, 4), (5, 6)]);
+    }
+
+    /// A nuclear area is the damage owner's own cell walk, so an Ares game at
+    /// spread band 11 paints the fixed ring set, not the stock sweep's
+    /// duplicate/missing cells.
+    #[test]
+    fn a_nuclear_area_uses_the_damage_owners_cells_under_ares_band_11() {
+        use std::collections::BTreeSet;
+
+        use vera20k_core::sim::combat::area_damage_cells;
+
+        let center = (20u16, 20u16);
+        let spread = 11.0_f64;
+        let center_cell = |dx: i16, dy: i16| -> Option<(u16, u16)> {
+            Some((
+                u16::try_from(i32::from(center.0) + i32::from(dx)).ok()?,
+                u16::try_from(i32::from(center.1) + i32::from(dy)).ok()?,
+            ))
+        };
+        let painted: BTreeSet<(u16, u16)> = nuclear_area_cells(center, spread, true, &|_, _| true)
+            .into_iter()
+            .collect();
+        let expected: BTreeSet<(u16, u16)> = area_damage_cells(spread, true)
+            .filter_map(|(dx, dy)| center_cell(dx, dy))
+            .collect();
+        assert_eq!(
+            painted, expected,
+            "the layer paints the damage owner's cells"
+        );
+
+        let stock: BTreeSet<(u16, u16)> = area_damage_cells(spread, false)
+            .filter_map(|(dx, dy)| center_cell(dx, dy))
+            .collect();
+        assert_ne!(
+            expected, stock,
+            "Ares band 11 differs from the stock sweep, so a stock implementation fails"
+        );
+        let stock_painted: BTreeSet<(u16, u16)> =
+            nuclear_area_cells(center, spread, false, &|_, _| true)
+                .into_iter()
+                .collect();
+        assert_eq!(
+            stock_painted, stock,
+            "without Ares the stock sweep is the area"
+        );
     }
 }
