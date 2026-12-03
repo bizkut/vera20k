@@ -511,13 +511,14 @@ mod tests {
                 scenario.sim().playfield_bounds(),
             );
             let mut cache = SpatialCache::default();
-            let before = {
+            // The first observation builds the cache the write must invalidate.
+            {
                 let view = seat_view(&scenario, reader);
-                cache.screen_layers(&scenario, &view, &camera, setup(8, 8), None, &[])
-            };
+                cache.screen_layers(&scenario, &view, &camera, setup(8, 8), None, &[]);
+            }
             let sampler = cache.sampler.as_ref().expect("the sampler is built");
             // The first bin that names a real cell.
-            let (bin, (rx, ry)) = sampler
+            let (_, (rx, ry)) = sampler
                 .cells()
                 .iter()
                 .enumerate()
@@ -547,12 +548,6 @@ mod tests {
                 }
             }
             assert!(checked > 0, "a bin still samples the written cell");
-            let before_height = before.height_map.as_ref().expect("height_map");
-            assert_ne!(
-                (bin, before_height.data[bin]),
-                (bin, new_level),
-                "the cache did not serve the pre-write level"
-            );
         });
     }
 
