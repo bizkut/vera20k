@@ -222,15 +222,26 @@ pub enum PlanRefusal {
 /// limit check counts its own earlier plan actions, the ledger's staged plan
 /// actions and the frame-ingress commands still waiting for their tick, so a
 /// plan over a limit is refused whole before any record is staged.
+/// One node earlier staged records created: `planning_append_shared_node`'s
+/// reuse test (frame, coordinates and the group house) and the actors riding
+/// it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ReservedAppend {
+    frame: i32,
+    coord: crate::sim::components::DriveCoord,
+    group: crate::sim::intern::InternedId,
+    members: Vec<u64>,
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct PlanReservation {
     nodes: std::collections::BTreeMap<u64, u32>,
     units: Vec<u64>,
-    /// The appends earlier staged records already created: the frame and
-    /// resolved coordinates `planning_append` shares a node by, with the
-    /// actors riding it. A later record whose source is on one adds nothing
-    /// (`0x00638208`'s Joined).
-    appended: Vec<(i32, crate::sim::components::DriveCoord, Vec<u64>)>,
+    /// The appends earlier staged records already created. A later record
+    /// whose source is on one adds nothing (`0x00638208`'s Joined); one in
+    /// another group house starts its own node, as `planning_append`'s
+    /// group-scoped reuse does.
+    appended: Vec<ReservedAppend>,
     /// Each unit's newest reserved node, an index into `appended`: a later
     /// append in the same batch fans out over that node's members, not the
     /// pre-batch tail `planning_append_growth` read.
@@ -261,12 +272,11 @@ impl PlanReservation {
         let Some(growth) = sim.planning_append_growth(owner, record) else {
             return;
         };
-        let existing = self
-            .appended
-            .iter()
-            .position(|(frame, coord, _)| *frame == growth.frame && *coord == growth.coord);
+        let existing = self.appended.iter().position(|node| {
+            node.frame == growth.frame && node.coord == growth.coord && node.group == growth.group
+        });
         if let Some(index) = existing
-            && self.appended[index].2.contains(&growth.source)
+            && self.appended[index].members.contains(&growth.source)
         {
             // Joined: nothing added, and the source now rides that node.
             self.newest.insert(growth.source, index);
@@ -276,7 +286,7 @@ impl PlanReservation {
             .newest
             .get(&growth.source)
             .and_then(|&index| self.appended.get(index))
-            .map(|(_, _, members)| members.clone())
+            .map(|node| node.members.clone())
             .unwrap_or(growth.members);
         for &member in &members {
             *self.nodes.entry(member).or_default() += 1;
@@ -287,11 +297,16 @@ impl PlanReservation {
         let index = match existing {
             Some(index) => index,
             None => {
-                self.appended.push((growth.frame, growth.coord, Vec::new()));
+                self.appended.push(ReservedAppend {
+                    frame: growth.frame,
+                    coord: growth.coord,
+                    group: growth.group,
+                    members: Vec::new(),
+                });
                 self.appended.len() - 1
             }
         };
-        let node = &mut self.appended[index].2;
+        let node = &mut self.appended[index].members;
         for member in members {
             if !node.contains(&member) {
                 node.push(member);

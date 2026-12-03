@@ -173,12 +173,15 @@ enum PlanningAppend {
 
 /// One issue-time planned append's path growth, as `planning_append` fans it
 /// out: the frame and coordinates it shares a node by (`0x0063819C...006381F3`)
-/// and every actor whose path receives the node (`0x00639A50`), the source
-/// alone with no tail.
+/// in its group house, and every actor whose path receives the node
+/// (`0x00639A50`), the source alone with no tail.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlanningAppendGrowth {
     pub frame: i32,
     pub coord: DriveCoord,
+    /// The house the new node joins (`planning_append_group`), one half of
+    /// `planning_append_shared_node`'s reuse test.
+    pub group: InternedId,
     pub source: u64,
     pub members: Vec<u64>,
 }
@@ -2306,6 +2309,7 @@ impl Simulation {
         Some(PlanningAppendGrowth {
             frame,
             coord,
+            group,
             source,
             members: planning_connect_actors(&self.planning, &[source]),
         })

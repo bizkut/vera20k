@@ -107,10 +107,16 @@ impl ActionLedger {
     /// not necessarily executed yet, so the next batch's plan limits count
     /// it whole (RFC 0002 section 9, "Plan").
     pub(crate) fn plan_commands(&self) -> Vec<vera20k_core::sim::command::Command> {
-        self.staged
+        // Issue order: the sent records were issued before the staged ones,
+        // so a later append's fan-out sees the tails they created.
+        self.sent
             .iter()
-            .flat_map(|(action, _)| action.commands.iter())
-            .chain(self.sent.iter().map(|sent| &sent.envelope.payload))
+            .map(|sent| &sent.envelope.payload)
+            .chain(
+                self.staged
+                    .iter()
+                    .flat_map(|(action, _)| action.commands.iter()),
+            )
             .filter(|command| {
                 matches!(
                     command,
