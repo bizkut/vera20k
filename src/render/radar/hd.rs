@@ -20,7 +20,7 @@
 use crate::render::batch::{BatchRenderer, BatchTexture};
 
 use super::compose::{PICTURE_FORMAT, SurfaceTextures};
-use super::geometry::NativeRadarSurfaceGeometry;
+use crate::sim::seat_radar::geometry::NativeRadarSurfaceGeometry;
 use super::helpers::{MINIMAP_HEIGHT, MINIMAP_WIDTH};
 
 /// The HD radar's inputs and picture on the GPU.

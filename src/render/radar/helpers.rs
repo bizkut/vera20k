@@ -14,7 +14,8 @@ use crate::sim::intern::InternedId;
 use crate::sim::vision::FogState;
 use std::collections::HashMap;
 
-use super::geometry::{RADAR_APERTURE_HEIGHT, RADAR_APERTURE_WIDTH};
+use crate::sim::seat_radar::geometry::{RADAR_APERTURE_HEIGHT, RADAR_APERTURE_WIDTH};
+pub(super) use crate::sim::seat_radar::geometry::{compute_aspect_fit, world_to_minimap_pixel};
 use super::minimap::{MinimapCellRadarSource, MinimapOverlayDatum};
 
 pub(super) const MINIMAP_WIDTH: u32 = RADAR_APERTURE_WIDTH;
@@ -319,47 +320,6 @@ pub(super) fn current_cell_radar_source(
     }
 }
 
-/// Headless fallback mapping when no authoritative generated surface exists.
-///
-/// Returns `(offset_x, offset_y, mapped_w, mapped_h)` — the sub-region of the
-/// 140×108 aperture that the world maps to, centered with black margins on the
-/// shorter axis.
-pub(super) fn compute_aspect_fit(world_w: f32, world_h: f32) -> (f32, f32, f32, f32) {
-    let width = MINIMAP_WIDTH as f32;
-    let height = MINIMAP_HEIGHT as f32;
-    let scale = (width / world_w).min(height / world_h);
-    let mapped_w = (world_w * scale).min(width);
-    let mapped_h = (world_h * scale).min(height);
-    let offset_x = (width - mapped_w) * 0.5;
-    let offset_y = (height - mapped_h) * 0.5;
-    (offset_x, offset_y, mapped_w, mapped_h)
-}
-
-/// Map a world-space position to a minimap pixel coordinate.
-///
-/// Uses the aspect-fit sub-region `(map_off_x, map_off_y, map_w, map_h)` so
-/// the fallback map is centered within the native aperture.
-pub(super) fn world_to_minimap_pixel(
-    world_x: f32,
-    world_y: f32,
-    origin_x: f32,
-    origin_y: f32,
-    world_w: f32,
-    world_h: f32,
-    map_off_x: f32,
-    map_off_y: f32,
-    map_w: f32,
-    map_h: f32,
-) -> (u32, u32) {
-    let nx: f32 = (world_x - origin_x) / world_w;
-    let ny: f32 = (world_y - origin_y) / world_h;
-    let max_x: u32 = MINIMAP_WIDTH.saturating_sub(1);
-    let max_y: u32 = MINIMAP_HEIGHT.saturating_sub(1);
-    let px: u32 = (nx * map_w + map_off_x).clamp(0.0, max_x as f32) as u32;
-    let py: u32 = (ny * map_h + map_off_y).clamp(0.0, max_y as f32) as u32;
-    (px, py)
-}
-
 /// Set a pixel in an RGBA buffer. Bounds-checked; out-of-range writes are ignored.
 pub(super) fn set_pixel(rgba: &mut [u8], width: u32, x: u32, y: u32, color: [u8; 4]) {
     let height = (rgba.len() / 4) as u32 / width.max(1);
@@ -425,14 +385,6 @@ pub(super) fn dim_color(color: [u8; 4], factor: f32) -> [u8; 4] {
         (color[2] as f32 * factor).round().clamp(0.0, 255.0) as u8,
         color[3],
     ]
-}
-
-/// Resolve a gamemd foundation name into minimap footprint dimensions.
-pub(super) fn parse_foundation_size(
-    foundation: &crate::rules::foundation::Foundation,
-) -> (u32, u32) {
-    let (w, h) = foundation.dimensions();
-    (u32::from(w), u32::from(h))
 }
 
 /// Check if an entity should be visible on the minimap (test helper).

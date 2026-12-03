@@ -1445,7 +1445,7 @@ class RequestQuery(_message.Message):
     def __init__(self, queries: _Optional[_Iterable[_Union[Query, _Mapping]]] = ...) -> None: ...
 
 class Query(_message.Message):
-    __slots__ = ("pathing", "placement", "buildable", "engage", "superweapon_target", "cursor_action", "threat")
+    __slots__ = ("pathing", "placement", "buildable", "engage", "superweapon_target", "cursor_action", "threat", "radar")
     PATHING_FIELD_NUMBER: _ClassVar[int]
     PLACEMENT_FIELD_NUMBER: _ClassVar[int]
     BUILDABLE_FIELD_NUMBER: _ClassVar[int]
@@ -1453,6 +1453,7 @@ class Query(_message.Message):
     SUPERWEAPON_TARGET_FIELD_NUMBER: _ClassVar[int]
     CURSOR_ACTION_FIELD_NUMBER: _ClassVar[int]
     THREAT_FIELD_NUMBER: _ClassVar[int]
+    RADAR_FIELD_NUMBER: _ClassVar[int]
     pathing: QueryPathing
     placement: QueryPlacement
     buildable: QueryBuildable
@@ -1460,7 +1461,8 @@ class Query(_message.Message):
     superweapon_target: QuerySuperWeaponTarget
     cursor_action: QueryCursorAction
     threat: QueryThreat
-    def __init__(self, pathing: _Optional[_Union[QueryPathing, _Mapping]] = ..., placement: _Optional[_Union[QueryPlacement, _Mapping]] = ..., buildable: _Optional[_Union[QueryBuildable, _Mapping]] = ..., engage: _Optional[_Union[QueryEngage, _Mapping]] = ..., superweapon_target: _Optional[_Union[QuerySuperWeaponTarget, _Mapping]] = ..., cursor_action: _Optional[_Union[QueryCursorAction, _Mapping]] = ..., threat: _Optional[_Union[QueryThreat, _Mapping]] = ...) -> None: ...
+    radar: QueryRadar
+    def __init__(self, pathing: _Optional[_Union[QueryPathing, _Mapping]] = ..., placement: _Optional[_Union[QueryPlacement, _Mapping]] = ..., buildable: _Optional[_Union[QueryBuildable, _Mapping]] = ..., engage: _Optional[_Union[QueryEngage, _Mapping]] = ..., superweapon_target: _Optional[_Union[QuerySuperWeaponTarget, _Mapping]] = ..., cursor_action: _Optional[_Union[QueryCursorAction, _Mapping]] = ..., threat: _Optional[_Union[QueryThreat, _Mapping]] = ..., radar: _Optional[_Union[QueryRadar, _Mapping]] = ...) -> None: ...
 
 class QueryCursorAction(_message.Message):
     __slots__ = ("unit_tags", "cell", "unit_tag", "modifiers", "fallback_cell")
@@ -1526,6 +1528,22 @@ class QuerySuperWeaponTarget(_message.Message):
     cell: CellPoint
     def __init__(self, type: _Optional[str] = ..., cell: _Optional[_Union[CellPoint, _Mapping]] = ...) -> None: ...
 
+class RadarPoint(_message.Message):
+    __slots__ = ("x", "y")
+    X_FIELD_NUMBER: _ClassVar[int]
+    Y_FIELD_NUMBER: _ClassVar[int]
+    x: int
+    y: int
+    def __init__(self, x: _Optional[int] = ..., y: _Optional[int] = ...) -> None: ...
+
+class QueryRadar(_message.Message):
+    __slots__ = ("cell", "pixel")
+    CELL_FIELD_NUMBER: _ClassVar[int]
+    PIXEL_FIELD_NUMBER: _ClassVar[int]
+    cell: CellPoint
+    pixel: RadarPoint
+    def __init__(self, cell: _Optional[_Union[CellPoint, _Mapping]] = ..., pixel: _Optional[_Union[RadarPoint, _Mapping]] = ...) -> None: ...
+
 class ResponseQuery(_message.Message):
     __slots__ = ("results",)
     RESULTS_FIELD_NUMBER: _ClassVar[int]
@@ -1533,7 +1551,7 @@ class ResponseQuery(_message.Message):
     def __init__(self, results: _Optional[_Iterable[_Union[QueryResult, _Mapping]]] = ...) -> None: ...
 
 class QueryResult(_message.Message):
-    __slots__ = ("pathing", "placement", "buildable", "engage", "superweapon_target", "threat", "cursor_action", "unknown")
+    __slots__ = ("pathing", "placement", "buildable", "engage", "superweapon_target", "threat", "cursor_action", "radar", "unknown")
     PATHING_FIELD_NUMBER: _ClassVar[int]
     PLACEMENT_FIELD_NUMBER: _ClassVar[int]
     BUILDABLE_FIELD_NUMBER: _ClassVar[int]
@@ -1541,6 +1559,7 @@ class QueryResult(_message.Message):
     SUPERWEAPON_TARGET_FIELD_NUMBER: _ClassVar[int]
     THREAT_FIELD_NUMBER: _ClassVar[int]
     CURSOR_ACTION_FIELD_NUMBER: _ClassVar[int]
+    RADAR_FIELD_NUMBER: _ClassVar[int]
     UNKNOWN_FIELD_NUMBER: _ClassVar[int]
     pathing: PathingResult
     placement: PlacementResult
@@ -1549,8 +1568,23 @@ class QueryResult(_message.Message):
     superweapon_target: SuperWeaponTargetResult
     threat: ThreatResult
     cursor_action: CursorActionResult
+    radar: RadarResult
     unknown: str
-    def __init__(self, pathing: _Optional[_Union[PathingResult, _Mapping]] = ..., placement: _Optional[_Union[PlacementResult, _Mapping]] = ..., buildable: _Optional[_Union[BuildableResult, _Mapping]] = ..., engage: _Optional[_Union[EngageResult, _Mapping]] = ..., superweapon_target: _Optional[_Union[SuperWeaponTargetResult, _Mapping]] = ..., threat: _Optional[_Union[ThreatResult, _Mapping]] = ..., cursor_action: _Optional[_Union[CursorActionResult, _Mapping]] = ..., unknown: _Optional[str] = ...) -> None: ...
+    def __init__(self, pathing: _Optional[_Union[PathingResult, _Mapping]] = ..., placement: _Optional[_Union[PlacementResult, _Mapping]] = ..., buildable: _Optional[_Union[BuildableResult, _Mapping]] = ..., engage: _Optional[_Union[EngageResult, _Mapping]] = ..., superweapon_target: _Optional[_Union[SuperWeaponTargetResult, _Mapping]] = ..., threat: _Optional[_Union[ThreatResult, _Mapping]] = ..., cursor_action: _Optional[_Union[CursorActionResult, _Mapping]] = ..., radar: _Optional[_Union[RadarResult, _Mapping]] = ..., unknown: _Optional[str] = ...) -> None: ...
+
+class RadarResult(_message.Message):
+    __slots__ = ("generated_size", "zoom", "aperture_offset", "pixel", "signed_cell")
+    GENERATED_SIZE_FIELD_NUMBER: _ClassVar[int]
+    ZOOM_FIELD_NUMBER: _ClassVar[int]
+    APERTURE_OFFSET_FIELD_NUMBER: _ClassVar[int]
+    PIXEL_FIELD_NUMBER: _ClassVar[int]
+    SIGNED_CELL_FIELD_NUMBER: _ClassVar[int]
+    generated_size: Size2D
+    zoom: float
+    aperture_offset: RadarPoint
+    pixel: RadarPoint
+    signed_cell: RadarPoint
+    def __init__(self, generated_size: _Optional[_Union[Size2D, _Mapping]] = ..., zoom: _Optional[float] = ..., aperture_offset: _Optional[_Union[RadarPoint, _Mapping]] = ..., pixel: _Optional[_Union[RadarPoint, _Mapping]] = ..., signed_cell: _Optional[_Union[RadarPoint, _Mapping]] = ...) -> None: ...
 
 class CursorActionResult(_message.Message):
     __slots__ = ("action", "ares_action")

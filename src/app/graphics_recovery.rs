@@ -394,7 +394,7 @@ impl App {
         let mut minimap = built_with::build_minimap(&state.renderer, &state.match_state);
         if let (Some(minimap), Some(events)) = (minimap.as_mut(), radar_events) {
             minimap
-                .restore_radar_events(crate::render::radar::ClientRadarEvents::from_saved(events)?);
+                .restore_radar_events(crate::sim::seat_radar::RadarEvents::from_saved(events)?);
         }
         state.match_state.match_presentation.minimap = minimap;
         state.match_state.match_presentation.selection_overlay =

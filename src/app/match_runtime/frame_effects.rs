@@ -618,15 +618,15 @@ mod tactical_radar_tests {
 #[cfg(all(test, tests_app_match))]
 mod radar_persistence_tests {
     use super::*;
-    use crate::render::radar::{ClientRadarEvents, saved_radar_fixture};
+    use crate::sim::seat_radar::{RadarEvents, saved_radar_fixture};
     use crate::sim::radar::{RadarEventRequest, RadarEventType};
 
     #[test]
     fn same_frame_admission_does_not_tick_restored_alerts_twice() {
         let saved = saved_radar_fixture();
         let retained_count = saved.events.len();
-        let mut restored = ClientRadarEvents::from_saved(saved.clone()).unwrap();
-        let mut uninterrupted = ClientRadarEvents::from_saved(saved).unwrap();
+        let mut restored = RadarEvents::from_saved(saved.clone()).unwrap();
+        let mut uninterrupted = RadarEvents::from_saved(saved).unwrap();
         let mut sim = Simulation::with_seed(73);
         sim.session_mut_for_test().set_tick_for_test(100);
         let Some(rules) = crate::rules::retail_ini_fixture::retail_rulesmd_rules() else {

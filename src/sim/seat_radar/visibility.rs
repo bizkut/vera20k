@@ -1,7 +1,18 @@
-//! Native `TechnoClass` / `BuildingClass` radar-registration visibility.
+//! Native `TechnoClass` / `BuildingClass` radar-registration visibility and
+//! the tracked-object update (RFC 0002 E10, phase 5).
 //!
-//! These are client-local presentation predicates: they read the current
-//! player, that player's shroud/sensor plane, and fresh mutable MapClass bounds.
+//! Moved from `render/radar/visibility.rs` and the fact-builder half of
+//! `render/radar/tracker.rs`: the per-viewer registration predicate, the
+//! `RenderCellPixel` pixel eligibility test and the object update the radar
+//! tracker consumes. They read the named player, that player's shroud/sensor
+//! plane, the map's playfield bounds and the object's simulation facts only;
+//! the client supplies its captured presentation facts through
+//! [`RadarSubject`]. Drawing, colours and the retained tracker cache stay in
+//! the client. No canonical `NativeCellQuery` is taken: callers pass an
+//! isolated query or none.
+//!
+//! ## Dependency rules
+//! - Part of sim/; reads simulation state only. No window, GPU or audio.
 
 use crate::map::entities::EntityCategory;
 use crate::rules::object_type::Ability;
@@ -11,8 +22,184 @@ use crate::sim::intern::InternedId;
 use crate::sim::vision::FogState;
 use crate::sim::world::ControlProjection;
 
-use super::helpers::{parse_foundation_size, world_to_minimap_pixel};
-use super::tracker::{RadarObjectUpdate, RadarProjectionFacts};
+use super::geometry::{NativeRadarSurfaceGeometry, world_to_minimap_pixel};
+
+/// What the radar reads of one object: the entity fields plus the map-backed
+/// facts its presentation record captures.
+///
+/// The client implements it for `ObjectRecord` from the frame it already
+/// captured (`render::radar::RadarFacts`); a headless seat or the core tests
+/// can implement it from a `GameEntity` and the live map. The predicate is
+/// the same code either way.
+pub trait RadarSubject {
+    fn stable_id(&self) -> u64;
+    fn owner(&self) -> InternedId;
+    fn type_ref(&self) -> InternedId;
+    fn category(&self) -> EntityCategory;
+    fn position(&self) -> &crate::sim::components::Position;
+    fn lifecycle(&self) -> &crate::sim::world::ObjectLifecycle;
+    fn cloak_state(&self) -> i32;
+    fn sinking(&self) -> bool;
+    fn building_cloak_stage(&self) -> u8;
+    fn veterancy(&self) -> &crate::sim::combat::veterancy::Veterancy;
+    /// `ObjectClass::GetCoords` (`ground_pose::object_center_xy`).
+    fn center_xy(&self) -> [i32; 2];
+    /// `sim::visual_position::screen_position`.
+    fn screen_position(&self) -> (f32, f32);
+    fn on_bridge(&self) -> bool;
+    /// `ground_pose::object_world_z_leptons` without the map.
+    fn world_z_leptons_off_map(&self) -> i32;
+    /// `TechnoClass::IdleAnimDispatch`'s FootClass `+0x684` prefilter.
+    fn radar_enemy_sensed_prefilter(&self) -> bool;
+    /// A Structure's foundation extent; `None` for a mobile.
+    fn radar_foundation(&self) -> Option<(u32, u32)>;
+    /// `ground_pose::object_location` (Location `+0x9C`) on the map.
+    fn radar_location(&self) -> crate::sim::components::DriveCoord;
+    /// `ground_pose::entity_navigation_cell_identity` (GetCell, vt+0x1C4).
+    fn radar_navigation_cell(&self) -> Option<crate::map::cell_index::NativeCellIdentity>;
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct RadarProjectionFacts {
+    pub native_surface: Option<NativeRadarSurfaceGeometry>,
+    pub world_origin_x: f32,
+    pub world_origin_y: f32,
+    pub world_width: f32,
+    pub world_height: f32,
+    pub map_offset_x: f32,
+    pub map_offset_y: f32,
+    pub map_pixel_w: f32,
+    pub map_pixel_h: f32,
+}
+
+impl RadarProjectionFacts {
+    pub fn cell_axis_scale(self) -> f32 {
+        if let Some(surface) = self.native_surface {
+            return surface.zoom();
+        }
+        // Mapless/headless adapter retained for tests without MapClass data.
+        let x_scale =
+            self.map_pixel_w / self.world_width.max(1.0) * (crate::map::terrain::TILE_WIDTH * 0.5);
+        let y_scale = self.map_pixel_h / self.world_height.max(1.0)
+            * (crate::map::terrain::TILE_HEIGHT * 0.5);
+        x_scale.abs().min(y_scale.abs()).max(f32::EPSILON)
+    }
+
+    /// The mapless fallback's cell under pixel `(x, y)`. A generated surface
+    /// answers from its own table
+    /// (`render::radar::terrain::NativeRadarTerrainSurface::visibility_cell`).
+    pub fn mapless_pixel_to_cell(self, x: i32, y: i32) -> Option<(u16, u16)> {
+        debug_assert!(self.native_surface.is_none());
+        let normalized_x = (x as f32 - self.map_offset_x) / self.map_pixel_w.max(1.0);
+        let normalized_y = (y as f32 - self.map_offset_y) / self.map_pixel_h.max(1.0);
+        let screen_x = self.world_origin_x + normalized_x * self.world_width;
+        let screen_y = self.world_origin_y + normalized_y * self.world_height;
+        // Inverse of iso_to_screen: sx=(rx-ry)*TILE_WIDTH/2 and
+        // sy=(rx+ry)*TILE_HEIGHT/2.
+        let rx = screen_x / crate::map::terrain::TILE_WIDTH
+            + screen_y / crate::map::terrain::TILE_HEIGHT;
+        let ry = screen_y / crate::map::terrain::TILE_HEIGHT
+            - screen_x / crate::map::terrain::TILE_WIDTH;
+        let rx = rx.round() as i32;
+        let ry = ry.round() as i32;
+        (rx >= 0 && ry >= 0 && rx <= i32::from(u16::MAX) && ry <= i32::from(u16::MAX))
+            .then_some((rx as u16, ry as u16))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RadarObjectUpdate {
+    pub stable_id: u64,
+    pub owner: InternedId,
+    pub origin: (i32, i32),
+    pub event_source_cell: Option<(u16, u16)>,
+    pub enemy_sensed_prefilter: bool,
+    /// Ares `SensorArray.Warn=`: TechnoClass_RadarTrackingUpdate_
+    /// AnnounceDetected10016E60 (hook70DA95) skips the type-5 event of a
+    /// type that does not warn. True unless the game's Ares switch read the
+    /// key.
+    pub sensor_array_warn: bool,
+    pub foundation: Option<(u32, u32)>,
+    pub radar_scale: f32,
+    pub discovery_observed: bool,
+    pub visibility: RadarRegistrationVisibilityFacts,
+    pub local_front: bool,
+    /// Present with the native radar surface.
+    pub surface_edge: Option<RadarSurfaceEdge>,
+}
+
+/// TechnoClass+0x4A0's off-surface step (`0x0070DADC..0x0070DB64`): the
+/// generated surface's size (`pRadarSurface` GetRect, vt+0x78) and, when the
+/// object's cell (GetCell, vt+0x1C4) is in the playfield
+/// (`MapClass::Is_Cell_In_Playfield @ 0x00578540`, mode 1), its Location
+/// re-projected with clamping (`FUN_006557F0`, clamp 1). Builders fill it when
+/// the fresh pixel lies off the surface, and always for Buildings, whose
+/// cached pixel the tracker may test instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RadarSurfaceEdge {
+    pub size: (i32, i32),
+    pub in_playfield_origin: Option<(i32, i32)>,
+}
+
+impl RadarSurfaceEdge {
+    pub fn contains(self, pixel: (i32, i32)) -> bool {
+        (0..self.size.0).contains(&pixel.0) && (0..self.size.1).contains(&pixel.1)
+    }
+}
+
+/// RenderCellPixel's test of one tracked object. `pixel_cell` is the cell its
+/// inverse (`0x00655CB8..0x00655D03`) names for the entry's pixel.
+pub fn radar_pixel_candidate_eligible(
+    entity: &impl RadarSubject,
+    houses: &crate::sim::houses::Houses,
+    local_owner: Option<InternedId>,
+    fog: &FogState,
+    alliances: &crate::sim::house_diplomacy::HouseAlliances,
+    full_visibility: bool,
+    control: &ControlProjection<'_>,
+    rules: Option<&RuleSet>,
+    interner: Option<&crate::sim::intern::StringInterner>,
+    pixel_cell: Option<(u16, u16)>,
+    cells: Option<&crate::map::resolved_terrain::NativeCellQuery<'_>>,
+) -> bool {
+    let object = rules
+        .zip(interner)
+        .and_then(|(rules, interner)| interner.object_type(entity.type_ref(), rules));
+
+    if let Some(local_owner) = local_owner {
+        if !full_visibility {
+            let (rx, ry) = pixel_cell.unwrap_or((entity.position().rx(), entity.position().ry()));
+            let owner_is_human = control.native_player_on(entity.owner(), Some(local_owner));
+            if radar_cell_shrouded(fog, cells, local_owner, (rx, ry)) && !owner_is_human {
+                return false;
+            }
+        }
+        // RenderCellPixel @ 0x00655DFF tests RadarInvisible before the later
+        // Insignificant/RadarVisible branch. RadarVisible cannot rescue a
+        // hostile RadarInvisible object.
+        // `PlayerPtr->Is_Ally_ByObject(object)` (`0x00655E09`), asked only of
+        // a RadarInvisible object: nothing else in this test reads it.
+        if object.is_some_and(|object| object.radar_invisible)
+            && entity.owner() != local_owner
+            && !interner
+                .is_some_and(|interner| alliances.is_allied(interner, local_owner, entity.owner()))
+        {
+            return false;
+        }
+    }
+
+    if object.is_some_and(|object| object.insignificant && !object.radar_visible)
+        && !houses
+            .get(&entity.owner())
+            .is_some_and(|house| !house.multiplay_passive())
+    {
+        return false;
+    }
+
+    // Negative native evidence: this live pixel gate does not read gap cover,
+    // current cloak state, Invisible=, or sensor state.
+    true
+}
 
 fn radar_packed_cell_from_leptons(x: i32, y: i32) -> (i32, i32) {
     // Coord2Cell uses signed division and then narrows to signed words.
@@ -27,7 +214,7 @@ fn radar_fog_cell_from_leptons(x: i32, y: i32) -> Option<(u16, u16)> {
     (x >= 0 && y >= 0).then_some((x as u16, y as u16))
 }
 
-fn enemy_sensed_prefilter(entity: &crate::sim::game_entity::GameEntity) -> bool {
+pub fn enemy_sensed_prefilter(entity: &crate::sim::game_entity::GameEntity) -> bool {
     if entity.category() == EntityCategory::Structure {
         true
     } else if entity.category() == EntityCategory::Aircraft {
@@ -38,7 +225,7 @@ fn enemy_sensed_prefilter(entity: &crate::sim::game_entity::GameEntity) -> bool 
 }
 
 fn radar_fresh_mode_one_membership(
-    entity: &impl crate::render::snapshot::SnapshotObject,
+    entity: &impl RadarSubject,
     playfield_bounds: Option<crate::map::playfield::PlayfieldBounds>,
     resolved_terrain: Option<&crate::map::resolved_terrain::ResolvedTerrainGrid>,
 ) -> bool {
@@ -62,7 +249,7 @@ fn radar_fresh_mode_one_membership(
 }
 
 fn radar_get_height_leptons(
-    entity: &impl crate::render::snapshot::SnapshotObject,
+    entity: &impl RadarSubject,
     resolved_terrain: Option<&crate::map::resolved_terrain::ResolvedTerrainGrid>,
 ) -> i32 {
     // ObjectClass virtual `GetCoords`.
@@ -116,7 +303,7 @@ fn radar_point_shrouded(
 /// at a radar Cell's centre raised to its floor (`0x00578080`), which is
 /// [`crate::sim::vision::cell_is_shrouded`]. A fixture without terrain
 /// tests the flat cell.
-pub(super) fn radar_cell_shrouded(
+pub fn radar_cell_shrouded(
     fog: &FogState,
     cells: Option<&crate::map::resolved_terrain::NativeCellQuery<'_>>,
     viewer: InternedId,
@@ -152,7 +339,7 @@ fn radar_building_both_corners_shrouded(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct RadarVisibilityResult {
+pub struct RadarVisibilityResult {
     pub visible: bool,
     pub out_code: u8,
 }
@@ -169,7 +356,7 @@ impl RadarVisibilityResult {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct RadarMobileVisibilityFacts {
+pub struct RadarMobileVisibilityFacts {
     pub type_invisible: bool,
     pub sinking: bool,
     pub object_alive: bool,
@@ -190,7 +377,7 @@ pub(super) struct RadarMobileVisibilityFacts {
 /// War arm (`0x0070D350..0x0070D384`: scenario flag `0x1000` and a fogged
 /// Location) never applies: the fog test it calls, `0x005865E0`, is
 /// `xor al, al; ret 4` in YR, so no fact stands for it here.
-pub(super) fn radar_mobile_registration_visibility(
+pub fn radar_mobile_registration_visibility(
     facts: RadarMobileVisibilityFacts,
     discovered: bool,
 ) -> RadarVisibilityResult {
@@ -229,7 +416,7 @@ pub(super) fn radar_mobile_registration_visibility(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct RadarBuildingVisibilityFacts {
+pub struct RadarBuildingVisibilityFacts {
     pub type_invisible: bool,
     pub in_limbo: bool,
     pub owner_is_human_player: bool,
@@ -249,7 +436,7 @@ pub(super) struct RadarBuildingVisibilityFacts {
 }
 
 /// Building override +0x324 @ 0x00457020, distinct from the mobile body.
-pub(super) fn radar_building_registration_visibility(
+pub fn radar_building_registration_visibility(
     facts: RadarBuildingVisibilityFacts,
     discovered: bool,
 ) -> RadarVisibilityResult {
@@ -285,13 +472,13 @@ pub(super) fn radar_building_registration_visibility(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum RadarRegistrationVisibilityFacts {
+pub enum RadarRegistrationVisibilityFacts {
     Mobile(RadarMobileVisibilityFacts),
     Building(RadarBuildingVisibilityFacts),
 }
 
 impl RadarRegistrationVisibilityFacts {
-    pub(super) fn evaluate(self, discovered: bool) -> RadarVisibilityResult {
+    pub fn evaluate(self, discovered: bool) -> RadarVisibilityResult {
         match self {
             Self::Mobile(facts) => radar_mobile_registration_visibility(facts, discovered),
             Self::Building(facts) => radar_building_registration_visibility(facts, discovered),
@@ -317,8 +504,8 @@ fn raised_cells_are_real(
 /// Whether `build_radar_object_update` cannot read or stamp the fallback Cell
 /// for `entity`. Such updates may run side by side; every other update keeps
 /// the pass's original serial query and its retained Dummy state.
-pub(super) fn radar_object_update_is_dummy_free(
-    entity: &impl crate::render::snapshot::SnapshotObject,
+pub fn radar_object_update_is_dummy_free(
+    entity: &impl RadarSubject,
     local_owner: Option<InternedId>,
     full_visibility: bool,
     projection: RadarProjectionFacts,
@@ -338,27 +525,25 @@ pub(super) fn radar_object_update_is_dummy_free(
             return false;
         }
     }
-    let facts = entity.radar();
     if projection.native_surface.is_some()
-        && facts.navigation_cell == Some(crate::map::cell_index::NativeCellIdentity::Dummy)
+        && entity.radar_navigation_cell() == Some(crate::map::cell_index::NativeCellIdentity::Dummy)
     {
         return false;
     }
     if !full_visibility && local_owner.is_some() {
-        if !raised_cells_are_real(facts.location(), terrain) {
+        let location = entity.radar_location();
+        if !raised_cells_are_real(location, terrain) {
             return false;
         }
-        if let Some((width, height)) = facts.foundation {
+        if let Some((width, height)) = entity.radar_foundation() {
             let far = crate::sim::components::DriveCoord {
-                x: facts
-                    .location()
+                x: location
                     .x
                     .wrapping_add((width as i32).wrapping_sub(1).wrapping_mul(256)),
-                y: facts
-                    .location()
+                y: location
                     .y
                     .wrapping_add((height as i32).wrapping_sub(1).wrapping_mul(256)),
-                z: facts.location().z,
+                z: location.z,
             };
             if !raised_cells_are_real(far, terrain) {
                 return false;
@@ -368,8 +553,8 @@ pub(super) fn radar_object_update_is_dummy_free(
     true
 }
 
-pub(super) fn build_radar_object_update(
-    entity: &impl crate::render::snapshot::SnapshotObject,
+pub fn build_radar_object_update(
+    entity: &impl RadarSubject,
     local_owner: Option<InternedId>,
     fog: &FogState,
     alliances: &crate::sim::house_diplomacy::HouseAlliances,
@@ -407,8 +592,7 @@ pub(super) fn build_radar_object_update(
         // TechnoClass+0x4A0 passes clamp=0 to FUN_006557F0.
         |surface| surface.world_to_surface_pixel(raw_x, raw_y, false),
     );
-    let facts = entity.radar();
-    let foundation = facts.foundation;
+    let foundation = entity.radar_foundation();
     let owner_is_human_player = local_owner
         .is_none_or(|local_owner| control.native_player_on(entity.owner(), Some(local_owner)));
     let [coord_x, coord_y] = entity.center_xy();
@@ -421,7 +605,7 @@ pub(super) fn build_radar_object_update(
     // Unit/Infantry that byte is the active TubeClass index; Aircraft uses the
     // same inherited byte as its finite current-ammo value. Buildings do not
     // carry the FootClass flag and bypass this prefilter.
-    let enemy_sensed_prefilter = facts.enemy_sensed_prefilter;
+    let enemy_sensed_prefilter = entity.radar_enemy_sensed_prefilter();
     let discovery_observed = full_visibility
         || local_owner.is_none()
         || local_owner.is_some_and(|local_owner| {
@@ -429,7 +613,7 @@ pub(super) fn build_radar_object_update(
         });
     // Both bodies test the Location (`+0x9C`), not GetCoords: mobile
     // `0x0070D30E..0x0070D34B`, Building `0x00457117..0x0045714B`.
-    let location = facts.location();
+    let location = entity.radar_location();
     let shrouded = !full_visibility
         && local_owner
             .is_some_and(|local_owner| radar_point_shrouded(fog, cells, local_owner, location));
@@ -510,12 +694,12 @@ pub(super) fn build_radar_object_update(
         // narrower than IsHumanPlayer's single-player shroud exception.
         local_front: local_owner == Some(entity.owner()),
         surface_edge: projection.native_surface.map(|surface| {
-            let mut edge = super::tracker::RadarSurfaceEdge {
+            let mut edge = RadarSurfaceEdge {
                 size: surface.generated_size(),
                 in_playfield_origin: None,
             };
             if (!edge.contains(origin) || foundation.is_some())
-                && radar_edge_cell_in_playfield(facts, cells, playfield_bounds)
+                && radar_edge_cell_in_playfield(entity, cells, playfield_bounds)
             {
                 edge.in_playfield_origin = Some(surface.world_to_surface_pixel(raw_x, raw_y, true));
             }
@@ -529,22 +713,121 @@ pub(super) fn build_radar_object_update(
 /// [`crate::sim::movement::ground_pose::entity_navigation_cell_identity`]). Without
 /// the map the object stays off the radar, as it did before this step.
 fn radar_edge_cell_in_playfield(
-    facts: &RadarFacts,
+    entity: &impl RadarSubject,
     cells: Option<&crate::map::resolved_terrain::NativeCellQuery<'_>>,
     bounds: Option<crate::map::playfield::PlayfieldBounds>,
 ) -> bool {
     cells.is_some_and(|cells| {
-        facts.navigation_cell.is_some_and(|cell| {
+        entity.radar_navigation_cell().is_some_and(|cell| {
             crate::sim::cell_rect::retained_cell_is_in_playfield(cell, bounds, cells)
         })
     })
 }
 
-#[cfg(all(test, tests_render_a_r))]
+#[cfg(all(test, tests_sim_p_s))]
 mod tests {
-    use super::super::helpers::test_radar_session;
     use super::*;
     use crate::sim::scenario_session::ScenarioGameMode;
+
+    fn test_radar_session(mode: ScenarioGameMode) -> crate::sim::scenario_session::ScenarioSession {
+        let mut session = crate::sim::scenario_session::ScenarioSession::from_descriptor(
+            &crate::sim::scenario_session::ScenarioDescriptor::default(),
+        );
+        session.set_game_mode(mode);
+        session
+    }
+
+    /// A `GameEntity` with the map-backed radar facts captured eagerly, the
+    /// core stand-in for the client's `ObjectRecord`.
+    struct TestSubject<'a> {
+        entity: &'a crate::sim::game_entity::GameEntity,
+        foundation: Option<(u32, u32)>,
+        location: crate::sim::components::DriveCoord,
+        navigation_cell: Option<crate::map::cell_index::NativeCellIdentity>,
+        screen: (f32, f32),
+    }
+
+    impl<'a> TestSubject<'a> {
+        fn of(
+            entity: &'a crate::sim::game_entity::GameEntity,
+            terrain: Option<&crate::map::resolved_terrain::ResolvedTerrainGrid>,
+        ) -> Self {
+            let navigation_cell = terrain.and_then(|terrain| {
+                let cells = crate::map::resolved_terrain::NativeCellQuery::isolated(terrain);
+                crate::sim::movement::ground_pose::entity_navigation_cell_identity(
+                    entity, &cells, None,
+                )
+                .ok()
+            });
+            Self {
+                entity,
+                foundation: (entity.category() == EntityCategory::Structure).then(|| {
+                    let (width, height) = entity.seldom.type_facts.foundation().dimensions();
+                    (u32::from(width), u32::from(height))
+                }),
+                location: crate::sim::movement::ground_pose::object_location(entity, terrain),
+                navigation_cell,
+                screen: crate::sim::visual_position::screen_position(entity),
+            }
+        }
+    }
+
+    impl crate::sim::seat_radar::visibility::RadarSubject for TestSubject<'_> {
+        fn stable_id(&self) -> u64 {
+            self.entity.stable_id()
+        }
+        fn owner(&self) -> InternedId {
+            self.entity.owner()
+        }
+        fn type_ref(&self) -> InternedId {
+            self.entity.type_ref()
+        }
+        fn category(&self) -> EntityCategory {
+            self.entity.category()
+        }
+        fn position(&self) -> &crate::sim::components::Position {
+            &self.entity.position
+        }
+        fn lifecycle(&self) -> &crate::sim::world::ObjectLifecycle {
+            &self.entity.lifecycle
+        }
+        fn cloak_state(&self) -> i32 {
+            self.entity.cloak().map_or(0, |cloak| cloak.state())
+        }
+        fn sinking(&self) -> bool {
+            self.entity.sinking.is_active()
+        }
+        fn building_cloak_stage(&self) -> u8 {
+            self.entity.building_cloak_stage()
+        }
+        fn veterancy(&self) -> &crate::sim::combat::veterancy::Veterancy {
+            &self.entity.veterancy
+        }
+        fn center_xy(&self) -> [i32; 2] {
+            crate::sim::movement::ground_pose::object_center_xy(self.entity)
+        }
+        fn screen_position(&self) -> (f32, f32) {
+            self.screen
+        }
+        fn on_bridge(&self) -> bool {
+            self.entity.on_bridge()
+        }
+        fn world_z_leptons_off_map(&self) -> i32 {
+            crate::sim::movement::ground_pose::object_world_z_leptons(self.entity, None)
+        }
+        fn radar_enemy_sensed_prefilter(&self) -> bool {
+            enemy_sensed_prefilter(self.entity)
+        }
+        fn radar_foundation(&self) -> Option<(u32, u32)> {
+            self.foundation
+        }
+        fn radar_location(&self) -> crate::sim::components::DriveCoord {
+            self.location
+        }
+        fn radar_navigation_cell(&self) -> Option<crate::map::cell_index::NativeCellIdentity> {
+            self.navigation_cell
+        }
+    }
 
     use crate::map::resolved_terrain::{ResolvedTerrainCell, ResolvedTerrainGrid};
     use crate::map::tube_facts::TubeId;
@@ -837,7 +1120,7 @@ mod tests {
             crate::sim::game_entity::GameEntity::test_default(1, "DOT", "Enemy", 12, 10);
         entity.set_in_playfield(false);
         assert!(radar_fresh_mode_one_membership(
-            &crate::app::presentation::frame::ObjectRecord::of_test(&entity),
+            &TestSubject::of(&entity, None),
             Some(bounds),
             Some(&terrain),
         ));
@@ -845,12 +1128,12 @@ mod tests {
         entity.position.set_rx_for_test(2);
         entity.position.set_ry_for_test(2);
         assert!(!radar_fresh_mode_one_membership(
-            &crate::app::presentation::frame::ObjectRecord::of_test(&entity),
+            &TestSubject::of(&entity, None),
             Some(bounds),
             Some(&terrain),
         ));
         assert!(!radar_fresh_mode_one_membership(
-            &crate::app::presentation::frame::ObjectRecord::of_test(&entity),
+            &TestSubject::of(&entity, None),
             Some(bounds),
             None,
         ));
@@ -875,11 +1158,7 @@ mod tests {
                 fog.mark_visible_for_owner(local, rx, ry);
             }
             build_radar_object_update(
-                &crate::app::presentation::frame::ObjectRecord::of_test_in(
-                    entity,
-                    Some(&terrain),
-                    crate::rules::ruleset::RuleSet::empty_for_test(),
-                ),
+                &TestSubject::of(entity, Some(&terrain)),
                 Some(local),
                 &fog,
                 &Default::default(),
@@ -920,83 +1199,59 @@ mod tests {
         assert!(!visible(&building, &[(10, 10), (11, 11)]));
         assert!(visible(&building, &[(9, 9)]), "the raised far corner");
     }
-}
 
-/// What the radar reads of one object that its record does not carry,
-/// captured into the record (`app::presentation::frame_scene::SceneFacts`)
-/// by the functions the radar asked of the object.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct RadarFacts {
-    /// [`enemy_sensed_prefilter`].
-    enemy_sensed_prefilter: bool,
-    /// A Structure's [`parse_foundation_size`] of its type's Foundation.
-    foundation: Option<(u32, u32)>,
-    /// `ground_pose::object_location` (Location `+0x9C`) on the map.
-    location: [i32; 3],
-    /// `ground_pose::entity_navigation_cell_identity` (GetCell, vt+0x1C4) on
-    /// the map; `None` without the map or when it fails.
-    navigation_cell: Option<crate::map::cell_index::NativeCellIdentity>,
-    /// `radar_combat_flash.remaining` at the committed binary frame.
-    pub(super) combat_flash_remaining: i32,
-    /// `GameEntity::disguise_house(false, local player, allied)` for
-    /// `allied` false and true.
-    pub(super) disguise_house: [Option<InternedId>; 2],
-    /// A radar click's cell words for it (`0x006567EF..0x00656828`):
-    /// `Simulation::navigation_target_coordinate` with no requester,
-    /// truncated and packed.
-    pub(crate) navigation_cell_words: Option<(i16, i16)>,
-}
-
-impl RadarFacts {
-    /// Captured with the live world: `location` is
-    /// `ground_pose::object_location` on the map, `cells` the capture's
-    /// isolated query of the map, `observer` the local player.
-    pub(crate) fn capture(
-        entity: &crate::sim::game_entity::GameEntity,
-        location: crate::sim::components::DriveCoord,
-        sim: &crate::sim::world::Simulation,
-        rules: &crate::rules::ruleset::RuleSet,
-        cells: Option<&crate::map::resolved_terrain::NativeCellQuery<'_>>,
-        binary_frame: u32,
-        observer: Option<InternedId>,
-    ) -> Self {
-        Self {
-            enemy_sensed_prefilter: enemy_sensed_prefilter(entity),
-            foundation: (entity.category() == EntityCategory::Structure)
-                .then(|| parse_foundation_size(entity.seldom.type_facts.foundation())),
-            location: [location.x, location.y, location.z],
-            navigation_cell: cells.and_then(|cells| {
-                crate::sim::movement::ground_pose::entity_navigation_cell_identity(
-                    entity,
-                    cells,
-                    Some((rules, sim.interner())),
+    /// Refactor parity, not a native golden: the fact combinations the
+    /// pre-move client predicates answered, recorded before the move.
+    #[test]
+    fn moved_registration_predicates_match_the_pre_move_client() {
+        let corpus: serde_json::Value =
+            serde_json::from_str(include_str!("../seat_radar_visibility_parity.json")).unwrap();
+        let rows = corpus["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), 1200);
+        for row in rows {
+            let boolean = |index: usize| row[index].as_bool().unwrap();
+            let integer = |index: usize| row[index].as_i64().unwrap() as i32;
+            let expected = RadarVisibilityResult {
+                visible: boolean(row.as_array().unwrap().len() - 2),
+                out_code: integer(row.as_array().unwrap().len() - 1) as u8,
+            };
+            let discovered = boolean(row.as_array().unwrap().len() - 3);
+            let actual = if integer(0) == 0 {
+                radar_mobile_registration_visibility(
+                    RadarMobileVisibilityFacts {
+                        type_invisible: boolean(1),
+                        sinking: boolean(2),
+                        object_alive: boolean(3),
+                        in_limbo: boolean(4),
+                        owner_is_human_player: boolean(5),
+                        fresh_in_playfield: boolean(6),
+                        shrouded: boolean(7),
+                        cloak_state: integer(8),
+                        has_sensor: boolean(9),
+                        allied_with_current_player: boolean(10),
+                        height_leptons: integer(11),
+                        veteran_radar_invisible: boolean(12),
+                    },
+                    discovered,
                 )
-                .ok()
-            }),
-            combat_flash_remaining: entity
-                .seldom
-                .radar_combat_flash
-                .remaining(binary_frame as i32),
-            disguise_house: [false, true]
-                .map(|allied| entity.disguise_house(false, observer, allied)),
-            navigation_cell_words: sim
-                .navigation_target_coordinate(
-                    crate::sim::components::NavTargetRef::object(entity.stable_id()),
-                    None,
-                    rules,
+            } else {
+                radar_building_registration_visibility(
+                    RadarBuildingVisibilityFacts {
+                        type_invisible: boolean(1),
+                        in_limbo: boolean(2),
+                        owner_is_human_player: boolean(3),
+                        fresh_in_playfield: boolean(4),
+                        both_corners_shrouded: boolean(5),
+                        cloak_state: integer(6),
+                        building_cloak_stage: integer(7) as u8,
+                        fogged: boolean(8),
+                        has_sensor: boolean(9),
+                        allied_with_current_player: boolean(10),
+                    },
+                    discovered,
                 )
-                .ok()
-                .map(|point| {
-                    (
-                        crate::util::lepton::lepton_to_cell_packed(point.x),
-                        crate::util::lepton::lepton_to_cell_packed(point.y),
-                    )
-                }),
+            };
+            assert_eq!(actual, expected, "{row}");
         }
-    }
-
-    fn location(&self) -> crate::sim::components::DriveCoord {
-        let [x, y, z] = self.location;
-        crate::sim::components::DriveCoord { x, y, z }
     }
 }

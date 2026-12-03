@@ -614,7 +614,7 @@ impl OpeningCapture {
         // housing offline, even though its live alert array loaded correctly.
         let receipt =
             crate::app::match_runtime::sim_tick::advance_in_game_runtime_exact_step(state)?;
-        let mut expected = crate::render::radar::ClientRadarEvents::from_saved(before.clone())?;
+        let mut expected = crate::sim::seat_radar::RadarEvents::from_saved(before.clone())?;
         expected.advance_to_frame(
             receipt.tick_after,
             &crate::app::state::active_rules(&state.frontend, &state.match_state)

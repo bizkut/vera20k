@@ -1175,8 +1175,9 @@ What implementing changed in the plan, and what phase 2 leaves:
   alike, and a whole-map read changes nothing. Two worlds that differ only in hidden state need the
   debug writes of phase 3.
 - **Not delivered**: alerts `NEW_CONSTRUCTION_OPTIONS` and `NEW_RALLY_POINT` (their producers are
-  the client's sidebar and click, E10), `TIMER` (no trigger effect), beacons (phase 4) and the
-  radar's deduplication; `EFFECT_KIND_PSYCHIC_REVEAL` (no lifetime in the simulation) and the gap
+  the client's sidebar and click, E10), `TIMER` (no trigger effect) and beacons (phase 4); the
+  radar's deduplication was delivered in phase 5 with `sim::seat_radar`;
+  `EFFECT_KIND_PSYCHIC_REVEAL` (no lifetime in the simulation) and the gap
   generator's owner; an event's previous owner; the `screen` class for other houses' objects;
   abilities' footprint and minimap fields. `RATE_LIMITED` counts one batch, not every batch staged
   for a frame.
@@ -1636,8 +1637,7 @@ battlefield origin and size, and `KIND_GROUP_CENTER` is the client's
 client's `Command::Select`; a lockstep seat's selection is its own). The
 headless screen stage now filters the simulation's display order to the
 camera window with `AddSelectable 0x006D9EF0`'s 32-pixel margin at zoom 1;
-the client's presentation-span path is unchanged. Radar remains a later
-seat-interface chain. Residuals: a headless seat
+the client's presentation-span path is unchanged. Residuals: a headless seat
 orders its selection membership by entity-store order because the simulation
 holds only the selected bit (the windowed client passes its native ledger
 order); result codes for a navigation with no candidate are `INVALID_TARGET`,
@@ -1650,6 +1650,40 @@ whole-map readers, and during replay playback by choice: an offline replay
 carries the `AssignControlGroup` commands and could reconstruct the seat's
 groups by playing them, but the API does not present that reconstruction as
 the observed seat's list; a lockstep replay records no per-seat lists.
+
+Protocol 0.15 completes section 10 with radar and announcements. `sim::seat_radar`
+owns the generated surface's cell ↔ pixel projection (`CellToRadarPixel
+0x006550C0`, its inverse `0x00655CB8..0x00655D03`, `FUN_006557F0`,
+`RebuildRadarSurfaces 0x00654650`), the per-viewer registration predicate
+(`Techno+0x324 0x0070D1D0`, `Building+0x324 0x00457020`, the `RenderCellPixel
+0x00655C50` pixel test) and the per-viewer `CreateRadarEvent 0x0065FA70`
+array (dedupe, `InitRadarEvent 0x0065FC32`, `TickRadarEvent 0x0065FE00`,
+`CleanupExpiredEvents 0x006603B0`, review ring, save form). The windowed
+client calls the same owner: it keeps the captured `RadarFacts`, the retained
+tracker cache, colours, the draw pass and the sounds, and its `dispatch` admits
+at the sim tick before `MinimapRenderer::sync` advances the same tick. The API
+keeps one `RadarEvents` per seat in `SeatBook`, advances it each frame and
+admits every radar-gated alert through that seat's array, so a repeat inside a
+type's dedupe distance is no longer reported and one seat's event never
+reaches another. An offline seat is the local house's client path. `QueryRadar`
+answers the projection in both directions with the generated size, zoom and
+aperture offset; it is geometry only, has no visibility or object content and
+changes no state. The move was pinned by corpora recorded from the pre-move
+client: four retail maps including odd raw sizes (XMP03T4 140×154, GoldSt
+198×146, Arena 140×140, invasion 152×142), 1,200 mobile/building fact
+combinations, and two event sequences (stock and constructor configs) with
+full live-state snapshots. They are refactor-parity fixtures, not native
+goldens. Residuals: the minimap's feature layers, radar dots, beacons layer
+and radar spatial actions (minimap `Order`, `CameraMove{minimap_point}`,
+radar-click centring) are phase 6; the API does not expose the radar's dots
+yet; admitted event types without an alert kind (combat, non-combat, silent
+impacts) are recorded in the seat's array but only the kinds section 7 lists
+are reported; type-5 enemy-sensed events remain renderer-produced. Section
+10's table is now complete. Phase 5's acceptance items still open are
+`seat_interface_parity` named over every part as one suite (each part now has
+its own corpus), `keyboard_catalog_test` for `ActionUI` (the keyboard mapping
+is not built), the `abilities` query, and the windowed-game-unchanged
+verification run (the per-part corpora and LAN replays stand in until then).
 
 ## Risks
 
@@ -1694,6 +1728,7 @@ the observed seat's list; a lockstep replay records no per-seat lists.
 
 | Version | Date | Change |
 | --- | --- | --- |
+| 0.19.0 | 2026-12-03 | Phase 5 completes section 10: radar projection, per-viewer visibility and event admission in core (`sim::seat_radar`), the client switched, per-seat radar events and deduped alerts, `QueryRadar`, and the pre-move parity corpora; phase 5's remaining acceptance items are named. |
 | 0.18.0 | 2026-12-02 | Phase 5 continues: the camera position and clamp in core (`sim::seat_camera`), the client switched, per-seat cameras, `ActionCameraMove`, `KIND_GROUP_CENTER`, `PlayerRaw.camera`, and the screen-scoped selection stage closed. |
 | 0.17.0 | 2026-12-02 | Phase 5 continues: the sidebar in core (`sim::seat_sidebar`), per-seat strips and cameo clicks, `ObservationUI.sidebar`, and the shared native production command builder. |
 | 0.16.0 | 2026-12-02 | Phase 5 continues: order-mode state and Planning Mode edit policy in core, `ActionRawPlan` and `ActionToggleMode`, the client switched, the per-seat capacity and commit fix, and the recorded order-mode parity. |

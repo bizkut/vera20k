@@ -315,6 +315,13 @@ struct SeatBook {
     /// Factory links, prediction gates and ready buildings. Interface state,
     /// never the shared simulation's and never hashed.
     sidebar: vera20k_core::sim::seat_sidebar::SeatSidebar,
+    /// The seat's radar-event array (RFC 0002 section 10): the per-viewer
+    /// `CreateRadarEvent` owner. Presentation state, never hashed, never
+    /// exchanged, cloned by a quick save.
+    radar: vera20k_core::sim::seat_radar::events::RadarEvents,
+    /// The seat's cached generated radar surface, rebuilt on the playfield
+    /// authority revision.
+    radar_geometry: raw::alerts::RadarGeometryCache,
     /// The seat's camera (RFC 0002 sections 9 and 10): position, viewport and
     /// clamp. Interface state, never the shared simulation's, never hashed and
     /// never exchanged; a quick save carries it with the seat's book.
@@ -3796,7 +3803,18 @@ fn keep_seat_frame(
             book.control_groups.replace_member(*from, *to);
         }
     }
-    let alerts = raw::alerts::frame_alerts(scenario, player_id, output, reached);
+    let alerts = raw::alerts::frame_alerts(
+        scenario,
+        player_id,
+        output,
+        reached,
+        &mut book.radar,
+        &mut book.radar_geometry,
+    );
+    book.radar.advance_to_frame(
+        reached,
+        &scenario.runtime.resources.rules.radar_event_config,
+    );
     book.reports.keep(FrameReports {
         actions,
         errors,
@@ -8400,4 +8418,71 @@ mod tests {
             );
         });
     }
+    /// A frame's radar admission precedes that same frame's advance, as in
+    /// the windowed client: `dispatch_sim_sound_events` admits at the sim tick
+    /// (`MinimapRenderer::admit_radar_event`), then the drawing sync's
+    /// `RadarClass::Draw` tick (`advance_to_frame`) runs for that tick. The
+    /// new event therefore takes its first state step in its creation frame.
+    #[test]
+    #[ignore = "requires the retail install: a stock map"]
+    fn an_api_frames_radar_admission_precedes_the_creation_frames_advance() {
+        let mut scenario = crate::raw::fixture::alamo();
+        let house = *scenario.sim().houses().order().first().expect("a house");
+        let mut seat = Seat {
+            token: String::new(),
+            house,
+            player_id: 0,
+            connection: None,
+            detached: false,
+            pledge: None,
+            step_answer: None,
+            book: SeatBook::default(),
+        };
+        let mut output = scenario
+            .runtime
+            .advance_frame(
+                &[],
+                SIM_TICK_MS,
+                TickLane::Ordinary,
+                &mut FrameEffects::default(),
+            )
+            .expect("the frame finishes");
+        let reached = scenario.sim().session().tick();
+        let request = vera20k_core::sim::radar::RadarEventRequest::new(
+            vera20k_core::sim::radar::RadarEventType::Combat,
+            10,
+            10,
+        );
+        output.sound_events = vec![vera20k_core::sim::world::SimSoundEvent::RadarEvent {
+            radar: request,
+        }];
+        keep_seat_frame(
+            &scenario,
+            &mut seat,
+            &vera20k_core::sim::ext_modules::ClientOutbox::default(),
+            &output,
+            Vec::new(),
+            Vec::new(),
+            reached,
+        );
+        let saved = seat.book.radar.saved();
+        assert_eq!(saved.events.len(), 1, "the event is admitted");
+        let event = &saved.events[0];
+        let sim = scenario.sim();
+        let geometry =
+            vera20k_core::sim::seat_radar::geometry::NativeRadarSurfaceGeometry::from_playfield(
+                sim.resolved_terrain().expect("resolved terrain"),
+                sim.playfield_bounds().expect("playfield bounds"),
+            )
+            .expect("a generated surface");
+        let initial = vera20k_core::sim::seat_radar::geometry::native_event_initial_radius(
+            event.radar_pixel,
+            geometry.generated_size(),
+        );
+        assert!(
+            f32::from_bits(event.radius) < initial as f32,
+            "the creation frame ticks the event; admission must precede the advance"
+        );
+    }
+
 }

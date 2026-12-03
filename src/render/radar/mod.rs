@@ -1,16 +1,18 @@
-//! The sidebar radar (`RadarClass`): the generated terrain surface and its
-//! geometry, the retained object tracker, the client-local event array, the
-//! housing animation, the minimap renderer that draws them, and VERA's
-//! optional HD radar.
+//! The sidebar radar (`RadarClass`): the generated terrain surface, the
+//! retained object tracker, the minimap renderer that draws them, the event
+//! outlines and VERA's optional HD radar.
+//!
+//! The seat interface's radar projection, per-viewer visibility predicate and
+//! event admission live in [`crate::sim::seat_radar`] (RFC 0002 E10, phase 5);
+//! this module keeps drawing, colours, hit testing and the retained tracker
+//! cache.
 
 pub mod anim;
 pub(super) mod compose;
 mod current_cell;
 mod events;
-#[cfg(test)]
-pub(crate) use events::saved_radar_fixture;
-pub(crate) use events::{ClientRadarEvents, SavedRadarEventsError};
-pub(super) mod geometry;
+mod facts;
+pub(crate) use facts::RadarFacts;
 mod hd;
 mod helpers;
 mod interaction;
@@ -22,5 +24,3 @@ mod terrain_updates;
 pub use terrain_updates::RadarTerrainBacklog;
 mod tracker;
 mod viewport;
-mod visibility;
-pub(crate) use visibility::RadarFacts;

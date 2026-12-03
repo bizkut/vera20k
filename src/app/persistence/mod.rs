@@ -218,7 +218,7 @@ pub(crate) enum PreparedLoadError {
     #[error(transparent)]
     LocalView(#[from] crate::sim::snapshot::saved_local_view::SavedLocalViewError),
     #[error(transparent)]
-    RadarEvents(#[from] crate::render::radar::SavedRadarEventsError),
+    RadarEvents(#[from] crate::sim::seat_radar::SavedRadarEventsError),
 }
 
 impl From<SnapshotRestoreError> for PreparedLoadError {

@@ -10,7 +10,7 @@ from vera20k_api import api_pb2 as pb
 def test_only_the_administrator_may_end_the_server(empty_server):
     admin = empty_server.controller
     assert admin.ping().admin
-    assert admin.ping().build.api_version == '0.14'
+    assert admin.ping().build.api_version == '0.15'
     assert admin.status == pb.STATUS_LAUNCHED
 
     with empty_server.connect() as seat:

@@ -7,7 +7,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use super::current_cell::CurrentRadarCellAuthority;
-use super::geometry::NativeRadarSurfaceGeometry;
+use crate::sim::seat_radar::geometry::NativeRadarSurfaceGeometry;
 use super::helpers::{MINIMAP_WIDTH, OverlayPixel, TerrainPixels, set_pixel};
 use super::projection::aperture_pixel;
 use super::terrain::{NativeRadarCellColors, NativeRadarCellUpdate, NativeRadarTerrainSurface};

@@ -49,7 +49,7 @@ struct PreparedSavedResources {
     map: SavedMapMetadata,
     local_view: PreparedSavedLocalView,
     power_bar_anim: PowerBarAnimState,
-    radar_events: crate::render::radar::ClientRadarEvents,
+    radar_events: crate::sim::seat_radar::RadarEvents,
     radar_housing: Option<crate::sim::snapshot::saved_local_view::SavedRadarHousing>,
     credits_counter: Option<i32>,
     lighting: crate::map::lighting::SavedCellLighting,
@@ -65,7 +65,7 @@ pub(crate) struct CommittedSavedGame {
     pub(crate) terrain_grid: Option<TerrainGrid>,
     pub(crate) local_view: PreparedSavedLocalView,
     pub(crate) power_bar_anim: PowerBarAnimState,
-    pub(crate) radar_events: crate::render::radar::ClientRadarEvents,
+    pub(crate) radar_events: crate::sim::seat_radar::RadarEvents,
     pub(crate) radar_housing: Option<crate::sim::snapshot::saved_local_view::SavedRadarHousing>,
     pub(crate) credits_counter: Option<i32>,
     pub(crate) details: CommittedLoadPresentation,
@@ -117,10 +117,10 @@ impl PreparedSavedGame {
         )?)?;
         let credits_counter = saved_view.take_credits_counter();
         let radar_housing = saved_view.take_radar_housing();
-        let radar_events = crate::render::radar::ClientRadarEvents::from_saved(
+        let radar_events = crate::sim::seat_radar::RadarEvents::from_saved(
             saved_view
                 .take_radar_events()
-                .ok_or(crate::render::radar::SavedRadarEventsError::Missing)?,
+                .ok_or(crate::sim::seat_radar::SavedRadarEventsError::Missing)?,
         )?;
         if saved.fixed_art_hash() != view.rules_owner.fixed_art().content_hash() {
             return Err(PreparedLoadError::Resources(

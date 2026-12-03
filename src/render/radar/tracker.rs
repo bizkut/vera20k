@@ -27,13 +27,10 @@ use crate::render::snapshot::SnapshotObject;
 use crate::rules::house_colors::HouseColorRamps;
 use crate::rules::ruleset::RuleSet;
 use crate::sim::intern::InternedId;
-use crate::sim::vision::FogState;
-use crate::sim::world::ControlProjection;
 use crate::util::lookup_hash::{LookupMap, LookupSet};
 
-use super::geometry::NativeRadarSurfaceGeometry;
 use super::helpers::owner_dot_color;
-use super::visibility::{RadarRegistrationVisibilityFacts, radar_cell_shrouded};
+use crate::sim::seat_radar::visibility::RadarObjectUpdate;
 
 const TRACKER_BUCKET_COUNT: usize = 256;
 
@@ -42,54 +39,6 @@ pub(super) struct RadarTrackerEntry {
     pub stable_id: u64,
     pub x: i32,
     pub y: i32,
-}
-
-#[derive(Debug, Clone, Copy)]
-pub(super) struct RadarProjectionFacts {
-    pub native_surface: Option<NativeRadarSurfaceGeometry>,
-    pub world_origin_x: f32,
-    pub world_origin_y: f32,
-    pub world_width: f32,
-    pub world_height: f32,
-    pub map_offset_x: f32,
-    pub map_offset_y: f32,
-    pub map_pixel_w: f32,
-    pub map_pixel_h: f32,
-}
-
-impl RadarProjectionFacts {
-    pub fn cell_axis_scale(self) -> f32 {
-        if let Some(surface) = self.native_surface {
-            return surface.zoom();
-        }
-        // Mapless/headless adapter retained for tests without MapClass data.
-        let x_scale =
-            self.map_pixel_w / self.world_width.max(1.0) * (crate::map::terrain::TILE_WIDTH * 0.5);
-        let y_scale = self.map_pixel_h / self.world_height.max(1.0)
-            * (crate::map::terrain::TILE_HEIGHT * 0.5);
-        x_scale.abs().min(y_scale.abs()).max(f32::EPSILON)
-    }
-
-    /// The mapless fallback's cell under pixel `(x, y)`. A generated surface
-    /// answers from its own table
-    /// ([`super::terrain::NativeRadarTerrainSurface::visibility_cell`]).
-    pub fn mapless_pixel_to_cell(self, x: i32, y: i32) -> Option<(u16, u16)> {
-        debug_assert!(self.native_surface.is_none());
-        let normalized_x = (x as f32 - self.map_offset_x) / self.map_pixel_w.max(1.0);
-        let normalized_y = (y as f32 - self.map_offset_y) / self.map_pixel_h.max(1.0);
-        let screen_x = self.world_origin_x + normalized_x * self.world_width;
-        let screen_y = self.world_origin_y + normalized_y * self.world_height;
-        // Inverse of iso_to_screen: sx=(rx-ry)*TILE_WIDTH/2 and
-        // sy=(rx+ry)*TILE_HEIGHT/2.
-        let rx = screen_x / crate::map::terrain::TILE_WIDTH
-            + screen_y / crate::map::terrain::TILE_HEIGHT;
-        let ry = screen_y / crate::map::terrain::TILE_HEIGHT
-            - screen_x / crate::map::terrain::TILE_WIDTH;
-        let rx = rx.round() as i32;
-        let ry = ry.round() as i32;
-        (rx >= 0 && ry >= 0 && rx <= i32::from(u16::MAX) && ry <= i32::from(u16::MAX))
-            .then_some((rx as u16, ry as u16))
-    }
 }
 
 pub(super) fn radar_entity_owner_color(
@@ -154,64 +103,6 @@ pub(super) fn radar_combat_flash_inverts(
     remaining > 0 && (remaining - 1) / period % 2 == 1 && current_player == Some(entity.owner())
 }
 
-/// RenderCellPixel's test of one tracker entry. `pixel_cell` is the cell its
-/// inverse (`0x00655CB8..0x00655D03`) names for the entry's pixel.
-pub(super) fn radar_pixel_candidate_eligible(
-    entry: RadarTrackerEntry,
-    frame: &impl crate::render::snapshot::SnapshotObjects,
-    houses: &crate::sim::houses::Houses,
-    local_owner: Option<InternedId>,
-    fog: &FogState,
-    alliances: &crate::sim::house_diplomacy::HouseAlliances,
-    full_visibility: bool,
-    control: &ControlProjection<'_>,
-    rules: Option<&RuleSet>,
-    interner: Option<&crate::sim::intern::StringInterner>,
-    pixel_cell: Option<(u16, u16)>,
-    cells: Option<&crate::map::resolved_terrain::NativeCellQuery<'_>>,
-) -> bool {
-    let Some(entity) = frame.object(entry.stable_id) else {
-        return false;
-    };
-    let object = rules
-        .zip(interner)
-        .and_then(|(rules, interner)| interner.object_type(entity.type_ref(), rules));
-
-    if let Some(local_owner) = local_owner {
-        if !full_visibility {
-            let (rx, ry) = pixel_cell.unwrap_or((entity.position().rx(), entity.position().ry()));
-            let owner_is_human = control.native_player_on(entity.owner(), Some(local_owner));
-            if radar_cell_shrouded(fog, cells, local_owner, (rx, ry)) && !owner_is_human {
-                return false;
-            }
-        }
-        // RenderCellPixel @ 0x00655DFF tests RadarInvisible before the later
-        // Insignificant/RadarVisible branch. RadarVisible cannot rescue a
-        // hostile RadarInvisible object.
-        // `PlayerPtr->Is_Ally_ByObject(object)` (`0x00655E09`), asked only of
-        // a RadarInvisible object: nothing else in this test reads it.
-        if object.is_some_and(|object| object.radar_invisible)
-            && entity.owner() != local_owner
-            && !interner
-                .is_some_and(|interner| alliances.is_allied(interner, local_owner, entity.owner()))
-        {
-            return false;
-        }
-    }
-
-    if object.is_some_and(|object| object.insignificant && !object.radar_visible)
-        && !houses
-            .get(&entity.owner())
-            .is_some_and(|house| !house.multiplay_passive())
-    {
-        return false;
-    }
-
-    // Negative native evidence: this live pixel gate does not read gap cover,
-    // current cloak state, Invisible=, or sensor state.
-    true
-}
-
 #[derive(Debug, Clone)]
 struct RadarObjectCache {
     cached_x: i32,
@@ -221,46 +112,6 @@ struct RadarObjectCache {
     owner: InternedId,
     local_front: bool,
     pixels: Vec<(i32, i32)>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct RadarObjectUpdate {
-    pub stable_id: u64,
-    pub owner: InternedId,
-    pub origin: (i32, i32),
-    pub event_source_cell: Option<(u16, u16)>,
-    pub enemy_sensed_prefilter: bool,
-    /// Ares `SensorArray.Warn=`: TechnoClass_RadarTrackingUpdate_
-    /// AnnounceDetected10016E60 (hook70DA95) skips the type-5 event of a
-    /// type that does not warn. True unless the game's Ares switch read the
-    /// key.
-    pub sensor_array_warn: bool,
-    pub foundation: Option<(u32, u32)>,
-    pub radar_scale: f32,
-    pub discovery_observed: bool,
-    pub visibility: RadarRegistrationVisibilityFacts,
-    pub local_front: bool,
-    /// Present with the native radar surface ([`RadarSurfaceEdge`]).
-    pub surface_edge: Option<RadarSurfaceEdge>,
-}
-
-/// TechnoClass+0x4A0's off-surface step (`0x0070DADC..0x0070DB64`): the
-/// generated surface's size (`pRadarSurface` GetRect, vt+0x78) and, when the
-/// object's cell (GetCell, vt+0x1C4) is in the playfield
-/// (`MapClass::Is_Cell_In_Playfield @ 0x00578540`, mode 1), its Location
-/// re-projected with clamping (`FUN_006557F0`, clamp 1). Builders fill it when
-/// the fresh pixel lies off the surface, and always for Buildings, whose
-/// cached pixel the tracker may test instead.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct RadarSurfaceEdge {
-    pub size: (i32, i32),
-    pub in_playfield_origin: Option<(i32, i32)>,
-}
-
-impl RadarSurfaceEdge {
-    pub fn contains(self, pixel: (i32, i32)) -> bool {
-        (0..self.size.0).contains(&pixel.0) && (0..self.size.1).contains(&pixel.1)
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -628,8 +479,10 @@ pub(super) fn radar_foundation_brush(
 #[cfg(all(test, tests_render_a_r))]
 mod tests {
     use super::*;
-    use crate::render::radar::visibility::RadarMobileVisibilityFacts;
     use crate::sim::intern::test_intern;
+    use crate::sim::seat_radar::visibility::{
+        RadarMobileVisibilityFacts, RadarRegistrationVisibilityFacts, RadarSurfaceEdge,
+    };
 
     fn visible_mobile_facts() -> RadarMobileVisibilityFacts {
         RadarMobileVisibilityFacts {

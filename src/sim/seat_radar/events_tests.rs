@@ -8,8 +8,8 @@ fn configured() -> RadarEventConfig {
     ))
 }
 
-fn queue_ready() -> ClientRadarEvents {
-    let mut queue = ClientRadarEvents::default();
+fn queue_ready() -> RadarEvents {
+    let mut queue = RadarEvents::default();
     queue.finish_baseline();
     queue
 }
@@ -26,7 +26,7 @@ fn saved_alerts_round_trip_without_animation_and_clear_postload_review_ring() {
     let saved = saved_radar_fixture();
     let bytes = crate::util::save_codec::serialize(&saved).unwrap();
     let decoded: SavedRadarEvents = crate::util::save_codec::deserialize(&bytes).unwrap();
-    let mut restored = ClientRadarEvents::from_saved(decoded).unwrap();
+    let mut restored = RadarEvents::from_saved(decoded).unwrap();
     assert_eq!(restored.saved(), saved);
     assert_eq!(restored.cycle_cell(Instant::now()), None);
     assert!(!restored.create_enemy_sensed(source((1, 1), (1, 1)), 100, (140, 108), &configured()));
@@ -59,7 +59,7 @@ fn load_keeps_invisible_dedup_and_resumes_the_next_animation_frame() {
     assert!(!original.events[0].needs_draw);
     assert!(original.create_enemy_sensed(source((50, 50), (70, 70)), 300, (140, 108), &config));
     original.advance_to_frame(310, &config);
-    let mut restored = ClientRadarEvents::from_saved(original.saved()).unwrap();
+    let mut restored = RadarEvents::from_saved(original.saved()).unwrap();
     assert!(!restored.create(
         RadarEventType::BaseUnderAttack,
         origin,
@@ -89,7 +89,7 @@ fn malformed_saved_animation_is_rejected_before_installation() {
     let mut saved = saved_radar_fixture();
     saved.events[0].rotation = f32::NAN.to_bits();
     assert!(matches!(
-        ClientRadarEvents::from_saved(saved),
+        RadarEvents::from_saved(saved),
         Err(SavedRadarEventsError::NonFiniteAnimation { index: 0 })
     ));
 }
@@ -148,38 +148,6 @@ fn compiled_event_rows_match_gamemd() {
 }
 
 #[test]
-fn only_native_drawing_types_have_outline_colors() {
-    let white = ([255, 255, 255, 255], [128, 128, 128, 255]);
-    let yellow = ([255, 255, 0, 255], [128, 128, 0, 255]);
-    let cyan = ([0, 255, 255, 255], [0, 128, 128, 255]);
-    for (event_type, colors) in [
-        (RadarEventType::Combat, white),
-        (RadarEventType::Noncombat, yellow),
-        (RadarEventType::Dropzone, yellow),
-        (RadarEventType::BaseUnderAttack, white),
-        (RadarEventType::HarvesterUnderAttack, white),
-        (RadarEventType::EnemyObjectSensed, cyan),
-        (RadarEventType::BeaconPlaced, yellow),
-        (RadarEventType::ConstructionComplete, yellow),
-    ] {
-        assert_eq!(outline_colors(event_type), Some(colors));
-    }
-    for event_type in [
-        RadarEventType::UnitReady,
-        RadarEventType::UnitLost,
-        RadarEventType::UnitRepaired,
-        RadarEventType::SpyInfiltration,
-        RadarEventType::BuildingCaptured,
-        RadarEventType::ImpactSilent,
-        RadarEventType::BridgeRepaired,
-        RadarEventType::StructureAbandoned,
-        RadarEventType::AllyUnderAttack,
-    ] {
-        assert_eq!(outline_colors(event_type), None);
-    }
-}
-
-#[test]
 fn reinforcement_cells_share_review_order_without_creating_or_deduping_events() {
     let mut queue = queue_ready();
     let config = configured();
@@ -223,4 +191,96 @@ fn reinforcement_cells_share_review_order_without_creating_or_deduping_events() 
     }
     queue.reset_for_view_change();
     assert_eq!(queue.cycle_cell(restart), None);
+}
+
+fn state(queue: &RadarEvents) -> serde_json::Value {
+    serde_json::json!({
+        "last_advanced_frame": queue.last_advanced_frame,
+        "events": queue
+            .events
+            .iter()
+            .map(|event| {
+                serde_json::json!([
+                    event.event_type as u8,
+                    event.source.cell.0,
+                    event.source.cell.1,
+                    event.source.radar_pixel.0,
+                    event.source.radar_pixel.1,
+                    event.created_frame,
+                    event.radius.to_bits(),
+                    event.rotation.to_bits(),
+                    event.rotation_speed.to_bits(),
+                    event.fade.to_bits(),
+                    event.fade_speed.to_bits(),
+                    event.expanding,
+                    event.needs_draw,
+                    event.phase_started_frame,
+                ])
+            })
+            .collect::<Vec<_>>(),
+        "newest_attack_cell": queue.newest_attack_cell(),
+    })
+}
+
+/// Refactor parity, not a native golden: the admission, dedupe, animation and
+/// expiry sequence recorded from the pre-move client owner.
+#[test]
+fn moved_event_admission_matches_the_pre_move_client() {
+    let corpus: serde_json::Value =
+        serde_json::from_str(include_str!("../seat_radar_event_parity.json")).unwrap();
+    let sequences = corpus["sequences"].as_array().unwrap();
+    assert_eq!(sequences.len(), 2);
+    for sequence in sequences {
+        let config = match sequence["config"].as_str().unwrap() {
+            "stock" => configured(),
+            "ctor" => RadarEventConfig::default(),
+            other => panic!("unknown config {other}"),
+        };
+        let mut queue = queue_ready();
+        for step in sequence["steps"].as_array().unwrap() {
+            match step["op"].as_str().unwrap() {
+                "admit" => {
+                    let accepted = queue.admit(
+                        crate::sim::radar::RadarEventRequest::new(
+                            match step["kind"].as_u64().unwrap() {
+                                0 => RadarEventType::Combat,
+                                1 => RadarEventType::Noncombat,
+                                3 => RadarEventType::BaseUnderAttack,
+                                6 => RadarEventType::UnitReady,
+                                11 => RadarEventType::BeaconPlaced,
+                                other => panic!("unknown kind {other}"),
+                            },
+                            step["cell"][0].as_u64().unwrap() as u16,
+                            step["cell"][1].as_u64().unwrap() as u16,
+                        ),
+                        step["frame"].as_u64().unwrap(),
+                        Some(((74, 35), (140, 108))),
+                        &config,
+                    );
+                    assert_eq!(
+                        accepted,
+                        step["accepted"].as_bool().unwrap(),
+                        "{} {:?}",
+                        sequence["config"],
+                        step
+                    );
+                }
+                "advance" => {
+                    queue.advance_to_frame(step["frame"].as_u64().unwrap(), &config);
+                }
+                "remember" => {
+                    queue.remember_event_cell((5, 6));
+                    queue.remember_event_cell((7, 8));
+                }
+                other => panic!("unknown op {other}"),
+            }
+            assert_eq!(
+                state(&queue),
+                step["state"],
+                "{} {:?}",
+                sequence["config"],
+                step["op"]
+            );
+        }
+    }
 }

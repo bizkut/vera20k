@@ -25,6 +25,8 @@ use vera20k_core::sim::announcements::{
 };
 use vera20k_core::sim::intern::InternedId;
 use vera20k_core::sim::radar::{RadarEventRequest, RadarEventType};
+use vera20k_core::sim::seat_radar::events::RadarEvents;
+use vera20k_core::sim::seat_radar::geometry::NativeRadarSurfaceGeometry;
 use vera20k_core::sim::trigger_runtime::TriggerEffect;
 use vera20k_core::sim::world::{SimFrameOutput, SimSoundEvent, Simulation};
 
@@ -37,6 +39,8 @@ pub(crate) fn frame_alerts(
     seat: u32,
     output: &SimFrameOutput,
     game_loop: u64,
+    radar: &mut RadarEvents,
+    radar_geometry: &mut RadarGeometryCache,
 ) -> Vec<proto::Alert> {
     let sim = scenario.sim();
     let rules = &scenario.runtime.resources.rules;
@@ -49,6 +53,8 @@ pub(crate) fn frame_alerts(
         ),
         game_loop,
         ares: rules.ares_form(),
+        radar,
+        radar_geometry,
         alerts: Vec::new(),
     };
     for event in &output.sound_events {
@@ -70,12 +76,37 @@ pub(crate) fn frame_alerts(
     frame.alerts
 }
 
+/// One seat's generated radar surface, rebuilt only when the playfield
+/// authority revision moves. The surface is map-level, so every seat of a
+/// match reads the same geometry; the cache is per seat only because the
+/// alerts owner is (RFC 0002 section 10).
+#[derive(Default, Clone)]
+pub(crate) struct RadarGeometryCache {
+    revision: Option<u64>,
+    geometry: Option<NativeRadarSurfaceGeometry>,
+}
+
+impl RadarGeometryCache {
+    fn geometry(&mut self, sim: &Simulation) -> Option<NativeRadarSurfaceGeometry> {
+        let revision = sim.playfield_revision();
+        if self.revision != Some(revision) {
+            self.revision = Some(revision);
+            self.geometry = sim.resolved_terrain().zip(sim.playfield_bounds()).and_then(
+                |(terrain, bounds)| NativeRadarSurfaceGeometry::from_playfield(terrain, bounds),
+            );
+        }
+        self.geometry
+    }
+}
+
 struct FrameAlerts<'a> {
     sim: &'a Simulation,
     rules: &'a RuleSet,
     viewer: Viewer<'a>,
     game_loop: u64,
     ares: bool,
+    radar: &'a mut RadarEvents,
+    radar_geometry: &'a mut RadarGeometryCache,
     alerts: Vec<proto::Alert>,
 }
 
@@ -117,6 +148,20 @@ impl FrameAlerts<'_> {
         self.viewer.house().is_some() && !self.viewer.is_defeated()
     }
 
+    /// `CreateRadarEvent @ 0x0065FA70` for this seat: the per-seat live array
+    /// admits (or dedupes) the request exactly as the player's own client
+    /// does.
+    fn admit(&mut self, request: &RadarEventRequest) -> bool {
+        let geometry = self.radar_geometry.geometry(self.sim).map(|surface| {
+            (
+                surface.cell_to_surface_pixel((request.rx, request.ry)),
+                surface.generated_size(),
+            )
+        });
+        self.radar
+            .admit(*request, self.game_loop, geometry, &self.rules.radar_event_config)
+    }
+
     fn sound_event(&mut self, event: &SimSoundEvent) {
         match event {
             SimSoundEvent::BuildingComplete { owner, type_id } => {
@@ -137,8 +182,9 @@ impl FrameAlerts<'_> {
                 radar,
                 type_id,
             } => {
-                // `HouseClass::Place_Production 0x004FB5C6..0x004FB644`.
-                if self.viewer.receives(*owner, ViewerTest::HumanPlayer) {
+                // `HouseClass::Place_Production 0x004FB5C6..0x004FB644`: the
+                // type-6 radar accept gates the line.
+                if self.viewer.receives(*owner, ViewerTest::HumanPlayer) && self.admit(radar) {
                     self.push(
                         proto::AlertKind::UnitReady,
                         "EVA_UnitReady",
@@ -155,8 +201,9 @@ impl FrameAlerts<'_> {
                 radar,
                 ..
             } => {
-                // `HouseClass::NotifyUnderAttack 0x004F94FB/0x004F95B3`.
-                if self.viewer.receives(*owner, ViewerTest::PlayerPointer) {
+                // `HouseClass::NotifyUnderAttack 0x004F94FB/0x004F95B3`: the
+                // radar accept is native's only rate limit.
+                if self.viewer.receives(*owner, ViewerTest::PlayerPointer) && self.admit(radar) {
                     let (kind, eva) = if *miner {
                         (
                             proto::AlertKind::HarvesterUnderAttack,
@@ -172,8 +219,9 @@ impl FrameAlerts<'_> {
                 }
             }
             SimSoundEvent::AllyUnderAttack { owner, radar } => {
-                // `NotifyUnderAttack 0x004F95A0..0x004F95CF`: the ally line.
-                if self.viewer.receives(*owner, ViewerTest::PlayerPointer) {
+                // `NotifyUnderAttack 0x004F95A0..0x004F95CF`: the type-16
+                // radar accept, then the ally line.
+                if self.viewer.receives(*owner, ViewerTest::PlayerPointer) && self.admit(radar) {
                     self.push(
                         proto::AlertKind::AllyUnderAttack,
                         "EVA_OurAllyIsUnderAttack",
@@ -191,7 +239,19 @@ impl FrameAlerts<'_> {
                 ares,
             } => {
                 // `TechnoClass::Death_Announcement 0x004D98CA..0x004D9911`.
-                if self.viewer.receives(*owner, ViewerTest::HumanPlayer) {
+                if !self.viewer.receives(*owner, ViewerTest::HumanPlayer) {
+                    return;
+                }
+                match ares {
+                    // The stock line waits on the type-7 radar accept; Ares
+                    // plays the type's own line whatever the event answers.
+                    None if !self.admit(radar) => return,
+                    Some(ares) if ares.radar_event => {
+                        let _ = self.admit(radar);
+                    }
+                    _ => {}
+                }
+                {
                     let eva = match ares {
                         // Ares FootClass_Destroyed/BuildingClass_Destroyed_UnitLost
                         // speak the type's own line.
@@ -288,7 +348,7 @@ impl FrameAlerts<'_> {
             } => {
                 // `CheckAutoSellOrCivilian 0x004582D8`; the producer already
                 // applied `House50B6F0` and the EVA waits on radar admission.
-                if self.viewer.receives(*owner, ViewerTest::HumanPlayer) {
+                if self.viewer.receives(*owner, ViewerTest::HumanPlayer) && self.admit(radar) {
                     self.push(
                         proto::AlertKind::Other,
                         "EVA_StructureAbandoned",
@@ -305,9 +365,13 @@ impl FrameAlerts<'_> {
                 let Some(radar) = radar else {
                     return;
                 };
-                if radar
-                    .house
-                    .is_some_and(|house| Some(house) == self.viewer.house())
+                // The client admits the event on every process, but only the
+                // hut owner's line is reported.
+                let accepted = self.admit(radar);
+                if accepted
+                    && radar
+                        .house
+                        .is_some_and(|house| Some(house) == self.viewer.house())
                 {
                     let (rx, ry, _, _, _) = world.to_cell_sub_z();
                     self.push(
@@ -333,7 +397,7 @@ impl FrameAlerts<'_> {
                 } else {
                     self.viewer.receives(*owner, ViewerTest::PlayerPointer)
                 };
-                if admitted {
+                if admitted && self.admit(radar) {
                     self.push(
                         proto::AlertKind::Other,
                         "EVA_UnitRepaired",
@@ -382,7 +446,8 @@ impl FrameAlerts<'_> {
                 // `BuildingClass::ChangeOwner 0x004483C0..0x0044848F`.
                 let local_is_old = self.viewer.receives(*old_owner, ViewerTest::HumanPlayer);
                 let local_is_new = self.viewer.receives(*new_owner, ViewerTest::HumanPlayer);
-                let radar_accepted = radar.is_some();
+                let radar_accepted = (local_is_old || local_is_new)
+                    && radar.as_ref().is_some_and(|radar| self.admit(radar));
                 let cell = radar.as_ref().map(cell_of);
                 // Ares 3.0 hook 0x0044840B plays the type's `LostEvaEvent`.
                 let tech_lost = if self.ares {
@@ -461,7 +526,7 @@ impl FrameAlerts<'_> {
                 let local_is_owner = self.viewer.receives(*owner, ViewerTest::HumanPlayer);
                 let local_is_infiltrator =
                     self.viewer.receives(*infiltrator, ViewerTest::HumanPlayer);
-                let radar_accepted = local_is_owner || local_is_infiltrator;
+                let radar_accepted = (local_is_owner || local_is_infiltrator) && self.admit(radar);
                 for line in infiltration_eva_events(
                     *effect,
                     radar_accepted,
@@ -752,10 +817,12 @@ impl FrameAlerts<'_> {
                 );
             }
             SimSoundEvent::RadarEvent { radar } => {
-                // The all-client kinds: a reveal-to-all building's opening is
-                // the only one with an alert kind; a silent impact only draws
-                // an outline (section 7, "effects").
-                if radar.event_type == RadarEventType::ConstructionComplete {
+                // No player test: every client admits the event. A
+                // reveal-to-all building's opening (type 12) is the only one
+                // with an alert kind; a silent impact only draws an outline
+                // (section 7, "effects").
+                let accepted = self.admit(radar);
+                if accepted && radar.event_type == RadarEventType::ConstructionComplete {
                     self.push(
                         proto::AlertKind::ConstructionComplete,
                         "",
@@ -764,6 +831,13 @@ impl FrameAlerts<'_> {
                         radar.house,
                         "",
                     );
+                }
+            }
+            SimSoundEvent::AresAlliedRadarEvent { owner, radar } => {
+                // Ares 100731FD..10073236: `IsAlliedWith(PlayerPtr)` on the
+                // owner, then the event is created.
+                if self.viewer.is_allied(*owner) {
+                    let _ = self.admit(radar);
                 }
             }
             _ => {}
@@ -901,7 +975,14 @@ mod tests {
                     continue;
                 }
                 own_completion = true;
-                let alerts = frame_alerts(&scenario, 0, &output, game_loop);
+                let alerts = frame_alerts(
+                    &scenario,
+                    0,
+                    &output,
+                    game_loop,
+                    &mut RadarEvents::default(),
+                    &mut RadarGeometryCache::default(),
+                );
                 assert!(
                     alerts.iter().any(|alert| {
                         alert.kind == proto::AlertKind::ConstructionComplete as i32
@@ -911,7 +992,14 @@ mod tests {
                     }),
                     "the seat's own completion is announced: {alerts:?}"
                 );
-                let others = frame_alerts(&scenario, 1, &output, game_loop);
+                let others = frame_alerts(
+                    &scenario,
+                    1,
+                    &output,
+                    game_loop,
+                    &mut RadarEvents::default(),
+                    &mut RadarGeometryCache::default(),
+                );
                 assert!(
                     others
                         .iter()
@@ -923,4 +1011,52 @@ mod tests {
             assert!(own_completion, "the seat's GAPOWR never completed");
         });
     }
+    /// Admission is per seat: an event for one house never appears in
+    /// another seat's alerts or its radar array, and a repeat inside the
+    /// type's dedupe distance is not reported.
+    #[test]
+    #[ignore = "requires the retail install: a stock map"]
+    fn radar_admission_is_per_seat_and_deduped() {
+        fixture::on_game_stack(|| {
+            let mut scenario = fixture::alamo();
+            let houses = scenario.sim().houses().order().to_vec();
+            assert!(houses.len() >= 2, "the map has a second house");
+            let mut output = advance(&mut scenario);
+            let tick = scenario.sim().session().tick();
+            output.sound_events = vec![SimSoundEvent::UnitComplete {
+                owner: houses[0],
+                radar: RadarEventRequest::new(RadarEventType::UnitReady, 20, 20),
+                type_id: houses[0],
+            }];
+            let mut mine = RadarEvents::default();
+            let mut other = RadarEvents::default();
+            let mut geometry = RadarGeometryCache::default();
+            let own = frame_alerts(&scenario, 0, &output, tick, &mut mine, &mut geometry);
+            let theirs = frame_alerts(&scenario, 1, &output, tick, &mut other, &mut geometry);
+            assert!(
+                own.iter()
+                    .any(|alert| alert.kind == proto::AlertKind::UnitReady as i32),
+                "{own:?}"
+            );
+            assert!(
+                theirs
+                    .iter()
+                    .all(|alert| alert.kind != proto::AlertKind::UnitReady as i32),
+                "another seat never hears it: {theirs:?}"
+            );
+            assert_eq!(mine.events().len(), 1, "the seat's own event is live");
+            assert!(other.events().is_empty(), "the other seat admitted nothing");
+            // The same request at the same cell inside the type's dedupe
+            // distance creates no second event and reports nothing.
+            let repeat = frame_alerts(&scenario, 0, &output, tick, &mut mine, &mut geometry);
+            assert!(
+                repeat
+                    .iter()
+                    .all(|alert| alert.kind != proto::AlertKind::UnitReady as i32),
+                "{repeat:?}"
+            );
+            assert_eq!(mine.events().len(), 1);
+        });
+    }
+
 }

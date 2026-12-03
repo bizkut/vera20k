@@ -15,7 +15,7 @@ use bytemuck::{Pod, Zeroable};
 use crate::render::batch::{BatchRenderer, BatchTexture};
 use crate::render::shroud_buffer::{InstanceUpload, texture_entry, uniform_entry};
 
-use super::geometry::NativeRadarSurfaceGeometry;
+use crate::sim::seat_radar::geometry::NativeRadarSurfaceGeometry;
 use super::hd::HdRadar;
 use super::helpers::{MINIMAP_HEIGHT, MINIMAP_WIDTH};
 use super::terrain::NativeRadarTerrainSurface;

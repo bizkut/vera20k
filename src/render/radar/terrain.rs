@@ -9,7 +9,7 @@ use std::ops::Range;
 
 use crate::util::native_x87::{NativeF32Bits, NativeF64Bits, X87Chop53, X87Value};
 
-use super::geometry::NativeRadarSurfaceGeometry;
+use crate::sim::seat_radar::geometry::NativeRadarSurfaceGeometry;
 use super::helpers::RadarCellIndex;
 use crate::render::native_surface_format::RGB565;
 

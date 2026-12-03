@@ -405,7 +405,7 @@ fn production_radar_loss_and_reversal_preserve_final_gpu_pixels() {
     let white = batch.create_texture_on_device(&gpu.device, &gpu.queue, &[255; 16], 2, 2, None);
     let housing = quad(origin, [168., 110.]);
     let geometry =
-        super::radar::geometry::NativeRadarSurfaceGeometry::from_raw_rect(30, 20, 300, 180)
+        crate::sim::seat_radar::geometry::NativeRadarSurfaceGeometry::from_raw_rect(30, 20, 300, 180)
             .unwrap();
     let copy = super::radar::projection::generated_primary_copy_frame(geometry, 140., 108.);
     let mut map = quad(

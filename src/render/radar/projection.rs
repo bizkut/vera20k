@@ -6,7 +6,7 @@ use crate::map::playfield::PlayfieldBounds;
 use crate::map::terrain::{PlayfieldPresentationGeometry, TerrainGrid};
 
 use super::current_cell::CurrentRadarCellAuthority;
-use super::geometry::NativeRadarSurfaceGeometry;
+use crate::sim::seat_radar::geometry::NativeRadarSurfaceGeometry;
 use super::helpers::{
     COLOR_SHROUD, MINIMAP_HEIGHT, MINIMAP_WIDTH, OverlayPixel, TerrainPixel, TerrainPixels,
     compute_aspect_fit, overlay_radar_color, radar_color_for_cell, radar_colors_for_cell,
