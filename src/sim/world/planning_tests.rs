@@ -278,6 +278,48 @@ fn reserved_appends_join_only_their_own_groups_node() {
     assert_eq!(admit_plan_node_bound(&sim, &[1], &reservation), Ok(()));
 }
 
+/// A Joined append is a no-op in `planning_append`: it changes no path, so
+/// the source keeps its earlier tail. B holds fifteen nodes; A's X, A's Y,
+/// B's X, A's X (Joined) and A's Z must send Z to A's Y tail only, never B.
+#[test]
+fn a_joined_append_does_not_rewind_the_sources_reserved_tail() {
+    use crate::sim::seat_planning::{PlanReservation, admit_plan_node_bound};
+
+    let (mut sim, rules, primary) = shared_plan_world();
+    for x in 4..19 {
+        append_shared(&mut sim, &rules, primary, 0, 2, (x, 10));
+    }
+    assert_eq!(sim.planning.paths[&2].nodes.len(), 15);
+    let record = |sim: &Simulation, actor: u64, cell: (u16, u16)| {
+        encode_planning_order_record(
+            &sim.substrate.entities,
+            &sim.session,
+            &sim.houses,
+            primary,
+            &Command::Move {
+                entity_id: actor,
+                target_rx: cell.0,
+                target_ry: cell.1,
+            },
+            None,
+        )
+        .unwrap()
+    };
+    let mut reservation = PlanReservation::default();
+    for (actor, cell) in [
+        (1, (20, 10)),
+        (1, (21, 10)),
+        (2, (20, 10)),
+        (1, (20, 10)),
+        (1, (22, 10)),
+    ] {
+        let record = record(&sim, actor, cell);
+        reservation.record(&sim, primary, &Command::PlanningRecord { record });
+    }
+    // B: fifteen plus the node it joined = sixteen; Z rides A's Y tail.
+    assert_eq!(admit_plan_node_bound(&sim, &[1], &reservation), Ok(()));
+}
+
 fn fixture() -> (Simulation, RuleSet, InternedId) {
     let rules = RuleSet::from_ini(&crate::rules::ini_parser::IniFile::from_str(
         "[VehicleTypes]\n0=TEST\n[TEST]\nStrength=100\nSpeed=4\nLocomotor={4A582741-9839-11d1-B709-00A024DDAFD1}\nMovementZone=Normal\n",

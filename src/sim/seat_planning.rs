@@ -278,8 +278,8 @@ impl PlanReservation {
         if let Some(index) = existing
             && self.appended[index].members.contains(&growth.source)
         {
-            // Joined: nothing added, and the source now rides that node.
-            self.newest.insert(growth.source, index);
+            // Joined (0x00638208): planning_append returns before touching
+            // any path, so the source keeps the tail it had, not this node.
             return;
         }
         let members = self
