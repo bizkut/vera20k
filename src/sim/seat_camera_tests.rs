@@ -361,6 +361,13 @@ fn following_at_the_map_edge_counts_one_move_then_stays_put() {
     assert!(camera.update_follow(&sim, &[id], &[], bounds));
     let settled = camera.revision();
     assert_ne!(camera.position(), (0.0, 0.0));
+    // The follow commit is already clamped: the frame's clamp moves nothing.
+    camera.clamp(bounds);
+    assert_eq!(
+        camera.revision(),
+        settled,
+        "the follow commit is already clamped"
+    );
     for _ in 0..5 {
         assert!(!camera.update_follow(&sim, &[id], &[], bounds));
         assert_eq!(camera.revision(), settled);
