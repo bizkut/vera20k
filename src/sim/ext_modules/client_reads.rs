@@ -65,8 +65,8 @@ use vera20k_wasm_ext::{
 
 use super::vars::FIRST_DECLARED_VAR;
 use super::{
-    ModuleSource, ReadGate, Reader, Ref, View, decode_ref, house_ref, lookup_name, name_of_id,
-    techno_type, type_ref,
+    ModuleSource, ReadGate, Reader, Ref, View, cell_ref, decode_ref, house_ref, lookup_name,
+    name_of_id, techno_type, type_ref,
 };
 use crate::map::entities::EntityCategory;
 use crate::sim::game_entity::GameEntity;
@@ -444,6 +444,49 @@ pub fn sees_object(view: &ClientView<'_>, handle: i64) -> bool {
 /// object-dependent answer only for cells in sight.
 pub fn cell_in_sight(view: &ClientView<'_>, x: u16, y: u16) -> bool {
     view.cell_in_sight(x, y)
+}
+
+/// A cell's `Placeable`: whether the viewer's house may place the TechnoType
+/// `type_id` with its foundation's top left at (`x`, `y`), as the cell query
+/// reads it (RFC 0001 appendix 7.6). `Unsupported` for a non-building or an
+/// unknown id. This is the one read a feature layer or a placement preview
+/// needs beyond `get`, whose direct view names no placing type.
+pub fn placeable(
+    view: &ClientView<'_>,
+    x: u16,
+    y: u16,
+    type_id: u32,
+) -> Result<(i64, Status), Invalid> {
+    let at = View {
+        house: view.me().index,
+        object: None,
+        placing: Some(type_id),
+    };
+    let prop = property_id("Placeable").expect("Placeable is a declared property");
+    read_gated(view, cell_ref(x, y), prop, at)
+}
+
+/// A cell's `Placeable` for an already-resolved building type and the
+/// viewer's house. The same on-map and own-house gate [`placeable`] applies;
+/// the feature-layer reader resolves the armed type once per observation and
+/// calls this per distinct sampled cell.
+pub fn placeable_object(
+    view: &ClientView<'_>,
+    x: u16,
+    y: u16,
+    object: &crate::rules::object_type::ObjectType,
+) -> Result<(i64, Status), Invalid> {
+    let on_map = view
+        .sim()
+        .resolved_terrain()
+        .is_none_or(|terrain| terrain.cell(x, y).is_some());
+    if !on_map {
+        return Ok((0, Status::NotFound));
+    }
+    let Some(house) = view.me().id else {
+        return Ok(HIDDEN);
+    };
+    Ok(view.reader().placeable_object_at(x, y, house, object))
 }
 
 /// `client_get` for simulation references (kinds 0..4).

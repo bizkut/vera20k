@@ -835,6 +835,14 @@ pub struct ResolvedTerrainGrid {
     /// input) goes through `cell_mut`. A bump without a change only costs a
     /// rebuild.
     mutation_epoch: u64,
+    /// Bumped by every writer that changes a cell field a spatial projection
+    /// or a screen terrain layer reads: level/height, land type, build/flood
+    /// flags, bridge facts, deck and layer. Unlike `mutation_epoch`, the
+    /// straddling writers that index `cells` directly bump it, so derived
+    /// caches keyed on it cannot serve a stale projection after a bridge
+    /// collapse, a deformation or a recalc. Derived cache key only: never
+    /// serialized, hashed or exchanged, so it changes no simulation result.
+    cell_revision: u64,
     /// Production-only membership for native Size-diamond CellClass slots.
     /// `None` keeps synthetic/from_cells grids rectangular for focused tests.
     native_allocated: Option<crate::util::synced::Synced<Vec<bool>>>,
@@ -1258,6 +1266,7 @@ impl ResolvedTerrainGrid {
             native_tmp_draw_heights: Default::default(),
             shared_cell_dummy: SharedCellDummy::fresh(),
             mutation_epoch: 0,
+            cell_revision: 0,
             native_allocated: None,
             radar_color_valid: radar_color_valid.into(),
             damaged_radar_metadata: damaged_radar_metadata.into(),
@@ -1565,7 +1574,13 @@ impl ResolvedTerrainGrid {
     fn cell_mut(&mut self, rx: u16, ry: u16) -> Option<&mut ResolvedTerrainCell> {
         let idx = self.index(rx, ry)?;
         self.mutation_epoch = self.mutation_epoch.wrapping_add(1);
+        self.cell_revision = self.cell_revision.wrapping_add(1);
         self.cells.get_mut(idx)
+    }
+
+    /// Move [`Self::cell_revision`] for a writer that indexes `cells` itself.
+    fn bump_cell_revision(&mut self) {
+        self.cell_revision = self.cell_revision.wrapping_add(1);
     }
 
     /// [`Self::cell_mut`] for fixtures outside this module. A fixture may
@@ -1591,6 +1606,7 @@ impl ResolvedTerrainGrid {
     fn set_cell_level(&mut self, index: usize, level: u8) {
         self.cells[index].level = level;
         self.level_span.widen(level);
+        self.bump_cell_revision();
     }
 
     /// Signed bounds for ground and retained bridge projection bases, including
@@ -1618,6 +1634,12 @@ impl ResolvedTerrainGrid {
         self.mutation_epoch
     }
 
+    /// Revision of every cell field a projection or screen layer reads; see
+    /// the field note. A derived cache uses it as its terrain key.
+    pub fn cell_revision(&self) -> u64 {
+        self.cell_revision
+    }
+
     pub(crate) fn apply_dynamic_cell_state(
         &mut self,
         rx: u16,
@@ -1638,6 +1660,7 @@ impl ResolvedTerrainGrid {
             .then(|| self.cells[index].clone());
         state.apply(&mut self.cells[index]);
         self.set_cell_level(index, state.level);
+        self.bump_cell_revision();
         if let Some(base) = self.cells[index].retained_high_bridge_base_level() {
             self.level_span.widen(base);
         }
@@ -1776,6 +1799,52 @@ mod mutation_epoch_tests {
         let stable = grid.mutation_epoch();
         grid.set_terrain_object_occupation((5, 5), Some(1));
         assert_eq!(grid.mutation_epoch(), stable);
+    }
+
+    /// Every runtime writer that changes a projection-relevant cell field
+    /// must move `cell_revision`, the spatial screen cache's terrain key:
+    /// a level store, a runtime bridge flag stamp and the gap-flag write.
+    /// A stale key would serve a bridge collapse or a deformation as its old
+    /// deck and ground.
+    #[test]
+    fn runtime_cell_writers_move_the_projection_revision() {
+        use crate::map::bridge_facts::BridgeFlagStamp;
+
+        let mut grid = test_grid(16, 16, test_flat_cell);
+        let identity = grid.native_cell_identity((8, 8));
+        let before = grid.cell_revision();
+        grid.write_native_cell_level(identity, 6);
+        assert!(
+            grid.cell_revision() > before,
+            "a level store must move the revision"
+        );
+
+        let marked = grid.cell_revision();
+        let updates = grid.apply_runtime_bridge_flag_stamp(BridgeFlagStamp::new((8, 8), 0, true));
+        assert!(!updates.is_empty(), "the stamp reaches a real cell");
+        assert!(
+            grid.cell_revision() > marked,
+            "a bridge stamp must move the revision"
+        );
+
+        let flagged = grid.cell_revision();
+        let (cell, _) = grid.apply_bridge_gap_flag_write((8, 8), true);
+        assert!(cell.is_some(), "the gap write reaches a real cell");
+        assert!(
+            grid.cell_revision() > flagged,
+            "a bridge gap write must move the revision"
+        );
+
+        let written = grid.cell_revision();
+        grid.write_native_cell_flags(
+            identity,
+            crate::map::bridge_facts::BRIDGE_FLAG_ANCHOR_SELF
+                | crate::map::bridge_facts::BRIDGE_FLAG_STRUCTURAL,
+        );
+        assert!(
+            grid.cell_revision() > written,
+            "a raw flag write must move the revision"
+        );
     }
 }
 

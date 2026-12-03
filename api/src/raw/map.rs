@@ -117,7 +117,7 @@ fn overlay_index(reference: i64) -> Option<u32> {
 }
 
 /// The overlay type index on `reference`, from the gate's `Overlay` property.
-fn overlay_type(view: &ClientView<'_>, reference: i64) -> Option<u8> {
+pub(super) fn overlay_type(view: &ClientView<'_>, reference: i64) -> Option<u8> {
     let plus_one = overlay_index(read(view, reference, "Overlay")?)?;
     u8::try_from(plus_one.checked_sub(1)?).ok()
 }

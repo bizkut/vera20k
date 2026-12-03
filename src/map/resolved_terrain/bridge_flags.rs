@@ -293,6 +293,7 @@ impl ResolvedTerrainGrid {
     }
 
     pub(crate) fn set_authored_high_bridge_deck(&mut self, anchor: NativeCellIdentity, deck: i16) {
+        self.bump_cell_revision();
         if let NativeCellIdentity::Real(index) = anchor
             && let Some(cell) = self.cells.get_mut(index)
         {
@@ -346,7 +347,7 @@ impl ResolvedTerrainGrid {
         &mut self,
         stamp: BridgeFlagStamp,
     ) -> Vec<(usize, u32)> {
-        apply_native_bridge_flag_stamp_to_parts(
+        let updates = apply_native_bridge_flag_stamp_to_parts(
             self.cells.all_mut(),
             self.width,
             self.height,
@@ -354,7 +355,11 @@ impl ResolvedTerrainGrid {
             &self.shared_cell_dummy,
             stamp,
             None,
-        )
+        );
+        if !updates.is_empty() {
+            self.bump_cell_revision();
+        }
+        updates
     }
 
     /// Apply one authored high-bridge setter slot in native call order. The
@@ -393,6 +398,7 @@ impl ResolvedTerrainGrid {
                 self.cells[index].bridge_facts.native_anchor = stamp.set.then_some(anchor);
             }
             establish_high_bridge_deck(&mut self.cells[index]);
+            self.bump_cell_revision();
             Some(index)
         } else {
             self.shared_cell_dummy.stamp_coord(x, y);
@@ -424,6 +430,9 @@ impl ResolvedTerrainGrid {
             if let Some(cell) = self.cells.get_mut(index) {
                 refresh_runtime_bridge_projection(cell, false);
             }
+        }
+        if !updates.is_empty() {
+            self.bump_cell_revision();
         }
         updates
     }
@@ -468,9 +477,13 @@ impl ResolvedTerrainGrid {
             }
         };
         if let Some(index) = self.native_fixed_cell_index(coord.0, coord.1) {
-            let flags = &mut self.cells[index].bridge_facts.raw_flags;
-            *flags = update(*flags);
-            (Some(index), *flags)
+            let flags = {
+                let word = &mut self.cells[index].bridge_facts.raw_flags;
+                *word = update(*word);
+                *word
+            };
+            self.bump_cell_revision();
+            (Some(index), flags)
         } else {
             self.shared_cell_dummy
                 .stamp_coord(i32::from(coord.0), i32::from(coord.1));
@@ -522,6 +535,7 @@ impl ResolvedTerrainGrid {
                     | u32::from(saved);
             }
         }
+        self.bump_cell_revision();
         true
     }
 }

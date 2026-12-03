@@ -218,6 +218,7 @@ impl ResolvedTerrainGrid {
             self.damaged_radar_metadata[index] = None;
         }
         self.deformation_catalog = Some(catalog);
+        self.bump_cell_revision();
         changed
     }
 

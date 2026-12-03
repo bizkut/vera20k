@@ -334,6 +334,7 @@ impl ResolvedTerrainGrid {
             }
         }
         self.destroyable_cliff_catalog = Some(catalog);
+        self.bump_cell_revision();
         Some(DestroyableCliffMutation {
             #[cfg(any(test, feature = "test-support"))]
             family,

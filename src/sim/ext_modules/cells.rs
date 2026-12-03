@@ -31,7 +31,8 @@ use vera20k_wasm_ext::{Area, FindPage, Invalid, NAME_OVERLAY, NAME_TECHNO_TYPE, 
 use super::{Reader, Ref, View, cell_ref, decode_ref, techno_type, type_ref};
 use crate::map::resolved_terrain::{overlay_reduced_zone_type, zone_class};
 use crate::rules::locomotor_type::{MovementZone, SpeedType};
-use crate::rules::object_type::ObjectCategory;
+use crate::rules::object_type::{ObjectCategory, ObjectType};
+use crate::sim::intern::InternedId;
 use crate::sim::movement::locomotor::MovementLayer;
 use crate::sim::trigger_runtime::trigger_difficulty;
 
@@ -173,6 +174,19 @@ impl Reader<'_> {
         else {
             return (0, Status::NotFound);
         };
+        self.placeable_object_at(x, y, house, object)
+    }
+
+    /// [`Self::placeable`] with the placing type already resolved: the
+    /// feature-layer reader resolves the seat's armed building once per
+    /// observation instead of through `techno_type`'s linear scan per cell.
+    pub(crate) fn placeable_object_at(
+        &self,
+        x: u16,
+        y: u16,
+        house: InternedId,
+        object: &ObjectType,
+    ) -> (i64, Status) {
         if object.category != ObjectCategory::Building {
             return (0, Status::Ok);
         }

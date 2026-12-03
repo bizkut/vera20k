@@ -490,6 +490,36 @@ class PlayerCommon(_message.Message):
     buildings_killed: int
     def __init__(self, player_id: _Optional[int] = ..., credits: _Optional[int] = ..., power_output: _Optional[int] = ..., power_drain: _Optional[int] = ..., low_power: _Optional[bool] = ..., tech_level: _Optional[int] = ..., kills: _Optional[int] = ..., losses: _Optional[int] = ..., country: _Optional[str] = ..., side: _Optional[str] = ..., color: _Optional[str] = ..., spent_credits: _Optional[int] = ..., radar_online: _Optional[bool] = ..., units_lost: _Optional[int] = ..., buildings_lost: _Optional[int] = ..., built: _Optional[int] = ..., units_killed: _Optional[int] = ..., buildings_killed: _Optional[int] = ...) -> None: ...
 
+class SpatialObservation(_message.Message):
+    __slots__ = ("screen",)
+    SCREEN_FIELD_NUMBER: _ClassVar[int]
+    screen: SpatialScreenLayers
+    def __init__(self, screen: _Optional[_Union[SpatialScreenLayers, _Mapping]] = ...) -> None: ...
+
+class SpatialScreenLayers(_message.Message):
+    __slots__ = ("height_map", "visibility_map", "land_type", "resources", "overlay", "radiation", "effects", "buildable", "pathable", "placement")
+    HEIGHT_MAP_FIELD_NUMBER: _ClassVar[int]
+    VISIBILITY_MAP_FIELD_NUMBER: _ClassVar[int]
+    LAND_TYPE_FIELD_NUMBER: _ClassVar[int]
+    RESOURCES_FIELD_NUMBER: _ClassVar[int]
+    OVERLAY_FIELD_NUMBER: _ClassVar[int]
+    RADIATION_FIELD_NUMBER: _ClassVar[int]
+    EFFECTS_FIELD_NUMBER: _ClassVar[int]
+    BUILDABLE_FIELD_NUMBER: _ClassVar[int]
+    PATHABLE_FIELD_NUMBER: _ClassVar[int]
+    PLACEMENT_FIELD_NUMBER: _ClassVar[int]
+    height_map: ImageData
+    visibility_map: ImageData
+    land_type: ImageData
+    resources: ImageData
+    overlay: ImageData
+    radiation: ImageData
+    effects: ImageData
+    buildable: ImageData
+    pathable: ImageData
+    placement: ImageData
+    def __init__(self, height_map: _Optional[_Union[ImageData, _Mapping]] = ..., visibility_map: _Optional[_Union[ImageData, _Mapping]] = ..., land_type: _Optional[_Union[ImageData, _Mapping]] = ..., resources: _Optional[_Union[ImageData, _Mapping]] = ..., overlay: _Optional[_Union[ImageData, _Mapping]] = ..., radiation: _Optional[_Union[ImageData, _Mapping]] = ..., effects: _Optional[_Union[ImageData, _Mapping]] = ..., buildable: _Optional[_Union[ImageData, _Mapping]] = ..., pathable: _Optional[_Union[ImageData, _Mapping]] = ..., placement: _Optional[_Union[ImageData, _Mapping]] = ...) -> None: ...
+
 class ObservationRaw(_message.Message):
     __slots__ = ("player", "units", "map_state", "snapshots", "events", "alerts", "effects", "projectiles", "control_groups")
     PLAYER_FIELD_NUMBER: _ClassVar[int]

@@ -14,6 +14,7 @@
 
 use vera20k_core::headless_scenario::HeadlessScenario;
 use vera20k_core::map::resolved_terrain::ResolvedTerrainGrid;
+use vera20k_core::sim::combat::splash_cells;
 use vera20k_core::sim::ext_modules::client_reads::{self, ClientView};
 use vera20k_core::sim::ext_modules::house_ref;
 use vera20k_core::sim::intern::InternedId;
@@ -286,6 +287,113 @@ fn area_effect(
     }
 }
 
+/// The cells an effect covers for the spatial `effects` layer, using the
+/// same sim owner that decides its area: gap cover carries its cells, a
+/// radiation site the square its own field level is positive in
+/// (`RadiationState::cell_level` over the site's spread), a nuclear strike
+/// the warhead's `Apply_area_damage` splash cells (`splash_cells`), and every
+/// other effect only its centre cell (no owner area shape). Off-map cells are
+/// dropped.
+pub(crate) fn effect_area_cells(
+    scenario: &HeadlessScenario,
+    effect: &proto::Effect,
+) -> Vec<(u16, u16)> {
+    if !effect.cells.is_empty() {
+        return explicit_cells(effect);
+    }
+    let Some(center) = effect
+        .center
+        .as_ref()
+        .and_then(|cell| Some((u16::try_from(cell.x).ok()?, u16::try_from(cell.y).ok()?)))
+    else {
+        return Vec::new();
+    };
+    let sim = &scenario.sim();
+    let terrain = sim.resolved_terrain();
+    let on_map = |rx: u16, ry: u16| terrain.is_none_or(|terrain| terrain.cell(rx, ry).is_some());
+    let offset = |value: u16, delta: i16| -> Option<u16> {
+        i32::from(value)
+            .checked_add(i32::from(delta))?
+            .try_into()
+            .ok()
+    };
+    match proto::EffectKind::try_from(effect.kind).unwrap_or(proto::EffectKind::Unspecified) {
+        proto::EffectKind::RadiationSite => {
+            let Some(site) = sim.radiation().site_at(center) else {
+                return vec![center];
+            };
+            let spread = site.spread().clamp(0, i32::from(i16::MAX));
+            let mut cells = Vec::new();
+            for dy in -spread..=spread {
+                for dx in -spread..=spread {
+                    let (Some(rx), Some(ry)) =
+                        (offset(center.0, dy as i16), offset(center.1, dx as i16))
+                    else {
+                        continue;
+                    };
+                    if on_map(rx, ry) && sim.radiation().cell_level((rx, ry)) > 0.0 {
+                        cells.push((rx, ry));
+                    }
+                }
+            }
+            if cells.is_empty() {
+                vec![center]
+            } else {
+                cells
+            }
+        }
+        proto::EffectKind::NuclearStrike => {
+            let rules = &scenario.runtime.resources.rules;
+            let mut cells = Vec::new();
+            for projectile in sim.projectiles().iter().map(|(_, projectile)| projectile) {
+                let position = projectile.position();
+                let target = (
+                    u16::try_from(lepton_to_cell(position.x)).ok(),
+                    u16::try_from(lepton_to_cell(position.y)).ok(),
+                );
+                if target != (Some(center.0), Some(center.1)) {
+                    continue;
+                }
+                let Some(warhead) = sim
+                    .interner()
+                    .warhead_type(projectile.payload().warhead, rules)
+                else {
+                    continue;
+                };
+                if !warhead.nuke_maker {
+                    continue;
+                }
+                for (dx, dy) in splash_cells(warhead.cell_spread_f64) {
+                    let (Some(rx), Some(ry)) = (offset(center.0, *dx), offset(center.1, *dy))
+                    else {
+                        continue;
+                    };
+                    if on_map(rx, ry) {
+                        cells.push((rx, ry));
+                    }
+                }
+                break;
+            }
+            if cells.is_empty() {
+                vec![center]
+            } else {
+                cells
+            }
+        }
+        _ => vec![center],
+    }
+}
+
+/// The cells an effect already names (gap cover), as coordinates; a cell
+/// past `u16` is dropped.
+fn explicit_cells(effect: &proto::Effect) -> Vec<(u16, u16)> {
+    effect
+        .cells
+        .iter()
+        .filter_map(|cell| Some((u16::try_from(cell.x).ok()?, u16::try_from(cell.y).ok()?)))
+        .collect()
+}
+
 /// Whether this reader can see cell (`rx`, `ry`): the gate's own cell-sight
 /// decision (a spectator with the whole map sees every cell).
 fn visible(view: &ClientView<'_>, rx: u16, ry: u16) -> bool {
@@ -295,4 +403,32 @@ fn visible(view: &ClientView<'_>, rx: u16, ry: u16) -> bool {
 /// The map's cells, row by row.
 fn terrain_cells(terrain: &ResolvedTerrainGrid) -> impl Iterator<Item = (u16, u16)> + '_ {
     (0..terrain.height()).flat_map(move |ry| (0..terrain.width()).map(move |rx| (rx, ry)))
+}
+
+#[cfg(test)]
+mod effect_area_tests {
+    use super::*;
+
+    /// An effect that already carries its cells (the gap plane) keeps exactly
+    /// those cells; off-`u16` coordinates are dropped.
+    #[test]
+    fn an_explicit_effect_area_keeps_its_cells() {
+        let effect = proto::Effect {
+            kind: proto::EffectKind::GapGenerator as i32,
+            cells: vec![
+                proto::CellPoint { x: 3, y: 4 },
+                proto::CellPoint { x: 5, y: 6 },
+                proto::CellPoint {
+                    x: u32::from(u16::MAX) + 1,
+                    y: 1,
+                },
+            ],
+            center: None,
+            radius_cells: 0,
+            owner: None,
+            alliance: 0,
+            frames_left: None,
+        };
+        assert_eq!(explicit_cells(&effect), vec![(3, 4), (5, 6)]);
+    }
 }
