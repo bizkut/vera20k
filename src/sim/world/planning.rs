@@ -171,6 +171,18 @@ enum PlanningAppend {
     Added,
 }
 
+/// One issue-time planned append's path growth, as `planning_append` fans it
+/// out: the frame and coordinates it shares a node by (`0x0063819C...006381F3`)
+/// and every actor whose path receives the node (`0x00639A50`), the source
+/// alone with no tail.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanningAppendGrowth {
+    pub frame: i32,
+    pub coord: DriveCoord,
+    pub source: u64,
+    pub members: Vec<u64>,
+}
+
 #[derive(Clone, Copy)]
 enum PlanningAuthority {
     Stock,
@@ -2229,6 +2241,75 @@ impl Simulation {
     pub fn planning_connect_actors(&self, selected: &[u64]) -> Vec<u64> {
         planning_connect_actors(&self.planning, selected)
     }
+
+    /// The actors an issue-time planned append grows, and the frame and
+    /// coordinates it shares a node by. `None` when it adds nothing: the
+    /// record is not a flag-1 append, or its source already rides the
+    /// same-frame, same-coordinate node (`0x00638208`'s Joined). The 16-node
+    /// path bound counts these members, not one per event source.
+    pub fn planning_append_growth(
+        &self,
+        owner: InternedId,
+        record: &CommandRecord,
+    ) -> Option<PlanningAppendGrowth> {
+        let (order, planned) = MegaMissionRecord::decode_planned(record)?;
+        if planned != 1 {
+            return None;
+        }
+        let source = u64::try_from(order.source_id).ok()?;
+        let actor_house = self.substrate.entities.get(source)?.owner();
+        let authority = if self.session.has_custom_control_grants() {
+            PlanningAuthority::Source((record.house_id(), owner))
+        } else {
+            PlanningAuthority::Stock
+        };
+        let (group, _) = planning_append_group(
+            &self.substrate.entities,
+            &self.session,
+            &self.houses,
+            &self.planning,
+            source,
+            actor_house,
+            owner,
+            authority,
+            record,
+        );
+        let coord = planning_target_coords(
+            &self.substrate.entities,
+            &self.substrate.voxel_anims,
+            &self.terrain_objects,
+            self.map.resolved_terrain.as_ref(),
+            planning_record_target(record)?,
+        )?;
+        let frame = record.frame_stamp();
+        if let Some(id) = planning_append_shared_node(
+            &self.substrate.entities,
+            &self.substrate.voxel_anims,
+            &self.interner,
+            &self.terrain_objects,
+            &self.session,
+            &self.houses,
+            self.map.resolved_terrain.as_ref(),
+            &self.planning,
+            group,
+            coord,
+            frame,
+            authority,
+        ) && self
+            .planning
+            .nodes
+            .get(&id)
+            .is_some_and(|node| node.live_members.values().any(|&member| member == source))
+        {
+            return None;
+        }
+        Some(PlanningAppendGrowth {
+            frame,
+            coord,
+            source,
+            members: planning_connect_actors(&self.planning, &[source]),
+        })
+    }
 }
 
 /// `0x0063AD50` expands each selected Techno's tail group (token via
@@ -2862,6 +2943,71 @@ pub(super) fn apply_planning_record(
     }
 }
 
+/// The house an append's node joins, and the charge row the actor's token
+/// uses: `planning_append`'s `PlanningAuthority` arms. New paths belong to
+/// the actor's native House; an existing connected path retains its live
+/// group's House. The same charge row is released when the actor's token is
+/// cleared.
+fn planning_append_group(
+    entities: &EntityStore,
+    session: &ScenarioSession,
+    houses: &Houses,
+    planning: &crate::sim::world::planning::PlanningState,
+    actor: u64,
+    actor_house: InternedId,
+    owner: InternedId,
+    authority: PlanningAuthority,
+    record: &CommandRecord,
+) -> (InternedId, Option<usize>) {
+    match authority {
+        PlanningAuthority::Stock => (owner, session.network_source_house(record.house_id())),
+        PlanningAuthority::Source(_) => {
+            let group = planning
+                .paths
+                .get(&actor)
+                .and_then(|path| path.nodes.last())
+                .and_then(|&node| planning_node_house(entities, session, houses, planning, node))
+                .unwrap_or(actor_house);
+            (group, houses.index_of(actor_house))
+        }
+    }
+}
+
+/// `0x0063819C..0x006381F3`: the same-frame, same-coordinate node of `group`
+/// an append reuses, `None` when it starts one.
+fn planning_append_shared_node(
+    entities: &EntityStore,
+    voxel_anims: &VoxelAnimStore,
+    interner: &StringInterner,
+    terrain_objects: &TerrainObjectStore,
+    session: &ScenarioSession,
+    houses: &Houses,
+    terrain: Option<&ResolvedTerrainGrid>,
+    planning: &crate::sim::world::planning::PlanningState,
+    group: InternedId,
+    coord: DriveCoord,
+    frame: i32,
+    authority: PlanningAuthority,
+) -> Option<u64> {
+    let cell = coord_cell(coord)?;
+    planning_candidates(entities, session, houses, planning, group, cell)
+        .filter(|id| {
+            planning.nodes[id].frame == frame
+                && planning_node_coords(
+                    entities,
+                    voxel_anims,
+                    terrain_objects,
+                    terrain,
+                    planning,
+                    *id,
+                ) == Some(coord)
+                && planning_can_edit_node(
+                    entities, interner, session, houses, planning, *id, authority,
+                )
+        })
+        .min()
+}
+
 fn planning_append(
     entities: &EntityStore,
     voxel_anims: &VoxelAnimStore,
@@ -2888,22 +3034,17 @@ fn planning_append(
     if !authority.permits(entities, interner, session, houses, actor) {
         return PlanningAppend::Refused;
     }
-    let (group, charge_house) = match authority {
-        PlanningAuthority::Stock => (owner, session.network_source_house(record.house_id())),
-        PlanningAuthority::Source(_) => {
-            // New paths belong to the actor's native House. The same
-            // charge row is released when the actor's token is cleared.
-            // An existing connected path retains its live group's House.
-            let actor_house = entity.owner();
-            let group = planning
-                .paths
-                .get(&actor)
-                .and_then(|path| path.nodes.last())
-                .and_then(|&node| planning_node_house(entities, session, houses, &*planning, node))
-                .unwrap_or(actor_house);
-            (group, houses.index_of(actor_house))
-        }
-    };
+    let (group, charge_house) = planning_append_group(
+        entities,
+        session,
+        houses,
+        &*planning,
+        actor,
+        entity.owner(),
+        owner,
+        authority,
+        record,
+    );
     let Some(target) = planning_record_target(record) else {
         return PlanningAppend::Refused;
     };
@@ -2920,22 +3061,20 @@ fn planning_append(
     // (0x00638208, 0x00634290), before the disposition check 0x00638CE0:
     // the other members' events of a group append reach this.
     let frame = record.frame_stamp();
-    let shared = planning_candidates(entities, session, houses, &*planning, group, cell)
-        .filter(|id| {
-            planning.nodes[id].frame == frame
-                && planning_node_coords(
-                    entities,
-                    voxel_anims,
-                    terrain_objects,
-                    terrain,
-                    &*planning,
-                    *id,
-                ) == Some(coord)
-                && planning_can_edit_node(
-                    entities, interner, session, houses, &*planning, *id, authority,
-                )
-        })
-        .min();
+    let shared = planning_append_shared_node(
+        entities,
+        voxel_anims,
+        interner,
+        terrain_objects,
+        session,
+        houses,
+        terrain,
+        &*planning,
+        group,
+        coord,
+        frame,
+        authority,
+    );
     if let Some(id) = shared
         && planning.nodes[&id]
             .live_members
