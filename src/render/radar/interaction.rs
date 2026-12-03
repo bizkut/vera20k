@@ -3,7 +3,7 @@
 use crate::render::batch::SpriteInstance;
 use crate::render::snapshot::SnapshotObject;
 
-use super::geometry::NativeRadarSurfaceGeometry;
+use crate::sim::seat_radar::geometry::NativeRadarSurfaceGeometry;
 use super::minimap::MinimapRenderer;
 use super::projection::minimap_screen_point_to_camera_top_left;
 use super::viewport::{
@@ -454,10 +454,10 @@ impl MinimapRenderer {
 #[cfg(all(test, tests_render_a_r))]
 mod tests {
     use super::*;
-    use crate::render::radar::geometry::NativeRadarSurfaceGeometry;
-    use crate::render::radar::tracker::{RadarObjectUpdate, RetainedRadarTracker};
-    use crate::render::radar::visibility::{
-        RadarMobileVisibilityFacts, RadarRegistrationVisibilityFacts,
+    use crate::sim::seat_radar::geometry::NativeRadarSurfaceGeometry;
+    use crate::render::radar::tracker::RetainedRadarTracker;
+    use crate::sim::seat_radar::visibility::{
+        RadarMobileVisibilityFacts, RadarObjectUpdate, RadarRegistrationVisibilityFacts,
     };
     use crate::sim::intern::test_intern;
 

@@ -1503,7 +1503,7 @@ pub struct RequestQuery {
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct Query {
-    #[prost(oneof = "query::Query", tags = "1, 2, 3, 4, 5, 7, 8")]
+    #[prost(oneof = "query::Query", tags = "1, 2, 3, 4, 5, 7, 8, 9")]
     pub query: ::core::option::Option<query::Query>,
 }
 /// Nested message and enum types in `Query`.
@@ -1524,6 +1524,8 @@ pub mod query {
         CursorAction(super::QueryCursorAction),
         #[prost(message, tag = "8")]
         Threat(super::QueryThreat),
+        #[prost(message, tag = "9")]
+        Radar(super::QueryRadar),
     }
 }
 /// Ask what the same context click as ActionSmart would do, without issuing it.
@@ -1619,6 +1621,35 @@ pub struct QuerySuperWeaponTarget {
     #[prost(message, optional, tag = "2")]
     pub cell: ::core::option::Option<CellPoint>,
 }
+/// A signed pair: a generated-primary-surface pixel, or the signed cell its
+/// inverse names (either word may be negative).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct RadarPoint {
+    #[prost(int32, tag = "1")]
+    pub x: i32,
+    #[prost(int32, tag = "2")]
+    pub y: i32,
+}
+/// The generated primary radar surface's cell ↔ pixel projection. Geometry
+/// only: it reports no object and nothing about the seat's visibility.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct QueryRadar {
+    #[prost(oneof = "query_radar::Ask", tags = "1, 2")]
+    pub ask: ::core::option::Option<query_radar::Ask>,
+}
+/// Nested message and enum types in `QueryRadar`.
+pub mod query_radar {
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Oneof)]
+    pub enum Ask {
+        /// A cell; the answer is its generated-surface pixel.
+        #[prost(message, tag = "1")]
+        Cell(super::CellPoint),
+        /// A generated-surface pixel; the answer is the signed cell its inverse
+        /// names.
+        #[prost(message, tag = "2")]
+        Pixel(super::RadarPoint),
+    }
+}
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct ResponseQuery {
     /// One for each query, in order.
@@ -1627,7 +1658,7 @@ pub struct ResponseQuery {
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct QueryResult {
-    #[prost(oneof = "query_result::Result", tags = "1, 2, 3, 4, 5, 7, 8, 6")]
+    #[prost(oneof = "query_result::Result", tags = "1, 2, 3, 4, 5, 7, 8, 9, 6")]
     pub result: ::core::option::Option<query_result::Result>,
 }
 /// Nested message and enum types in `QueryResult`.
@@ -1648,10 +1679,38 @@ pub mod query_result {
         Threat(super::ThreatResult),
         #[prost(message, tag = "8")]
         CursorAction(super::CursorActionResult),
+        #[prost(message, tag = "9")]
+        Radar(super::RadarResult),
         /// The query names an object or cell contents the seat cannot read, or
         /// something unknown: nothing more is said.
         #[prost(string, tag = "6")]
         Unknown(::prost::alloc::string::String),
+    }
+}
+#[derive(Clone, Copy, PartialEq, ::prost::Message)]
+pub struct RadarResult {
+    /// The generated primary surface, in pixels.
+    #[prost(message, optional, tag = "1")]
+    pub generated_size: ::core::option::Option<Size2D>,
+    /// Pixels per raw cell axis (`CellToRadarPixel`'s zoom).
+    #[prost(float, tag = "2")]
+    pub zoom: f32,
+    /// `RebuildRadarSurfaces`' centred placement in the fixed 140×108 aperture.
+    #[prost(message, optional, tag = "3")]
+    pub aperture_offset: ::core::option::Option<RadarPoint>,
+    #[prost(oneof = "radar_result::Mapped", tags = "4, 5")]
+    pub mapped: ::core::option::Option<radar_result::Mapped>,
+}
+/// Nested message and enum types in `RadarResult`.
+pub mod radar_result {
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Oneof)]
+    pub enum Mapped {
+        /// The answer to `QueryRadar.cell`.
+        #[prost(message, tag = "4")]
+        Pixel(super::RadarPoint),
+        /// The answer to `QueryRadar.pixel`.
+        #[prost(message, tag = "5")]
+        SignedCell(super::RadarPoint),
     }
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]

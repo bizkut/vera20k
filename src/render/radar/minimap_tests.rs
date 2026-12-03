@@ -208,8 +208,9 @@ fn radar_pixel_radar_invisible_precedes_radar_visible_but_alliance_restores() {
     let fog = FogState::default();
     let mut alliances = HouseAllianceMap::default();
     assert!(!radar_pixel_candidate_eligible(
-        entry,
-        &radar_frame(&entities, &interner, None, 0),
+        radar_frame(&entities, &interner, None, 0)
+            .object(entry.stable_id)
+            .unwrap(),
         &houses,
         Some(local),
         &fog,
@@ -229,8 +230,9 @@ fn radar_pixel_radar_invisible_precedes_radar_visible_but_alliance_restores() {
     // the enemy's alliance with the player alone does not restore the dot.
     alliances.insert("ENEMY".to_string(), BTreeSet::from(["LOCAL".to_string()]));
     assert!(!radar_pixel_candidate_eligible(
-        entry,
-        &radar_frame(&entities, &interner, None, 0),
+        radar_frame(&entities, &interner, None, 0)
+            .object(entry.stable_id)
+            .unwrap(),
         &houses,
         Some(local),
         &fog,
@@ -254,8 +256,9 @@ fn radar_pixel_radar_invisible_precedes_radar_visible_but_alliance_restores() {
         interner.resolve(enemy),
     ));
     assert!(radar_pixel_candidate_eligible(
-        entry,
-        &radar_frame(&entities, &interner, None, 0),
+        radar_frame(&entities, &interner, None, 0)
+            .object(entry.stable_id)
+            .unwrap(),
         &houses,
         Some(local),
         &fog,

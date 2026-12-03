@@ -605,7 +605,15 @@ recording (E12) is not built.
 
 Field numbers and enum values never change meaning. A later version adds fields, enum values and
 request kinds; the numbers of the kinds the RFC plans are reserved in `Request` and `Response`
-now. A server answers a kind it does not know with `Response.error`. Version 0.14 adds the camera: `camera_move` (`ActionCameraMove.center`), the
+now. A server answers a kind it does not know with `Response.error`. Version 0.15 moves radar
+events and the cell ↔ radar-pixel projection to the core seat interface. It adds the `radar`
+query (`QueryRadar`; `QueryResult.radar`): a cell answers its generated primary-surface pixel,
+and a surface pixel answers the signed cell its inverse names, with the generated size, zoom and
+140×108 aperture offset. The query reports geometry only — no object and nothing about the
+seat's visibility — and changes no state. Alert delivery changes with it: radar events are now
+admitted through the seat's own live `CreateRadarEvent` array, so a repeat inside its type's
+dedupe distance is no longer reported, and two seats never share admission or an event.
+Version 0.14 adds the camera: `camera_move` (`ActionCameraMove.center`), the
 `Kind.KIND_GROUP_CENTER` selection kind, and `PlayerRaw.camera` with the seat's battlefield
 origin and viewport. Version 0.13 adds the sidebar: `ActionSidebarTab`, `ActionSidebarScroll`, `ActionCameoClick`,
 and `Observation.ui` (`ObservationUI.sidebar`) with each strip's cameo order and per-cameo

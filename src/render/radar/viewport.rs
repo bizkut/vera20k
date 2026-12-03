@@ -9,7 +9,7 @@
 use crate::render::batch::SpriteInstance;
 use crate::util::native_x87::{NativeF32Bits, X87Chop53, X87Value};
 
-use super::geometry::{NativeRadarSurfaceGeometry, RADAR_APERTURE_HEIGHT, RADAR_APERTURE_WIDTH};
+use crate::sim::seat_radar::geometry::{NativeRadarSurfaceGeometry, RADAR_APERTURE_HEIGHT, RADAR_APERTURE_WIDTH};
 use super::helpers::MINIMAP_DEPTH;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

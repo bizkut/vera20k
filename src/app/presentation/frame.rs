@@ -1071,6 +1071,64 @@ impl crate::render::snapshot::SnapshotObject for ObjectRecord {
     }
 }
 
+impl crate::sim::seat_radar::visibility::RadarSubject for ObjectRecord {
+    fn stable_id(&self) -> u64 {
+        self.id
+    }
+    fn owner(&self) -> InternedId {
+        self.owner
+    }
+    fn type_ref(&self) -> InternedId {
+        self.type_ref
+    }
+    fn category(&self) -> EntityCategory {
+        self.category
+    }
+    fn position(&self) -> &crate::sim::components::Position {
+        &self.position
+    }
+    fn lifecycle(&self) -> &crate::sim::world::ObjectLifecycle {
+        &self.lifecycle
+    }
+    fn cloak_state(&self) -> i32 {
+        self.cloak.as_ref().map_or(0, |cloak| cloak.state())
+    }
+    fn sinking(&self) -> bool {
+        self.sinking.is_active()
+    }
+    fn building_cloak_stage(&self) -> u8 {
+        self.answers.building_cloak_stage
+    }
+    fn veterancy(&self) -> &crate::sim::combat::veterancy::Veterancy {
+        &self.veterancy
+    }
+    fn center_xy(&self) -> [i32; 2] {
+        [self.hud.get_coords.x, self.hud.get_coords.y]
+    }
+    fn screen_position(&self) -> (f32, f32) {
+        let [x, y] = self.pose.screen;
+        (x, y)
+    }
+    fn on_bridge(&self) -> bool {
+        self.on_bridge
+    }
+    fn world_z_leptons_off_map(&self) -> i32 {
+        self.place.world_z_leptons_off_map
+    }
+    fn radar_enemy_sensed_prefilter(&self) -> bool {
+        self.scene.radar.enemy_sensed_prefilter_value()
+    }
+    fn radar_foundation(&self) -> Option<(u32, u32)> {
+        self.scene.radar.foundation_size()
+    }
+    fn radar_location(&self) -> crate::sim::components::DriveCoord {
+        self.scene.radar.location()
+    }
+    fn radar_navigation_cell(&self) -> Option<crate::map::cell_index::NativeCellIdentity> {
+        self.scene.radar.navigation_cell_identity()
+    }
+}
+
 impl crate::render::snapshot::SnapshotObjects for PresentationFrame {
     type Object = ObjectRecord;
     fn object(&self, id: u64) -> Option<&ObjectRecord> {

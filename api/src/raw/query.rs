@@ -36,6 +36,8 @@ pub(crate) fn query(
     let house = sim.houses().order().get(seat as usize).copied();
     // The request's `threat` work: candidates summed over its queries.
     let mut threat_budget = MAX_THREAT_PAIRS;
+    // The generated radar surface is map-level: build it once per request.
+    let mut radar_geometry = super::alerts::RadarGeometryCache::default();
     let results = request
         .queries
         .iter()
@@ -61,6 +63,9 @@ pub(crate) fn query(
                 Some(proto::query::Query::SuperweaponTarget(target)) => {
                     superweapon_target_answer(sim, rules, &view, house, target)
                 }
+                Some(proto::query::Query::Radar(radar)) => {
+                    radar_answer(radar_geometry.geometry(sim), radar)
+                }
                 Some(proto::query::Query::Threat(threat)) => {
                     let Some(left) = threat_budget.checked_sub(threat.candidate_tags.len()) else {
                         return unknown(TOO_MANY_PAIRS);
@@ -85,10 +90,60 @@ const UNKNOWN_SIGHT: &str = "cell not in sight";
 const UNKNOWN_TYPE: &str = "unknown type";
 const UNKNOWN_ZONE: &str = "unknown movement zone";
 const UNKNOWN_ZONES: &str = "no zone data";
+const UNKNOWN_RADAR: &str = "no generated radar surface";
 
 fn unknown(reason: &str) -> proto::QueryResult {
     proto::QueryResult {
         result: Some(proto::query_result::Result::Unknown(reason.to_owned())),
+    }
+}
+
+/// The generated primary radar surface's cell ↔ pixel projection (RFC 0002
+/// section 11, moved to `sim::seat_radar`): geometry only, no object and no
+/// visibility, and it changes no state.
+fn radar_answer(
+    surface: Option<vera20k_core::sim::seat_radar::geometry::NativeRadarSurfaceGeometry>,
+    query: &proto::QueryRadar,
+) -> proto::QueryResult {
+    let Some(surface) = surface else {
+        return unknown(UNKNOWN_RADAR);
+    };
+    let (generated_width, generated_height) = surface.generated_size();
+    let (aperture_x, aperture_y) = surface.aperture_offset();
+    let mut result = proto::RadarResult {
+        generated_size: Some(proto::Size2D {
+            x: generated_width.max(0) as u32,
+            y: generated_height.max(0) as u32,
+        }),
+        zoom: surface.zoom(),
+        aperture_offset: Some(proto::RadarPoint {
+            x: aperture_x,
+            y: aperture_y,
+        }),
+        mapped: None,
+    };
+    match query.ask.as_ref() {
+        Some(proto::query_radar::Ask::Cell(cell)) => {
+            let (Ok(x), Ok(y)) = (u16::try_from(cell.x), u16::try_from(cell.y)) else {
+                return unknown(UNKNOWN_CELL);
+            };
+            let (x, y) = surface.cell_to_surface_pixel((x, y));
+            result.mapped = Some(proto::radar_result::Mapped::Pixel(proto::RadarPoint {
+                x,
+                y,
+            }));
+        }
+        Some(proto::query_radar::Ask::Pixel(pixel)) => {
+            let (x, y) = surface.surface_pixel_to_signed_cell((pixel.x, pixel.y));
+            result.mapped = Some(proto::radar_result::Mapped::SignedCell(proto::RadarPoint {
+                x: i32::from(x),
+                y: i32::from(y),
+            }));
+        }
+        None => return unknown(UNKNOWN_QUERY),
+    }
+    proto::QueryResult {
+        result: Some(proto::query_result::Result::Radar(result)),
     }
 }
 
@@ -134,7 +189,12 @@ fn cursor_action_answer(
     let shift = keys.is_some_and(|keys| keys.shift);
     let alt = keys.is_some_and(|keys| keys.alt);
     let modifier = vera20k_core::sim::seat_interface::resolve_order_modifiers_for_selection(
-        sim, Some(rules), &selected, ctrl, shift, alt,
+        sim,
+        Some(rules),
+        &selected,
+        ctrl,
+        shift,
+        alt,
     );
     let action = if selected.is_empty() {
         let hover = hover.and_then(|hover| hover.techno()).filter(|hover| {
@@ -163,9 +223,9 @@ fn cursor_action_answer(
         query.selection_action(cell, hover).0
     };
     proto::QueryResult {
-        result: Some(proto::query_result::Result::CursorAction(click::cursor_result(
-            action.unwrap_or(CursorAction::Default),
-        ))),
+        result: Some(proto::query_result::Result::CursorAction(
+            click::cursor_result(action.unwrap_or(CursorAction::Default)),
+        )),
     }
 }
 
@@ -679,16 +739,21 @@ mod tests {
             let (unit, _, _) = seat_unit(&scenario);
             let before = scenario.sim().state_hash();
             let request = wrapping(vec![proto::Query {
-                query: Some(proto::query::Query::CursorAction(proto::QueryCursorAction {
-                    unit_tags: vec![unit],
-                    target: Some(proto::query_cursor_action::Target::UnitTag(unit)),
-                    modifiers: None,
-                    fallback_cell: None,
-                })),
+                query: Some(proto::query::Query::CursorAction(
+                    proto::QueryCursorAction {
+                        unit_tags: vec![unit],
+                        target: Some(proto::query_cursor_action::Target::UnitTag(unit)),
+                        modifiers: None,
+                        fallback_cell: None,
+                    },
+                )),
             }]);
             let response = query(&scenario, 0, &request);
             assert!(
-                matches!(result(&response), proto::query_result::Result::CursorAction(_)),
+                matches!(
+                    result(&response),
+                    proto::query_result::Result::CursorAction(_)
+                ),
                 "an own unit gives a cursor action: {response:?}"
             );
             assert_eq!(scenario.sim().state_hash(), before);
@@ -701,19 +766,31 @@ mod tests {
         fixture::on_game_stack(|| {
             let scenario = fixture::alamo();
             let (unit, x, y) = seat_unit(&scenario);
-            let cell = proto::CellPoint { x: x.into(), y: y.into() };
-            let build = |target, fallback_cell| proto::Query {
-                query: Some(proto::query::Query::CursorAction(proto::QueryCursorAction {
-                    unit_tags: vec![unit],
-                    target: Some(target),
-                    modifiers: None,
-                    fallback_cell,
-                })),
+            let cell = proto::CellPoint {
+                x: x.into(),
+                y: y.into(),
             };
-            let response = query(&scenario, 0, &wrapping(vec![
-                build(proto::query_cursor_action::Target::Cell(cell.clone()), None),
-                build(proto::query_cursor_action::Target::UnitTag(u64::MAX), Some(cell)),
-            ]));
+            let build = |target, fallback_cell| proto::Query {
+                query: Some(proto::query::Query::CursorAction(
+                    proto::QueryCursorAction {
+                        unit_tags: vec![unit],
+                        target: Some(target),
+                        modifiers: None,
+                        fallback_cell,
+                    },
+                )),
+            };
+            let response = query(
+                &scenario,
+                0,
+                &wrapping(vec![
+                    build(proto::query_cursor_action::Target::Cell(cell.clone()), None),
+                    build(
+                        proto::query_cursor_action::Target::UnitTag(u64::MAX),
+                        Some(cell),
+                    ),
+                ]),
+            );
             assert!(matches!(
                 response.results[0].result,
                 Some(proto::query_result::Result::CursorAction(_))
@@ -912,6 +989,107 @@ mod tests {
                 "a hidden target answers unknown: {:?}",
                 response
             );
+        });
+    }
+    /// `radar` answers the moved projection in both directions, reports only
+    /// geometry, and changes no state.
+    #[test]
+    #[ignore = "requires the retail install: a stock map"]
+    fn radar_query_round_trips_the_generated_surface() {
+        fixture::on_game_stack(|| {
+            let scenario = fixture::alamo();
+            let sim = scenario.sim();
+            let before = sim.state_hash();
+            let geometry =
+                vera20k_core::sim::seat_radar::geometry::NativeRadarSurfaceGeometry::from_playfield(
+                    sim.resolved_terrain().expect("resolved terrain"),
+                    sim.playfield_bounds().expect("playfield bounds"),
+                )
+                .expect("a generated surface");
+            let cell = (40u16, 30u16);
+            let (pixel_x, pixel_y) = geometry.cell_to_surface_pixel(cell);
+            let (signed_x, signed_y) = geometry.surface_pixel_to_signed_cell((pixel_x, pixel_y));
+            let request = wrapping(vec![
+                proto::Query {
+                    query: Some(proto::query::Query::Radar(proto::QueryRadar {
+                        ask: Some(proto::query_radar::Ask::Cell(proto::CellPoint {
+                            x: u32::from(cell.0),
+                            y: u32::from(cell.1),
+                        })),
+                    })),
+                },
+                proto::Query {
+                    query: Some(proto::query::Query::Radar(proto::QueryRadar {
+                        ask: Some(proto::query_radar::Ask::Pixel(proto::RadarPoint {
+                            x: pixel_x,
+                            y: pixel_y,
+                        })),
+                    })),
+                },
+                proto::Query {
+                    query: Some(proto::query::Query::Radar(proto::QueryRadar {
+                        ask: Some(proto::query_radar::Ask::Cell(proto::CellPoint {
+                            x: 70_000,
+                            y: u32::from(cell.1),
+                        })),
+                    })),
+                },
+            ]);
+            let response = query(&scenario, 0, &request);
+            let (generated_width, generated_height) = geometry.generated_size();
+            let (aperture_x, aperture_y) = geometry.aperture_offset();
+            let expected_size = Some(proto::Size2D {
+                x: generated_width.max(0) as u32,
+                y: generated_height.max(0) as u32,
+            });
+            let expected_aperture = Some(proto::RadarPoint {
+                x: aperture_x,
+                y: aperture_y,
+            });
+            let first = match response
+                .results
+                .first()
+                .and_then(|result| result.result.as_ref())
+            {
+                Some(proto::query_result::Result::Radar(result)) => result,
+                other => panic!("a radar answer: {other:?}"),
+            };
+            assert_eq!(first.generated_size, expected_size);
+            assert_eq!(first.aperture_offset, expected_aperture);
+            assert_eq!(first.zoom, geometry.zoom());
+            assert_eq!(
+                first.mapped,
+                Some(proto::radar_result::Mapped::Pixel(proto::RadarPoint {
+                    x: pixel_x,
+                    y: pixel_y,
+                }))
+            );
+            let second = match response
+                .results
+                .get(1)
+                .and_then(|result| result.result.as_ref())
+            {
+                Some(proto::query_result::Result::Radar(result)) => result,
+                other => panic!("a radar answer: {other:?}"),
+            };
+            assert_eq!(
+                second.mapped,
+                Some(proto::radar_result::Mapped::SignedCell(proto::RadarPoint {
+                    x: i32::from(signed_x),
+                    y: i32::from(signed_y),
+                }))
+            );
+            assert_eq!(
+                response
+                    .results
+                    .get(2)
+                    .and_then(|result| result.result.clone()),
+                Some(proto::query_result::Result::Unknown(
+                    super::UNKNOWN_CELL.to_owned()
+                )),
+                "a cell past u16 is unknown, never wrapped onto another cell"
+            );
+            assert_eq!(sim.state_hash(), before, "the query changes nothing");
         });
     }
 }

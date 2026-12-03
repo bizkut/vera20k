@@ -40,8 +40,8 @@ use std::collections::HashMap;
 
 use super::compose::{RadarCompositor, RadarStore, RadarVisibility};
 use super::current_cell::CurrentRadarCellAuthority;
-use super::events::{ClientRadarEvents, RadarEventSource};
-use super::geometry::NativeRadarSurfaceGeometry;
+use crate::sim::seat_radar::events::{RadarEventSource, RadarEvents};
+use crate::sim::seat_radar::geometry::NativeRadarSurfaceGeometry;
 use super::hd::HdRadar;
 use super::helpers::{
     COLOR_SHROUD, MINIMAP_DEPTH, MINIMAP_HEIGHT, MINIMAP_WIDTH, cell_visibility_color, dim_color,
@@ -58,11 +58,13 @@ use super::terrain_updates::{
 #[cfg(test)]
 use super::tracker::RadarTrackerEntry;
 use super::tracker::{
-    RadarObjectUpdate, RadarProjectionFacts, RetainedRadarTracker, radar_combat_flash_inverts,
-    radar_entity_owner_color, radar_pixel_candidate_eligible,
+    RetainedRadarTracker, radar_combat_flash_inverts, radar_entity_owner_color,
 };
 use super::viewport::NativeRadarViewportState;
-use super::visibility::{build_radar_object_update, radar_object_update_is_dummy_free};
+use crate::sim::seat_radar::visibility::{
+    RadarObjectUpdate, RadarProjectionFacts, build_radar_object_update,
+    radar_object_update_is_dummy_free, radar_pixel_candidate_eligible,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MinimapCellRadarSource {
@@ -216,7 +218,7 @@ pub struct MinimapRenderer {
     pub(super) radar_tracker: RetainedRadarTracker,
     /// Client-local type-5 live array and accepted-cell review ring. Native
     /// owns both beside RadarClass surfaces, never in serialized world state.
-    radar_events: ClientRadarEvents,
+    radar_events: RadarEvents,
     /// Client-local `RadarClass+0x14DC..0x14F8` current/previous rectangle.
     pub(super) viewport_state: NativeRadarViewportState,
 }
@@ -310,7 +312,7 @@ impl MinimapRenderer {
                 revision: playfield_revision,
             }),
             radar_tracker: RetainedRadarTracker::default(),
-            radar_events: ClientRadarEvents::default(),
+            radar_events: RadarEvents::default(),
             viewport_state: NativeRadarViewportState::default(),
         }
     }
@@ -471,7 +473,7 @@ impl MinimapRenderer {
     /// Successful Load660840/PostLoad660C50 replaces the live alert array,
     /// retaining animation while the already-prepared owner has an empty
     /// review ring and a fresh sighting baseline.
-    pub(crate) fn restore_radar_events(&mut self, events: ClientRadarEvents) {
+    pub(crate) fn restore_radar_events(&mut self, events: RadarEvents) {
         self.radar_events = events;
     }
 
@@ -648,13 +650,15 @@ impl MinimapRenderer {
         let projection = self.radar_projection_facts();
         let terrain = self.native_radar_terrain.as_ref();
         let winners = self.radar_tracker.visible_winners(|entry| {
+            let Some(entity) = frame.object(entry.stable_id) else {
+                return false;
+            };
             let pixel_cell = match terrain {
                 Some(terrain) => Some(terrain.visibility_cell((entry.x, entry.y))),
                 None => projection.mapless_pixel_to_cell(entry.x, entry.y),
             };
             radar_pixel_candidate_eligible(
-                entry,
-                frame,
+                entity,
                 houses,
                 local_owner,
                 fog,
@@ -726,7 +730,8 @@ impl MinimapRenderer {
         // wrong: the receiver is the beacon manager `0x0089C3B0`, gated on the
         // RDRBEACN counts). The event outlines must remain after object pixels.
         if let Some(surface) = self.native_radar_surface {
-            self.radar_events.draw(
+            super::events::draw_radar_events(
+                &self.radar_events,
                 (MINIMAP_WIDTH, MINIMAP_HEIGHT),
                 surface.generated_size(),
                 surface.aperture_offset(),
@@ -911,7 +916,7 @@ impl MinimapRenderer {
         self.radar_events.remember_event_cell(cell);
     }
 
-    /// The newest live attack event's cell ([`ClientRadarEvents::newest_attack_cell`]).
+    /// The newest live attack event's cell ([`RadarEvents::newest_attack_cell`]).
     #[cfg_attr(
         not(any(
             target_os = "android",

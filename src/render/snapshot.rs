@@ -7,6 +7,10 @@ use crate::map::entities::EntityCategory;
 use crate::sim::intern::InternedId;
 
 /// One object of the presentation frame, as the render drawers read it.
+#[allow(
+    dead_code,
+    reason = "presentation-frame facts are read by cfg-specific drawers; a generic use does not credit every method"
+)]
 pub(crate) trait SnapshotObject: Sync {
     fn stable_id(&self) -> u64;
     fn category(&self) -> EntityCategory;
@@ -40,7 +44,7 @@ pub(crate) trait SnapshotObject: Sync {
 
 /// The presentation frame's objects, by stable id.
 pub(crate) trait SnapshotObjects: Sync {
-    type Object: SnapshotObject + Sync;
+    type Object: SnapshotObject + crate::sim::seat_radar::visibility::RadarSubject + Sync;
     fn object(&self, id: u64) -> Option<&Self::Object>;
     fn objects(&self) -> impl Iterator<Item = &Self::Object>;
 }

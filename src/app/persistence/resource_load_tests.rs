@@ -451,7 +451,7 @@ fn native_saved_power() -> SavedPowerBar {
 }
 
 fn saved_radar_for_fixture() -> crate::sim::snapshot::saved_local_view::SavedRadarEvents {
-    let mut saved = crate::render::radar::saved_radar_fixture();
+    let mut saved = crate::sim::seat_radar::saved_radar_fixture();
     // Keep this resource fixture's distinct logical/native clocks (91/92).
     // Shift the live alert fixture's timeline with the restored world.
     let offset = saved.last_advanced_frame.unwrap() - 91;

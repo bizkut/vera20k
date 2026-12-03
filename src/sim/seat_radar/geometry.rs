@@ -1,14 +1,23 @@
-//! Native generated primary-radar surface geometry.
+//! Native generated primary-radar surface geometry (RFC 0002 E10, phase 5).
 //!
-//! This is client presentation authority. It is rebuilt from the current
-//! normalized playfield and never enters simulation snapshots or world hashes.
+//! Moved from `render/radar/geometry.rs`: the cell ↔ radar-pixel projection,
+//! its inverse and the generated surface's bounds are the seat interface's
+//! radar projection, so the windowed client, the API's `radar` query and a
+//! headless seat read one owner. This is presentation authority: it is
+//! rebuilt from the current normalized playfield, reads no canonical
+//! `NativeCellQuery`, writes nothing and never enters simulation snapshots or
+//! world hashes.
+//!
+//! ## Dependency rules
+//! - Part of sim/; depends on map/, rules/ and util/ only.
+//! - NEVER depends on render/, ui/, audio/, net/.
 
 use crate::map::playfield::PlayfieldBounds;
 use crate::map::resolved_terrain::ResolvedTerrainGrid;
 use crate::util::native_x87::{NativeF32Bits, NativeF64Bits, X87Chop53, X87Ordering, X87Value};
 
-pub(super) const RADAR_APERTURE_WIDTH: u32 = 140;
-pub(super) const RADAR_APERTURE_HEIGHT: u32 = 108;
+pub const RADAR_APERTURE_WIDTH: u32 = 140;
+pub const RADAR_APERTURE_HEIGHT: u32 = 108;
 const MAX_RADAR_WIDTH: i32 = RADAR_APERTURE_WIDTH as i32;
 const MAX_RADAR_HEIGHT: i32 = RADAR_APERTURE_HEIGHT as i32;
 const MAX_RADAR_WIDTH_BITS: u32 = 0x430c_0000;
@@ -21,7 +30,7 @@ const ONE_OVER_CELL_BITS: u32 = 0x3b80_0000;
 /// 0x00654490`, `GenerateTerrainSurface @ 0x006547C0`, and
 /// `RebuildRadarSurfaces @ 0x00654650`.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(in crate::render) struct NativeRadarSurfaceGeometry {
+pub struct NativeRadarSurfaceGeometry {
     raw_offset_x: i32,
     raw_offset_y: i32,
     raw_width: i32,
@@ -33,7 +42,7 @@ pub(in crate::render) struct NativeRadarSurfaceGeometry {
 
 /// `InitRadarEvent @ 0x0065FC32..0x0065FC5D`: maximum signed distance from
 /// the event center to an edge of the generated primary surface.
-pub(super) fn native_event_initial_radius(pixel: (i32, i32), surface_size: (i32, i32)) -> i32 {
+pub fn native_event_initial_radius(pixel: (i32, i32), surface_size: (i32, i32)) -> i32 {
     pixel
         .0
         .max(pixel.1)
@@ -104,7 +113,7 @@ impl NativeRadarSurfaceGeometry {
         )
     }
 
-    pub(in crate::render) fn from_raw_rect(
+    pub fn from_raw_rect(
         raw_offset_x: i32,
         raw_offset_y: i32,
         raw_width: i32,
@@ -391,6 +400,49 @@ fn native_floor(value: X87Value) -> i32 {
     }
 }
 
-#[cfg(all(test, tests_render_a_r))]
+/// Headless fallback mapping when no authoritative generated surface exists.
+///
+/// Returns `(offset_x, offset_y, mapped_w, mapped_h)` — the sub-region of the
+/// 140×108 aperture that the world maps to, centered with black margins on the
+/// shorter axis. Moved from `render/radar/helpers.rs`.
+pub fn compute_aspect_fit(world_w: f32, world_h: f32) -> (f32, f32, f32, f32) {
+    let width = RADAR_APERTURE_WIDTH as f32;
+    let height = RADAR_APERTURE_HEIGHT as f32;
+    let scale = (width / world_w).min(height / world_h);
+    let mapped_w = (world_w * scale).min(width);
+    let mapped_h = (world_h * scale).min(height);
+    let offset_x = (width - mapped_w) * 0.5;
+    let offset_y = (height - mapped_h) * 0.5;
+    (offset_x, offset_y, mapped_w, mapped_h)
+}
+
+/// Map a world-space position to a minimap pixel coordinate.
+///
+/// Uses the aspect-fit sub-region `(map_off_x, map_off_y, map_w, map_h)` so
+/// the fallback map is centered within the native aperture. Moved from
+/// `render/radar/helpers.rs`.
+#[allow(clippy::too_many_arguments)]
+pub fn world_to_minimap_pixel(
+    world_x: f32,
+    world_y: f32,
+    origin_x: f32,
+    origin_y: f32,
+    world_w: f32,
+    world_h: f32,
+    map_off_x: f32,
+    map_off_y: f32,
+    map_w: f32,
+    map_h: f32,
+) -> (u32, u32) {
+    let nx: f32 = (world_x - origin_x) / world_w;
+    let ny: f32 = (world_y - origin_y) / world_h;
+    let max_x: u32 = RADAR_APERTURE_WIDTH.saturating_sub(1);
+    let max_y: u32 = RADAR_APERTURE_HEIGHT.saturating_sub(1);
+    let px: u32 = (nx * map_w + map_off_x).clamp(0.0, max_x as f32) as u32;
+    let py: u32 = (ny * map_h + map_off_y).clamp(0.0, max_y as f32) as u32;
+    (px, py)
+}
+
+#[cfg(all(test, tests_sim_p_s))]
 #[path = "geometry_tests.rs"]
 mod tests;
