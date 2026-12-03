@@ -53,6 +53,19 @@ pub(crate) struct CheckedAction {
     /// group membership change, or object navigation with no candidate) seals
     /// without a refusal.
     pub no_commands_ok: bool,
+    /// A command the seat's own interface commits beside the action: an
+    /// OFFLINE `raw_affects_selection`'s `Select`. It reaches the frame, but
+    /// the action's success accounting does not wait on it, so a refused
+    /// order is never reported executed because its selection applied.
+    pub selection_command: Option<Command>,
+}
+
+impl CheckedAction {
+    /// The native command records the action consumes (`native_command_count`
+    /// plus its interface Select).
+    pub(crate) fn native_records(&self) -> usize {
+        native_command_count(&self.commands) + usize::from(self.selection_command.is_some())
+    }
 }
 
 /// What a failed check answers back, before the action id is attached.
@@ -203,12 +216,13 @@ pub(crate) fn check_actions_with_options(
             // OFFLINE it is the client's own selection, so it sends the
             // client's `Command::Select`; a LOCKSTEP seat's selection is
             // per-seat state. A later selection action's own Select follows.
+            // It rides beside the order: the ledger counts the order's own
+            // commands, never this selection, as its success.
             if !sim.session().execution_topology().is_lockstep() {
-                checked.commands.push(Command::Select {
+                checked.selection_command = Some(Command::Select {
                     entity_ids: units,
                     additive: false,
                 });
-                checked.no_commands_ok = false;
             }
         }
         outcomes.push(checked);
@@ -231,7 +245,7 @@ pub(crate) fn check_actions_with_options(
     let native: usize = outcomes
         .iter()
         .filter_map(|outcome| outcome.as_ref().ok())
-        .map(|checked| native_command_count(&checked.commands))
+        .map(|checked| checked.native_records())
         .sum();
     if native > frame_command_capacity(sim).saturating_sub(staged_commands) {
         return Err(outcomes
@@ -347,6 +361,7 @@ fn check_action(
             units: Vec::new(),
             commands: vec![Command::Cheer],
             no_commands_ok: false,
+            selection_command: None,
         }),
         // EVENT_DESTRUCT for the command House: the seat's house leaves as
         // a player who aborts (`0x0048CA34`).
@@ -355,6 +370,7 @@ fn check_action(
             units: Vec::new(),
             commands: vec![Command::Destruct],
             no_commands_ok: false,
+            selection_command: None,
         }),
         proto::action::Action::Diplomacy(diplomacy) => check_diplomacy(context, action, diplomacy),
         proto::action::Action::Smart(smart) => {
@@ -420,6 +436,7 @@ fn check_camera_move(
         units: Vec::new(),
         commands: Vec::new(),
         no_commands_ok: true,
+        selection_command: None,
     })
 }
 
@@ -518,6 +535,7 @@ fn check_smart(
             units: selected,
             commands: resolution.commands,
             no_commands_ok: false,
+            selection_command: None,
         });
     }
     // Planning Mode routes the click to the planned-order producer, as the
@@ -529,6 +547,7 @@ fn check_smart(
             units: selected,
             commands: Vec::new(),
             no_commands_ok: true,
+            selection_command: None,
         });
     }
     seat_planning::admit_plan_selection_reserved(
@@ -556,25 +575,31 @@ fn check_smart(
             PlanningOrder::Skipped => {}
         }
     }
-    // The records this click will add count against the path bound, with the
-    // batch's and the ledger's reservations.
-    seat_planning::admit_plan_node_room_reserved(
+    // The records this click will add count against the path bound by the
+    // progress each makes on its own actors' paths, with the batch's and the
+    // ledger's reservations.
+    let mut trial = plan_reservation.clone();
+    trial.extend(
         context.sim,
-        &selected,
-        planned.len(),
-        plan_reservation,
-    )
-    .map_err(|refusal| plan_refusal(refusal))?;
+        context.house,
+        planned
+            .iter()
+            .cloned()
+            .map(|record| Command::PlanningRecord { record }),
+    );
+    seat_planning::admit_plan_node_bound(context.sim, &selected, &trial)
+        .map_err(|refusal| plan_refusal(refusal))?;
+    *plan_reservation = trial;
     for record in planned {
         commands.push(Command::PlanningRecord { record });
     }
-    plan_reservation.extend(commands.iter().cloned());
     let no_commands_ok = commands.is_empty();
     Ok(CheckedAction {
         action: action.clone(),
         units: selected,
         commands,
         no_commands_ok,
+        selection_command: None,
     })
 }
 
@@ -693,6 +718,7 @@ fn check_selection(
                     units: Vec::new(),
                     commands: Vec::new(),
                     no_commands_ok: true,
+                    selection_command: None,
                 });
             };
             SelectionMutation {
@@ -786,6 +812,7 @@ fn check_selection(
         units: mutation.select,
         commands,
         no_commands_ok,
+        selection_command: None,
     })
 }
 
@@ -890,6 +917,7 @@ fn check_control_group(
         units,
         commands: Vec::new(),
         no_commands_ok: true,
+        selection_command: None,
     })
 }
 
@@ -927,6 +955,7 @@ fn check_offline_control_group(
                 units: current.to_vec(),
                 commands: vec![Command::AssignControlGroup { group, entity_ids }],
                 no_commands_ok: false,
+                selection_command: None,
             })
         }
         Kind::GroupRecall | Kind::GroupRecallAdditive => {
@@ -959,6 +988,7 @@ fn check_offline_control_group(
                 units: members,
                 commands,
                 no_commands_ok: false,
+                selection_command: None,
             })
         }
         Kind::GroupCenter => {
@@ -1012,6 +1042,7 @@ fn check_offline_control_group(
                 units: ordered,
                 commands,
                 no_commands_ok: !had_team,
+                selection_command: None,
             })
         }
         _ => unreachable!("only the control-group kinds reach here"),
@@ -1128,6 +1159,7 @@ fn check_diplomacy(
         units: Vec::new(),
         commands: vec![Command::Ally { house_index }],
         no_commands_ok: false,
+        selection_command: None,
     })
 }
 
@@ -1175,8 +1207,6 @@ fn check_plan(
         if let Some(refusal) = sim.planning_selection_refusal(&units) {
             return Err(planning_press_failure(refusal));
         }
-        seat_planning::admit_plan_node_room_reserved(sim, &units, plan.nodes.len(), reservation)
-            .map_err(|refusal| plan_refusal(refusal))?;
     }
     if plan.nodes.is_empty()
         && plan.connect_cell.is_none()
@@ -1332,13 +1362,21 @@ fn check_plan(
         .map(|record| Command::PlanningRecord { record })
         .collect();
     // Earlier plan actions in this batch (and the ledger's staged ones) count
-    // against the next action's limits.
-    reservation.extend(commands.iter().cloned());
+    // against the next action's limits. The 16-node path bound counts the
+    // progress each record makes on its own actors, not the records' number.
+    let mut trial = reservation.clone();
+    trial.extend(sim, house, commands.iter().cloned());
+    if !plan.nodes.is_empty() {
+        seat_planning::admit_plan_node_bound(sim, &units, &trial)
+            .map_err(|refusal| plan_refusal(refusal))?;
+    }
+    *reservation = trial;
     Ok(CheckedAction {
         action: action.clone(),
         units,
         commands,
         no_commands_ok: false,
+        selection_command: None,
     })
 }
 
@@ -1490,11 +1528,23 @@ fn check_toggle_mode(
     }
     if unselect {
         selection.clear();
+        // `SetRepairMode 0x004AC8C0` / `SetSellMode 0x004AC660` /
+        // `SetTogglePowerMode 0x004AC820` run `Unselect_All_With_Mode_Reset
+        // 0x0048DC90` on entry. OFFLINE the seat is the windowed client, which
+        // sends its own empty `Command::Select`; a LOCKSTEP seat's selection
+        // is per-seat state and commits nothing.
+        if !context.sim.session().execution_topology().is_lockstep() {
+            commands.push(Command::Select {
+                entity_ids: Vec::new(),
+                additive: false,
+            });
+        }
     }
     Ok(CheckedAction {
         action: action.clone(),
         units: Vec::new(),
         no_commands_ok: commands.is_empty(),
+        selection_command: None,
         commands,
     })
 }
@@ -1535,6 +1585,7 @@ fn check_sidebar_tab(
         units: Vec::new(),
         commands: Vec::new(),
         no_commands_ok: true,
+        selection_command: None,
     })
 }
 
@@ -1563,6 +1614,7 @@ fn check_sidebar_scroll(
         units: Vec::new(),
         commands: Vec::new(),
         no_commands_ok: true,
+        selection_command: None,
     })
 }
 
@@ -1614,6 +1666,7 @@ fn check_cameo_click(
             units: Vec::new(),
             commands: outcome.commands,
             no_commands_ok: true,
+            selection_command: None,
         }),
         Err(_) => Err(failure(
             proto::ActionResultCode::ActionResultInvalidTarget,
@@ -1722,6 +1775,7 @@ fn check_raw_order(
         units: checked.units().to_vec(),
         commands,
         no_commands_ok: false,
+        selection_command: None,
     })
 }
 
@@ -3504,7 +3558,10 @@ mod tests {
                 &[mcv],
                 "the last unit-naming order selects the MCV"
             );
-            let commands: Vec<_> = checked.iter().flat_map(|c| c.commands.clone()).collect();
+            let commands: Vec<_> = checked
+                .iter()
+                .flat_map(|c| c.commands.iter().chain(c.selection_command.iter()).cloned())
+                .collect();
             run_commands(&mut scenario, house, &commands);
             assert!(
                 scenario
@@ -3821,6 +3878,316 @@ mod tests {
         });
     }
 
+    /// A Planning Mode click with many units at one waypoint adds one node to
+    /// each unit's own path (`planning_append` shares the same-frame,
+    /// same-coordinate node), not the click's total record count to every
+    /// selection's path: seventeen units are admitted at their first waypoint.
+    #[test]
+    #[ignore = "requires the retail install: set RA2_DIR to the game folder"]
+    fn a_planning_click_with_many_units_counts_one_node_per_path() {
+        fixture::on_game_stack(|| {
+            let mut scenario = fixture::alamo();
+            let (house, mcv, (mx, my)) = seat_state(&scenario);
+            let owner = scenario.sim().interner().resolve(house).to_owned();
+            let rules = &scenario.runtime.resources.rules;
+            // Place nineteen GIs on the first free cells around the MCV: a
+            // spawn refuses a cell that cannot take the object.
+            let mut units = vec![mcv];
+            'place: for dy in -12i16..=12 {
+                for dx in -12i16..=12 {
+                    if units.len() >= 20 {
+                        break 'place;
+                    }
+                    let (Some(x), Some(y)) = (mx.checked_add_signed(dx), my.checked_add_signed(dy))
+                    else {
+                        continue;
+                    };
+                    if let Some(id) = scenario.runtime.simulation.spawn_object(
+                        "E1",
+                        owner.as_str(),
+                        x,
+                        y,
+                        0,
+                        rules,
+                    ) {
+                        units.push(id);
+                    }
+                }
+            }
+            assert!(
+                units.len() >= 18,
+                "placed {} units around the MCV",
+                units.len()
+            );
+            let click = proto::Action {
+                action_id: 2,
+                action: Some(proto::action::Action::Smart(proto::ActionSmart {
+                    unit_tags: units,
+                    target: Some(proto::action_smart::Target::Cell(proto::CellPoint {
+                        x: u32::from(mx),
+                        y: u32::from(my),
+                    })),
+                    ..Default::default()
+                })),
+            };
+            let mut selection = SeatSelection::default();
+            let mut groups = SeatControlGroups::default();
+            let mut modes = SeatOrderModes::default();
+            let mut planning = SeatPlanningMode::default();
+            let checked = check_actions_with_options(
+                &scenario,
+                0,
+                &[planning_toggle(1), click],
+                0,
+                false,
+                &mut selection,
+                &mut groups,
+                &mut modes,
+                &mut planning,
+                &PlanReservation::default(),
+                &mut SeatSidebar::default(),
+                &mut SeatCamera::default(),
+            )
+            .expect("many units at their first waypoint pass the path bound");
+            let records = checked[1]
+                .commands
+                .iter()
+                .filter(|command| matches!(command, Command::PlanningRecord { .. }))
+                .count();
+            assert!(
+                records >= 17,
+                "the click produced {records} planned records"
+            );
+        });
+    }
+
+    /// An append fans out over the live tail membership, so a reservation
+    /// counts each affected path: three one-node appends from two units that
+    /// share a fourteen-node tail pass the old source-only accounting and
+    /// fail at execution; they are refused whole at issue instead.
+    #[test]
+    #[ignore = "requires the retail install: set RA2_DIR to the game folder"]
+    fn reserved_plan_nodes_fan_out_over_each_tail_member() {
+        fixture::on_game_stack(|| {
+            let mut scenario = fixture::alamo();
+            let (house, mcv, (mx, my)) = seat_state(&scenario);
+            let owner = scenario.sim().interner().resolve(house).to_owned();
+            let rules = &scenario.runtime.resources.rules;
+            let second = scenario
+                .runtime
+                .simulation
+                .spawn_object("E1", owner.as_str(), mx + 2, my + 2, 0, rules)
+                .expect("a second planned unit");
+            let first_batch = plan_action(
+                1,
+                &[mcv, second],
+                proto::ActionRawPlan {
+                    nodes: (0..14).map(|i| plan_node(0, mx + 3 + i, my)).collect(),
+                    ..Default::default()
+                },
+            );
+            let checked = check_actions(&scenario, 0, &[first_batch])
+                .expect("fourteen nodes fit under the bound");
+            let commands: Vec<_> = checked.iter().flat_map(|c| c.commands.clone()).collect();
+            run_commands(&mut scenario, house, &commands);
+            assert_eq!(scenario.sim().planning_path_node_count(mcv), 14);
+            assert_eq!(
+                scenario.sim().planning_path_node_count(second),
+                14,
+                "the two units share the tail"
+            );
+            let batch = [
+                plan_action(
+                    2,
+                    &[mcv],
+                    proto::ActionRawPlan {
+                        nodes: vec![plan_node(0, mx + 3, my + 6)],
+                        ..Default::default()
+                    },
+                ),
+                plan_action(
+                    3,
+                    &[second],
+                    proto::ActionRawPlan {
+                        nodes: vec![plan_node(0, mx + 4, my + 6)],
+                        ..Default::default()
+                    },
+                ),
+                plan_action(
+                    4,
+                    &[mcv],
+                    proto::ActionRawPlan {
+                        nodes: vec![plan_node(0, mx + 5, my + 6)],
+                        ..Default::default()
+                    },
+                ),
+            ];
+            let refused = check_actions(&scenario, 0, &batch)
+                .expect_err("three appends over a shared fourteen-node tail pass the path bound");
+            assert_eq!(
+                refused[2].code,
+                proto::ActionResultCode::ActionResultInvalidArgument as i32
+            );
+            assert!(
+                refused[2].details.contains("16-node bound"),
+                "{}",
+                refused[2].details
+            );
+        });
+    }
+
+    /// Entering Repair, Sell or Power mode runs `Unselect_All_With_Mode_Reset
+    /// 0x0048DC90`: OFFLINE the client sends its empty `Command::Select`, so
+    /// the simulation's selected byte clears with the seat's own selection.
+    #[test]
+    #[ignore = "requires the retail install: set RA2_DIR to the game folder"]
+    fn entering_an_order_mode_offline_unselects_the_simulation() {
+        fixture::on_game_stack(|| {
+            let mut scenario = fixture::alamo();
+            let (house, mcv, _) = seat_state(&scenario);
+            // Repair and Sell entry needs a tracked building (House+2F0):
+            // deploy the MCV, whose type change registers the construction
+            // yard.
+            let deploy = OrderAction::new(1, 6).units(&[mcv]).proto();
+            let checked = check_actions(&scenario, 0, std::slice::from_ref(&deploy))
+                .expect("deploy admitted");
+            let commands: Vec<_> = checked.iter().flat_map(|c| c.commands.clone()).collect();
+            run_commands(&mut scenario, house, &commands);
+            let mut frames = 0;
+            while scenario
+                .sim()
+                .houses()
+                .get(&house)
+                .is_none_or(|house| house.tracking().buildings() == 0)
+                && frames < 1200
+            {
+                fixture::run(&mut scenario, 10);
+                frames += 10;
+            }
+            let building = scenario
+                .sim()
+                .entities()
+                .values_sorted()
+                .find(|entity| {
+                    entity.owner() == house
+                        && entity.category()
+                            == vera20k_core::map::entities::EntityCategory::Structure
+                })
+                .map(|entity| entity.stable_id())
+                .expect("the deployed construction yard");
+            let repair = proto::Action {
+                action_id: 2,
+                action: Some(proto::action::Action::Mode(proto::ActionToggleMode {
+                    mode: proto::action_toggle_mode::Mode::Repair as i32,
+                })),
+            };
+            let mut selection = SeatSelection::default();
+            let mut groups = SeatControlGroups::default();
+            let mut modes = SeatOrderModes::default();
+            let mut planning = SeatPlanningMode::default();
+            let checked = check_actions_with_options(
+                &scenario,
+                0,
+                &[
+                    selection_action(1, proto::action_selection::Kind::Tags, &[building], false),
+                    repair,
+                ],
+                0,
+                false,
+                &mut selection,
+                &mut groups,
+                &mut modes,
+                &mut planning,
+                &PlanReservation::default(),
+                &mut SeatSidebar::default(),
+                &mut SeatCamera::default(),
+            )
+            .expect("the building is selected and Repair mode enters");
+            assert!(
+                selection.ordered().is_empty(),
+                "the seat's selection clears"
+            );
+            assert!(
+                matches!(
+                    checked[1].commands.as_slice(),
+                    [Command::Select { entity_ids, additive: false }] if entity_ids.is_empty()
+                ),
+                "the mode entry sends the client's empty Select: {:?}",
+                checked[1].commands
+            );
+            let commands: Vec<_> = checked.iter().flat_map(|c| c.commands.clone()).collect();
+            run_commands(&mut scenario, house, &commands);
+            assert!(
+                !scenario
+                    .sim()
+                    .entities()
+                    .get(building)
+                    .expect("the construction yard")
+                    .seldom
+                    .selection
+                    .is_selected(),
+                "the simulation's selected byte cleared"
+            );
+        });
+    }
+
+    /// A raw order's `raw_affects_selection` Select reaches the frame beside
+    /// the order but never decides its success: a refused order reports a
+    /// refusal, not an executed action, though its selection applied.
+    #[test]
+    #[ignore = "requires the retail install: set RA2_DIR to the game folder"]
+    fn a_refused_raw_order_is_not_executed_by_its_selection() {
+        use crate::raw::ledger::ActionLedger;
+        fixture::on_game_stack(|| {
+            let scenario = fixture::alamo();
+            let (house, mcv, (rx, ry)) = seat_state(&scenario);
+            let mut selection = SeatSelection::default();
+            let mut groups = SeatControlGroups::default();
+            let mut modes = SeatOrderModes::default();
+            let mut planning = SeatPlanningMode::default();
+            let checked = check_actions_with_options(
+                &scenario,
+                0,
+                &[OrderAction::new(1, 0).cell(rx, ry).units(&[mcv]).proto()],
+                0,
+                true,
+                &mut selection,
+                &mut groups,
+                &mut modes,
+                &mut planning,
+                &PlanReservation::default(),
+                &mut SeatSidebar::default(),
+                &mut SeatCamera::default(),
+            )
+            .expect("the order is admitted at issue");
+            assert!(
+                checked[0]
+                    .commands
+                    .iter()
+                    .all(|command| !matches!(command, Command::Select { .. })),
+                "the selection Select is not one of the order's commands"
+            );
+            assert!(matches!(
+                checked[0].selection_command,
+                Some(Command::Select { .. })
+            ));
+            let mut ledger = ActionLedger::default();
+            ledger.stage(checked, 0, false);
+            let envelopes = ledger.seal(house, 1, 0, 0);
+            let (order, selection) = envelopes.split_at(envelopes.len() - 1);
+            for envelope in order {
+                ledger.outcome(envelope, true, Err(CommandRefusal::Other), 1);
+            }
+            ledger.outcome(&selection[0], true, Ok(()), 1);
+            let (executed, errors) = ledger.take_report();
+            assert!(
+                executed.is_empty(),
+                "a refused order is not executed: {executed:?}"
+            );
+            assert_eq!(errors.len(), 1, "the refusal is reported");
+        });
+    }
+
     /// Entering Planning Mode is only interface state; leaving it emits the
     /// PLANCOMMIT the key emits, and neither is a command on entry.
     #[test]
@@ -3916,15 +4283,17 @@ mod tests {
         fixture::on_game_stack(|| {
             let scenario = fixture::alamo();
             let (_, mcv, (mx, my)) = seat_state(&scenario);
-            let nine = |id| proto::Action {
+            // Distinct waypoints: the same cells would share one node per
+            // frame (`planning_append`'s Joined) and add nothing.
+            let nine = |id, y| proto::Action {
                 action_id: id,
                 action: Some(proto::action::Action::Plan(proto::ActionRawPlan {
                     unit_tags: vec![mcv],
-                    nodes: (0..9).map(|i| plan_node(0, mx + i, my)).collect(),
+                    nodes: (0..9).map(|i| plan_node(0, mx + i, y)).collect(),
                     ..Default::default()
                 })),
             };
-            let refused = check_actions(&scenario, 0, &[nine(1), nine(2)])
+            let refused = check_actions(&scenario, 0, &[nine(1, my), nine(2, my + 1)])
                 .expect_err("two nine-node plans pass the sixteen-node bound");
             assert_eq!(
                 refused[1].code,
@@ -4080,7 +4449,9 @@ mod tests {
                 &[
                     planning_toggle(1),
                     sixteen,
-                    smart_planning_move(mcv, mx + 1, my),
+                    // A cell no pending node names: a click on (mx + 1, my)
+                    // would join that same-frame node and add nothing.
+                    smart_planning_move(mcv, mx, my + 1),
                 ],
                 0,
                 false,
