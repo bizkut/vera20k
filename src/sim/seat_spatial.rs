@@ -12,6 +12,9 @@
 //!   `screen_to_cell_tactical_inverse` the map cell a terrain layer shows. A
 //!   minimap pixel goes through the radar's own generated-surface inverse and,
 //!   for a camera move, the radar click's viewport clamp.
+//! - [`ScreenSampler`] caches that bin → cell mapping for one setup, camera
+//!   revision and terrain cell revision, so every screen layer reads one cell
+//!   per bin instead of running the inverse again (`api::raw::spatial`).
 //! - [`radar_click_camera_target`] is the radar click's clamped cell and
 //!   camera centre the windowed client's `update_camera_from_minimap_cursor`
 //!   and a headless seat share. [`focus_camera_on_radar_pixel`] is the
@@ -21,8 +24,9 @@
 //!
 //! The conventions are section 11's: a layer is `[y, x]` with `y` down; bin
 //! `(i, j)` covers `[j·vw/W, (j+1)·vw/W) × [i·vh/H, (i+1)·vh/H)` of the
-//! viewport and samples its centre. Nothing here blends, renders or reads a
-//! layer: the feature layers themselves are later phase 6 chains.
+//! viewport and samples its centre. Nothing here blends or renders a layer:
+//! a layer pass reads the sampler's cells. The minimap layers and the spatial
+//! actions remain later phase 6 chains.
 //!
 //! ## Dependency rules
 //! - Part of sim/; depends on map/, rules/ and util/ only.
@@ -34,6 +38,7 @@ use crate::map::terrain::{
     TacticalCellLookup, TacticalInverseContext, TacticalInverseResult,
     screen_to_cell_tactical_inverse,
 };
+use crate::rules::locomotor_type::SpeedType;
 use crate::sim::seat_camera::{CameraView, DEFAULT_TACTICAL_SIZE, DEFAULT_VIEW_ORIGIN, SeatCamera};
 use crate::sim::seat_radar::geometry::NativeRadarSurfaceGeometry;
 
@@ -79,6 +84,10 @@ pub struct SpatialCameraSetup {
     screen: (u32, u32),
     minimap: (u32, u32),
     viewport: (u32, u32),
+    /// The speed type the `pathable` screen layer is read for (RFC 0002
+    /// section 11, "for the chosen speed types"). Interface state; the
+    /// default is `Foot`, the infantry row.
+    speed_type: SpeedType,
 }
 
 impl Default for SpatialCameraSetup {
@@ -95,6 +104,7 @@ impl SpatialCameraSetup {
             screen: DEFAULT_SCREEN_SIZE,
             minimap: DEFAULT_MINIMAP_SIZE,
             viewport: DEFAULT_TACTICAL_SIZE,
+            speed_type: SpeedType::Foot,
         }
     }
 
@@ -119,6 +129,7 @@ impl SpatialCameraSetup {
             screen,
             minimap,
             viewport,
+            speed_type: SpeedType::Foot,
         })
     }
 
@@ -149,6 +160,18 @@ impl SpatialCameraSetup {
     /// the screen layers cover.
     pub const fn viewport(self) -> (u32, u32) {
         self.viewport
+    }
+
+    /// The speed type the `pathable` layer reads; the default is `Foot`.
+    pub const fn speed_type(self) -> SpeedType {
+        self.speed_type
+    }
+
+    /// The same setup read for another speed type. Callers validate the name
+    /// before building one (`SpeedType::from_ini`).
+    pub fn with_speed_type(mut self, speed_type: SpeedType) -> Self {
+        self.speed_type = speed_type;
+        self
     }
 
     /// The seat camera's view for this setup: the stock frame corner, the
@@ -307,6 +330,90 @@ impl SpatialProjection {
         let (x, y) = self.minimap_pixel_surface_pixel(pixel, surface)?;
         let (viewport_w, viewport_h) = self.setup.viewport();
         Some(surface.click_camera_cell((x, y), map_size, (viewport_w as i32, viewport_h as i32)))
+    }
+}
+
+/// The screen bins' cells for one camera and terrain revision (RFC 0002
+/// section 11): the invariant part of every screen layer. Building it runs
+/// the game's `screen_to_cell_tactical_inverse` once per bin; a layer pass
+/// then reads one cell per bin instead of inverting per layer. Its inputs are
+/// the seat's setup and camera (position, viewport, zoom, revision) and the
+/// loaded map's terrain (live levels and bridge facts: `cell_revision`, which
+/// every cell writer bumps, and the playfield bounds: `playfield_revision`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScreenSampler {
+    setup: SpatialCameraSetup,
+    camera_revision: u64,
+    playfield_revision: u64,
+    terrain_cell_revision: u64,
+    /// Row-major, `[i * width + j]`, exactly as a layer is laid out.
+    cells: Vec<Option<(u16, u16)>>,
+}
+
+impl ScreenSampler {
+    /// Sample every bin of `setup` over `camera`'s window once.
+    pub fn build(
+        setup: SpatialCameraSetup,
+        camera: &SeatCamera,
+        cells: Option<&dyn TacticalCellLookup>,
+        playfield_revision: u64,
+        terrain_cell_revision: u64,
+    ) -> Self {
+        let projection = SpatialProjection::new(setup, camera);
+        let (width, height) = setup.screen();
+        let mut sampled = Vec::with_capacity(width as usize * height as usize);
+        for i in 0..height {
+            for j in 0..width {
+                sampled.push(projection.screen_bin_cell(i, j, cells));
+            }
+        }
+        Self {
+            setup,
+            camera_revision: camera.revision(),
+            playfield_revision,
+            terrain_cell_revision,
+            cells: sampled,
+        }
+    }
+
+    /// Whether this sample still describes `setup`, `camera` and the terrain.
+    pub fn is_current(
+        &self,
+        setup: SpatialCameraSetup,
+        camera: &SeatCamera,
+        playfield_revision: u64,
+        terrain_cell_revision: u64,
+    ) -> bool {
+        self.setup == setup
+            && self.camera_revision == camera.revision()
+            && self.playfield_revision == playfield_revision
+            && self.terrain_cell_revision == terrain_cell_revision
+    }
+
+    pub const fn setup(&self) -> SpatialCameraSetup {
+        self.setup
+    }
+
+    pub fn len(&self) -> usize {
+        self.cells.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.cells.is_empty()
+    }
+
+    /// The cell bin `(i, j)` samples; `None` outside the grid or off the map.
+    pub fn cell(&self, i: u32, j: u32) -> Option<(u16, u16)> {
+        let (width, height) = self.setup.screen();
+        if i >= height || j >= width {
+            return None;
+        }
+        *self.cells.get(i as usize * width as usize + j as usize)?
+    }
+
+    /// The bins' cells in layer order.
+    pub fn cells(&self) -> &[Option<(u16, u16)>] {
+        &self.cells
     }
 }
 

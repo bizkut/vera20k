@@ -1757,6 +1757,48 @@ check returns a boolean and the spatial-actions chain picks the wire code. Resid
 layers, the spatial actions (including `CameraMove{minimap_point}`) and the radar's own dots and
 beacons layer remain later phase 6 chains.
 
+### Phase 6, chain 2 as built (protocol 0.18)
+
+The screen terrain layers are built from one cached sampling. `sim::seat_spatial::ScreenSampler`
+runs the game's `screen_to_cell_tactical_inverse` (`0x006D6590`) once per bin for one setup, camera
+revision, playfield revision and terrain `cell_revision`, and stores the bin → cell map. The seat
+keeps it in its book; a repeat observation reads one cell per bin instead of inverting per layer,
+and a moved camera or changed terrain rebuilds it. `ResolvedTerrainGrid::cell_revision` moves in
+every writer that changes a field a projection or layer reads — the level writer, the runtime
+bridge flag stamps and gap-flag write, overlay/land recalc, deformation, cliffs and ice — including
+the writers that index `cells` directly and therefore do not move the movement plane's
+`mutation_epoch`. It is a derived cache key: never serialized, hashed or exchanged. Height, land type and the terrain's own
+buildable flag are cached as bytes by the same key. `api::raw::spatial` fills all layers in one
+pass over the map: a missing bin is 0, an off-map cell is 0, and every value comes through the
+same `client_reads::get` the raw grids use, so `gate_consistency_test` holds for the layers too.
+`height_map`, `land_type` and `buildable` are the live grid through the owners `StartRaw`
+reports at frame 0; `visibility_map` is the seat's fog planes (0 shrouded, 1 explored, 2 in sight, exactly
+`MapState.visibility`); `resources` is `CellClass::Get_Tiberium_Value` (ore and gems are one
+native value, not a sum), and `overlay`, `radiation` and `pathable` are readable only in current
+sight, as the gate decides. `pathable` follows `SpatialCameraSetup.speed_type` (default Foot);
+`SpatialCameraSetup` keeps that per seat and refuses an unknown name with `INVALID_INTERFACE`.
+`placement` is the armed sidebar building's `Placeable` per cell as the foundation's top left
+(1 valid, 2 blocked, 0 not armed or not in sight); the gate's own `is_within_build_area` and
+`can_place_building_at` decide it, which is also the cursor preview's owner. `effects` paints each
+effect's own sim area: `splash_cells` for a nuclear strike, the radiation site's positive field
+over its spread for a site, the gap plane's cells for gap cover, and the centre for every other
+effect. Every area is gated to current sight except gap cover: it is the seat's own per-viewer
+plane (`MapState.gap_cover` reads the same owner), and those are exactly the cells
+`cell_in_sight` conceals, so they are painted without the sight filter.
+
+`RequestObservation.spatial_layers` opts in; `Observation.spatial.screen`
+(`SpatialScreenLayers`) carries one `ImageData` per layer, `[y, x]` row-major in the requested
+screen size. A whole-map read, an observer and replay playback have no seat camera and answer no
+layers. The bin → cell map is also the basis the spatial actions will use.
+
+Ambiguities resolved here: the RFC names a chosen speed type but no field, so the setup gained
+`speed_type` (default Foot); `resources` is the one native tiberium value; `placement` is an
+anchor-validity map because no cursor exists until the spatial-action chain; overlapping effect
+areas take the later effect in the report's order. Residuals: the minimap layers, the spatial
+actions (including `PlaceBuilding` and the foundation preview painted at a cursor), whole-map and
+observer layers, and a LightningStorm, PsychicDominator, Iron Curtain or Chronosphere area beyond
+its centre cell (those owners keep only a cell). Those four remain centre-only.
+
 ## Risks
 
 | Risk | Effect | Answer |
@@ -1800,6 +1842,7 @@ beacons layer remain later phase 6 chains.
 
 | Version | Date | Change |
 | --- | --- | --- |
+| 0.22.0 | 2026-12-03 | Phase 6, chain 2: the screen terrain layers (protocol 0.18). `ScreenSampler` caches the bin → cell map per camera, setup and terrain revision; `RequestObservation.spatial_layers` fills `Observation.spatial.screen`, and `SpatialCameraSetup.speed_type` chooses the `pathable` row. Every value follows the read gate; `placement` reads the armed building through `Placeable`, and the `effects` area uses each sim owner's shape. Minimap layers and spatial actions remain later chains. |
 | 0.21.0 | 2026-12-03 | Phase 6 begins: `SpatialCameraSetup` on the join, the spatial projection owner (`sim::seat_spatial`), the radar click clamp and camera centring moved to core, and the per-seat camera revision with `PlayerRaw.camera` reporting it and `Action.camera_revision` (protocol 0.17). Layers and spatial actions remain later chains. |
 | 0.20.0 | 2026-12-03 | Phase 5 acceptance: `seat_interface_parity` as one suite over every part, `keyboard_catalog_test`, the remaining `ActionUI` kinds, the `abilities` query and `Observation.abilities`, and the windowed-game-unchanged LAN comparison. Protocol 0.16. |
 | 0.19.0 | 2026-12-03 | Phase 5 completes section 10: radar projection, per-viewer visibility and event admission in core (`sim::seat_radar`), the client switched, per-seat radar events and deduped alerts, `QueryRadar`, and the pre-move parity corpora; phase 5's remaining acceptance items are named. |

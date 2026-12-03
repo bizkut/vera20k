@@ -29,3 +29,8 @@ log = { workspace = true }
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+# Fixture hooks only (gap planes); the shipped server links the featureless
+# core.
+vera20k-core = { path = "../src", features = ["test-support"] }

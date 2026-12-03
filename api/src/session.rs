@@ -193,6 +193,8 @@ pub struct ObservationOptions {
     pub disable_fog: bool,
     /// The projectiles in sight (`RequestObservation.projectiles`).
     pub projectiles: bool,
+    /// The seat's screen feature layers (`RequestObservation.spatial_layers`).
+    pub spatial_layers: bool,
 }
 
 /// Whose observation a connection reads: its seat's (with its reports), or
@@ -333,6 +335,9 @@ struct SeatBook {
     /// The seat's cached generated radar surface, rebuilt on the playfield
     /// authority revision.
     radar_geometry: raw::alerts::RadarGeometryCache,
+    /// The seat's cached screen sampling and terrain bytes for the feature
+    /// layers, rebuilt when the camera, the setup or the terrain changes.
+    spatial_cache: raw::spatial::SpatialCache,
     /// The seat's camera (RFC 0002 sections 9 and 10): position, viewport and
     /// clamp. Interface state, never the shared simulation's, never hashed and
     /// never exchanged; a quick save carries it with the seat's book.
@@ -392,7 +397,19 @@ fn spatial_setup_from_proto(
     let screen = pair(setup.screen_width, setup.screen_height)?;
     let minimap = pair(setup.minimap_width, setup.minimap_height)?;
     let viewport = pair(setup.viewport_width, setup.viewport_height)?;
-    SpatialCameraSetup::with_overrides(screen, minimap, viewport).map_err(|error| error.to_string())
+    let speed_type = if setup.speed_type.trim().is_empty() {
+        vera20k_core::rules::locomotor_type::SpeedType::Foot
+    } else {
+        let speed =
+            vera20k_core::rules::locomotor_type::SpeedType::from_ini(setup.speed_type.trim());
+        if speed == vera20k_core::rules::locomotor_type::SpeedType::Invalid {
+            return Err(format!("unknown speed type {:?}", setup.speed_type));
+        }
+        speed
+    };
+    SpatialCameraSetup::with_overrides(screen, minimap, viewport)
+        .map(|setup| setup.with_speed_type(speed_type))
+        .map_err(|error| error.to_string())
 }
 
 /// One seat of a match: the house a connection plays and its bookkeeping. A
@@ -1959,6 +1976,7 @@ impl Session {
         let options = ObservationOptions {
             disable_fog: request.disable_fog,
             projectiles: request.projectiles,
+            spatial_layers: request.spatial_layers,
         };
         match request.game_loop {
             Some(game_loop) if self.realtime_frame().is_some() && game_loop > game.game_loop() => {
@@ -3539,6 +3557,35 @@ impl Game {
                 minimap_height,
             });
         }
+        // The seat's screen feature layers (RFC 0002 section 11). Only a
+        // live seat has a camera and a sidebar; a whole-map read, an
+        // observer and replay playback answer none.
+        let spatial = if options.spatial_layers
+            && self.playback.is_none()
+            && let (Some(index), Reader::Seat(_)) = (view, reader)
+        {
+            let seat = &mut self.seats[index];
+            let armed = seat.book.sidebar.armed().and_then(|id| match id {
+                vera20k_core::sim::seat_sidebar::CameoId::Object(id) => Some(id),
+                vera20k_core::sim::seat_sidebar::CameoId::SuperWeapon(_) => None,
+            });
+            let (camera, cache) = (&seat.book.camera, &mut seat.book.spatial_cache);
+            let setup = seat.book.spatial;
+            let gate = raw::seat_view(&self.scenario, reader);
+            let screen = cache.screen_layers(
+                &self.scenario,
+                &gate,
+                camera,
+                setup,
+                armed,
+                &raw_data.effects,
+            );
+            Some(proto::SpatialObservation {
+                screen: Some(screen),
+            })
+        } else {
+            None
+        };
         let color = view.map(|index| self.seat_color(index)).unwrap_or_default();
         if let Some(common) = &mut player_common {
             common.color = color;
@@ -3630,6 +3677,7 @@ impl Game {
                 raw_data: Some(raw_data),
                 ui,
                 abilities,
+                spatial,
             }),
             player_result,
             end_reason: end_reason as i32,
@@ -3728,6 +3776,7 @@ impl Game {
                 raw_data: Some(raw_data),
                 ui: None,
                 abilities: Vec::new(),
+                spatial: None,
             }),
             player_result,
             end_reason: end_reason as i32,
@@ -4613,11 +4662,34 @@ mod tests {
             minimap_height: Some(24),
             viewport_width: Some(400),
             viewport_height: Some(300),
+            speed_type: String::new(),
         };
         let setup = spatial_setup_from_proto(&full).unwrap();
         assert_eq!(setup.screen(), (320, 240));
         assert_eq!(setup.minimap(), (32, 24));
         assert_eq!(setup.viewport(), (400, 300));
+        assert_eq!(
+            setup.speed_type(),
+            vera20k_core::rules::locomotor_type::SpeedType::Foot
+        );
+        // A chosen speed type is kept; an unknown one refuses the join.
+        let tracked = proto::SpatialCameraSetup {
+            speed_type: "Track".to_owned(),
+            ..Default::default()
+        };
+        assert_eq!(
+            spatial_setup_from_proto(&tracked).unwrap().speed_type(),
+            vera20k_core::rules::locomotor_type::SpeedType::Track
+        );
+        let unknown = proto::SpatialCameraSetup {
+            speed_type: "Hovercraft".to_owned(),
+            ..Default::default()
+        };
+        assert!(
+            spatial_setup_from_proto(&unknown)
+                .unwrap_err()
+                .contains("unknown speed type")
+        );
         // One side of a pair names nothing the setup can use.
         let half = proto::SpatialCameraSetup {
             screen_width: Some(64),
@@ -5326,6 +5398,7 @@ mod tests {
                 minimap_height: Some(24),
                 viewport_width: Some(400),
                 viewport_height: Some(300),
+                speed_type: String::new(),
             };
             let joined = send(
                 &mut session,

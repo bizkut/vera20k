@@ -1346,6 +1346,32 @@ impl Simulation {
         &mut self.fog
     }
 
+    /// Store a cell's level through the production level writer, so a
+    /// fixture can move the terrain while a spatial cache watches it.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_terrain_cell_level_for_test(&mut self, rx: u16, ry: u16, level: u8) {
+        let Some(terrain) = self.map.resolved_terrain.as_mut() else {
+            return;
+        };
+        let identity = terrain.native_cell_identity((rx as i16, ry as i16));
+        terrain.write_native_cell_level(identity, level);
+    }
+
+    /// Materialize per-viewer gap coverage for a fixture through the
+    /// production gap owner ([`crate::sim::vision::apply_gap_generators`]).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn apply_gap_generators_for_test(
+        &mut self,
+        sources: &[(crate::sim::intern::InternedId, u16, u16, i32)],
+    ) {
+        crate::sim::vision::apply_gap_generators(
+            &mut self.fog,
+            &self.house_alliances,
+            sources,
+            &self.interner,
+        );
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn substrate_mut_for_test(&mut self) -> &mut ObjectSubstrate {
         substrate_mut_for_test(&mut self.substrate)

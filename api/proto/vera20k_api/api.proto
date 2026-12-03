@@ -350,6 +350,11 @@ message SpatialCameraSetup {
   // the seat camera's viewport.
   optional uint32 viewport_width = 5;
   optional uint32 viewport_height = 6;
+  // The speed type the `pathable` screen layer is read for (RFC 0002
+  // section 11, "for the chosen speed types"). One of Foot, Track, Wheel,
+  // Hover, Winged, Float, Amphibious or FloatBeach; absent or empty keeps
+  // Foot. An unknown value refuses the join INVALID_INTERFACE.
+  string speed_type = 7;
 }
 
 // A lockstep match starts when every participant has joined. A join before
@@ -510,6 +515,11 @@ message RequestObservation {
   bool disable_fog = 2;
   // Also list the projectiles in sight (`ObservationRaw.projectiles`).
   bool projectiles = 3;
+  // Also fill `Observation.spatial`, the seat's screen feature layers
+  // (RFC 0002 section 11): every bin centre sampled through the game's
+  // inverse, with no blending. A whole-map read, an observer and a replay
+  // connection have no seat camera and answer no layers.
+  bool spatial_layers = 4;
 }
 
 enum Result {
@@ -558,6 +568,11 @@ message Observation {
   // command removed, in command-table row order. Absent for a whole-map
   // reader, an observer and a replay.
   repeated UnitAbility abilities = 6;
+  // The seat's screen feature layers, with
+  // `RequestObservation.spatial_layers` (RFC 0002 section 11). Absent when
+  // the request left it out, and for a whole-map read, an observer and a
+  // replay.
+  SpatialObservation spatial = 7;
 }
 
 // The player's panels. Only the sidebar is built so far; the other section 12

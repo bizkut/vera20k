@@ -306,6 +306,7 @@ impl SavedTerrainTemplate {
             native_tmp_draw_heights: Default::default(),
             shared_cell_dummy,
             mutation_epoch: 0,
+            cell_revision: 0,
             native_allocated: self.native_allocated.map(Into::into),
             radar_color_valid: self.radar_color_valid.into(),
             damaged_radar_metadata: damaged_radar_metadata.into(),

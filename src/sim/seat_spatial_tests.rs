@@ -241,3 +241,116 @@ fn a_camera_revision_counts_only_committed_changes_and_admits_its_own() {
     assert!(!camera.admits_revision(camera.revision() + 1));
     assert!(!camera.admits_revision(camera.revision().wrapping_sub(1)));
 }
+
+fn sampler_setup(screen: (u32, u32)) -> SpatialCameraSetup {
+    SpatialCameraSetup::new(screen, (8, 8), DEFAULT_TACTICAL_SIZE).expect("a checked setup")
+}
+
+#[test]
+fn a_screen_sampler_is_current_only_for_its_own_camera_setup_and_terrain() {
+    let (sim, _rules, _house) = unit_fixture();
+    let mut camera = SeatCamera::default();
+    camera.focus_on_cell(10, 5, 0);
+    let setup = sampler_setup((3, 3));
+    let terrain = sim.resolved_terrain().expect("the fixture has terrain");
+    let revision = terrain.cell_revision();
+    let cells = Some(terrain as &dyn crate::map::terrain::TacticalCellLookup);
+    let sampler = ScreenSampler::build(setup, &camera, cells, 7, revision);
+    assert_eq!(sampler.len(), 9);
+    assert!(sampler.is_current(setup, &camera, 7, revision));
+    assert!(
+        !sampler.is_current(setup, &camera, 8, revision),
+        "playfield moved"
+    );
+    assert!(
+        !sampler.is_current(setup, &camera, 7, revision + 1),
+        "terrain moved"
+    );
+    assert!(
+        !sampler.is_current(sampler_setup((4, 3)), &camera, 7, revision),
+        "setup moved"
+    );
+    let before = sampler.clone();
+    camera.set_position((camera.world_origin().0 + 64.0, camera.world_origin().1));
+    assert!(
+        !sampler.is_current(setup, &camera, 7, revision),
+        "camera moved"
+    );
+    let rebuilt = ScreenSampler::build(setup, &camera, cells, 7, revision);
+    assert_ne!(rebuilt, before, "a moved camera samples other cells");
+}
+
+#[test]
+fn a_screen_sampler_reads_a_raised_cell_and_a_bridge_deck_through_the_inverse() {
+    // A 33 × 33 map with one raised cell: the centre bin focused on it must
+    // name it, not the flat ground in front of it.
+    let terrain = crate::map::resolved_terrain::test_grid(33, 33, |rx, ry| {
+        let mut cell = crate::map::resolved_terrain::test_flat_cell(rx, ry);
+        if (rx, ry) == (10, 5) {
+            cell.level = 6;
+        }
+        cell
+    });
+    let mut camera = SeatCamera::default();
+    camera.focus_on_cell(10, 5, 6);
+    let setup = sampler_setup((3, 3));
+    let sampler = ScreenSampler::build(setup, &camera, Some(&terrain), 0, terrain.cell_revision());
+    assert_eq!(sampler.cell(1, 1), Some((10, 5)));
+    assert_ne!(sampler.cell(0, 0), Some((10, 5)));
+
+    // The bridge deck: every cell is a structural deck four levels above its
+    // base, and the centre sample on the deck names its cell.
+    use crate::map::terrain::{TacticalBridgeCell, TacticalCellFixture};
+    let levels = (0..33u16)
+        .flat_map(|ry| (0..33u16).map(move |rx| ((rx, ry), 12u8)))
+        .collect();
+    let bridges = (0..33u16)
+        .flat_map(|ry| {
+            (0..33u16).map(move |rx| {
+                (
+                    (rx, ry),
+                    TacticalBridgeCell {
+                        structural: true,
+                        direction_zero: true,
+                    },
+                )
+            })
+        })
+        .collect();
+    let fixture = TacticalCellFixture {
+        levels: &levels,
+        bridges: Some(&bridges),
+    };
+    let mut camera = SeatCamera::default();
+    camera.focus_on_cell(16, 16, 16);
+    let sampler = ScreenSampler::build(sampler_setup((3, 3)), &camera, Some(&fixture), 0, 9);
+    assert_eq!(sampler.cell(1, 1), Some((16, 16)));
+}
+
+#[test]
+fn a_low_resolution_sampler_drops_cells_between_its_centres() {
+    let (sim, _rules, _house) = unit_fixture();
+    let camera = SeatCamera::default();
+    let terrain = sim.resolved_terrain().expect("the fixture has terrain");
+    let cells = Some(terrain as &dyn crate::map::terrain::TacticalCellLookup);
+    let dense = ScreenSampler::build(sampler_setup((16, 16)), &camera, cells, 0, 0);
+    let sparse = ScreenSampler::build(sampler_setup((2, 2)), &camera, cells, 0, 0);
+    assert_eq!(sparse.len(), 4);
+    // Every sparse sample is still one real cell of the same inverse; a
+    // low-resolution layer only names cells at its four centres.
+    let terrain = sim.resolved_terrain().expect("the fixture has terrain");
+    for cell in sparse.cells().iter().flatten() {
+        assert!(
+            terrain.cell(cell.0, cell.1).is_some(),
+            "a sample is a real cell"
+        );
+    }
+    let dense_cells: std::collections::BTreeSet<_> =
+        dense.cells().iter().flatten().copied().collect();
+    let sparse_cells: std::collections::BTreeSet<_> =
+        sparse.cells().iter().flatten().copied().collect();
+    assert!(
+        sparse_cells.len() < dense_cells.len(),
+        "four centre samples name fewer cells than the 16 × 16 layer"
+    );
+}

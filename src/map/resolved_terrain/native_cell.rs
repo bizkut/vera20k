@@ -1135,6 +1135,7 @@ impl ResolvedTerrainGrid {
                     self.cells[index].bridge_transition =
                         self.cells[index].bridge_facts.has_transition_flag();
                 }
+                self.bump_cell_revision();
             }
             NativeCellIdentity::Dummy => self.shared_cell_dummy.write_raw_flags(flags),
         }

@@ -1,7 +1,7 @@
 # Machine API protocol
 
 How a program plays VERA20k without the window: the wire, the roles, the match's statuses and
-every request of protocol version 0.17. The design and its later phases are
+every request of protocol version 0.18. The design and its later phases are
 [RFC 0002](../rfcs/0002-machine-api-and-rl-environment.md); the messages are
 [`api/proto/vera20k_api/api.proto`](../../api/proto/vera20k_api/api.proto) and
 [`raw.proto`](../../api/proto/vera20k_api/raw.proto), whose comments describe each field. A
@@ -410,8 +410,10 @@ grid (RFC 0002 section 11): the screen `(W, H)` and minimap resolution in layer 
 viewport in tactical pixels the screen layers cover. Every field is optional: an absent pair
 keeps the stock value — 64 × 64 screen and minimap layers over the 856 × 736 tactical
 battlefield — and the viewport becomes the seat camera's `CameraView` (the stock frame corner
-and zoom 1), so clamping and the screen-scoped selection stage use it. A zero dimension, a pair
-given one side only, or a dimension above 4096 refuses the join with
+and zoom 1), so clamping and the screen-scoped selection stage use it. `speed_type` names the
+speed type the `pathable` layer reads (Foot, Track, Wheel, Hover, Winged, Float, Amphibious,
+FloatBeach); absent or empty keeps Foot. A zero dimension, a pair given one side only, a
+dimension above 4096 or an unknown speed type refuses the join with
 `ResponseJoinGame.error = INVALID_INTERFACE` before the seat changes. The option is per seat and
 fixed by its join; a restart carries it with the seat, like `raw_affects_selection`.
 
@@ -420,7 +422,22 @@ A bin `(i, j)` of a screen layer covers the half-open
 through the game's own `screen_to_cell_tactical_inverse` (`0x006D6590`). A minimap layer pixel
 is resampled onto the radar's generated primary surface and names its cell through
 `RenderCellPixel 0x00655CB8`, with the radar click's viewport clamp for a camera move. The
-mapping owner is `sim::seat_spatial`; it computes no layer.
+mapping owner is `sim::seat_spatial`, whose `ScreenSampler` caches the bin → cell map per
+seat for one camera revision and terrain revision; the layers are built by `api::raw::spatial`.
+
+`RequestObservation.spatial_layers` fills `Observation.spatial.screen`
+(`SpatialScreenLayers`), the seat's screen terrain layers in that grid: one `ImageData` per
+layer, `[y, x]` row-major, sampled at each bin's centre with no blending (a cell can fall
+between centres and vanish at low resolution). `height_map`, `land_type`, `buildable` and
+`visibility_map` are reported everywhere (the first three are public map data, the last the
+seat's fog planes); `resources`, `overlay`, `radiation`, `pathable` and `placement` are 0
+outside current sight, as the read gate hides them. `resources` is the native tiberium value
+(ore and gems are one field). `overlay` is 0 none, 1 wall, 2 bridge, 3 crate, 4 other. `effects`
+is the `EffectKind` covering the cell, each effect expanded by its own sim owner's area shape.
+`placement` is 0, 1 valid or 2 blocked while the seat's sidebar has a building armed, read
+through the gate's `Placeable` for that building's foundation top left. Layers follow the same
+read gate as `ObservationRaw`, so a layer and the raw grids never disagree. A whole-map read,
+an observer and replay playback have no seat camera and answer no layers.
 
 `camera` is the remaining keyboard camera commands on the seat's own camera (RFC 0002
 section 10, `ActionUI`): `KIND_CENTER_BASE` (the house's `Get_Base_Or_Starting_Coord
@@ -676,7 +693,13 @@ recording (E12) is not built.
 
 Field numbers and enum values never change meaning. A later version adds fields, enum values and
 request kinds; the numbers of the kinds the RFC plans are reserved in `Request` and `Response`
-now. A server answers a kind it does not know with `Response.error`. Version 0.17 adds the RFC 0002
+now. A server answers a kind it does not know with `Response.error`. Version 0.18 adds the RFC 0002
+section 11 screen terrain layers: `RequestObservation.spatial_layers`,
+`Observation.spatial.screen` (`SpatialScreenLayers`, one `ImageData` per layer) and
+`SpatialCameraSetup.speed_type` for the `pathable` layer. The layers sample each bin's centre
+through the game's own inverse and follow the seat's read gate; the bin → cell map is cached per
+seat by camera and terrain revision. Spatial actions and the minimap layers remain later chains.
+Version 0.17 adds the RFC 0002
 section 11 spatial metadata: `RequestJoinGame.interface.spatial` (`SpatialCameraSetup`: screen and
 minimap layer sizes and the tactical viewport), `PlayerRaw.camera.revision` with the screen and
 minimap sizes, and `Action.camera_revision`, the stamp a spatial action names its observation's

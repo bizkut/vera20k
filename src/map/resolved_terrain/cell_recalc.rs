@@ -337,6 +337,7 @@ impl ResolvedTerrainGrid {
         let outcome =
             self.recalc_cell_attributes_shadowed(state, index, overlay, level_override, effects);
         self.cells.end_shadow();
+        self.bump_cell_revision();
         outcome
     }
 
