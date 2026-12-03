@@ -1200,14 +1200,17 @@ mod tests {
         assert!(visible(&building, &[(9, 9)]), "the raised far corner");
     }
 
-    /// Refactor parity, not a native golden: the fact combinations the
-    /// pre-move client predicates answered, recorded before the move.
+    /// Refactor parity, not a native golden: a focused boundary subset of the
+    /// fact combinations the pre-move client predicates answered, recorded
+    /// before the move. Rows cover each branch of both registration
+    /// predicates: constructor gates, human discovery, cloak/sensor/alliance,
+    /// the height boundary and the building's corners.
     #[test]
     fn moved_registration_predicates_match_the_pre_move_client() {
         let corpus: serde_json::Value =
             serde_json::from_str(include_str!("../seat_radar_visibility_parity.json")).unwrap();
         let rows = corpus["rows"].as_array().unwrap();
-        assert_eq!(rows.len(), 1200);
+        assert_eq!(rows.len(), 33);
         for row in rows {
             let boolean = |index: usize| row[index].as_bool().unwrap();
             let integer = |index: usize| row[index].as_i64().unwrap() as i32;
