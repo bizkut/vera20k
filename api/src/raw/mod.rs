@@ -11,6 +11,8 @@
 //! - [`act`]: actions checked at issue and turned into the game's commands.
 //! - [`data`]: the rules' static tables.
 //! - [`query`]: read-only questions answered by the game's own owners.
+//! - [`spatial`]: the seat's screen feature layers (RFC 0002 section 11), one
+//!   value per camera bin sampled through the game's own inverse.
 
 pub(crate) mod act;
 pub(crate) mod alerts;
@@ -26,6 +28,7 @@ pub(crate) mod player;
 pub(crate) mod query;
 pub(crate) mod reports;
 pub(crate) mod score;
+pub(crate) mod spatial;
 pub(crate) mod start;
 
 use vera20k_core::headless_scenario::HeadlessScenario;

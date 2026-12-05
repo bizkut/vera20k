@@ -288,7 +288,9 @@ impl ResolvedTerrainGrid {
         if reset_sub_tile {
             cell.final_sub_tile = 0;
         }
-        Some((cell.rx, cell.ry))
+        let at = (cell.rx, cell.ry);
+        self.bump_cell_revision();
+        Some(at)
     }
 
     /// Firestorm 2.0 Recalc_Attributes 0x4531b0 on an ice cell: its tile's
@@ -324,6 +326,7 @@ impl ResolvedTerrainGrid {
         let coord = (cell.rx, cell.ry);
         self.radar_color_valid[index] = true;
         self.damaged_radar_metadata[index] = None;
+        self.bump_cell_revision();
         Some(coord)
     }
 

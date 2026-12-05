@@ -203,6 +203,65 @@ pub struct PlayerCommon {
     #[prost(int32, tag = "18")]
     pub buildings_killed: i32,
 }
+/// The seat's screen feature layers (RFC 0002 section 11), in the seat's
+/// `SpatialCameraSetup` grid: `\[y, x\]` with `y` down, row-major. Each bin is
+/// one value, sampled at its centre through the game's own
+/// `screen_to_cell_tactical_inverse`; nothing is blended, and a cell can fall
+/// between sample points at low resolution. Every image's `size` is the
+/// requested screen size; off the map or without a value a bin is 0.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SpatialObservation {
+    #[prost(message, optional, tag = "1")]
+    pub screen: ::core::option::Option<SpatialScreenLayers>,
+}
+/// The screen terrain layers. All values come through the seat's read gate
+/// (RFC 0002 section 6). `height_map`, `land_type` and `buildable` are the
+/// live public grid anywhere (their `StartRaw` counterparts are frame 0);
+/// `resources`, `overlay`, `radiation`, `pathable` and `placement` are present
+/// only in current sight (0 elsewhere).
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SpatialScreenLayers {
+    /// 8 bits: the live terrain level (`ResolvedTerrainCell.level`; `StartRaw`
+    /// reports the frame-0 value).
+    #[prost(message, optional, tag = "1")]
+    pub height_map: ::core::option::Option<ImageData>,
+    /// 8 bits: 0 shrouded, 1 explored, 2 in sight (`MapState.visibility`).
+    #[prost(message, optional, tag = "2")]
+    pub visibility_map: ::core::option::Option<ImageData>,
+    /// 8 bits: land type index 0..11, in `ResponseData.land_types` order.
+    #[prost(message, optional, tag = "3")]
+    pub land_type: ::core::option::Option<ImageData>,
+    /// 32 bits: `CellClass::Get_Tiberium_Value` (0x00485020), ore and gem value
+    /// together; a gem cell is not the sum of two fields.
+    #[prost(message, optional, tag = "4")]
+    pub resources: ::core::option::Option<ImageData>,
+    /// 8 bits: 0 none, 1 wall, 2 bridge, 3 crate, 4 other (the overlay type's
+    /// own flags and a cell's bridge deck).
+    #[prost(message, optional, tag = "5")]
+    pub overlay: ::core::option::Option<ImageData>,
+    /// 32 bits: `RadiationState::cell_level`, truncated like
+    /// `MapState.radiation`.
+    #[prost(message, optional, tag = "6")]
+    pub radiation: ::core::option::Option<ImageData>,
+    /// 8 bits: the `EffectKind` covering the cell, 0 none. Each effect's area
+    /// is its own sim owner's shape; where areas overlap the later effect in
+    /// `ObservationRaw.effects` order wins.
+    #[prost(message, optional, tag = "7")]
+    pub effects: ::core::option::Option<ImageData>,
+    /// 8 bits: 1 where the live terrain itself admits buildings, before objects
+    /// and the build area (`StartRaw.buildable`'s owner, frame 0 there).
+    #[prost(message, optional, tag = "8")]
+    pub buildable: ::core::option::Option<ImageData>,
+    /// 8 bits: 1 where the setup's `speed_type` may enter this cell
+    /// (`Passable.<SpeedType>`), in current sight only.
+    #[prost(message, optional, tag = "9")]
+    pub pathable: ::core::option::Option<ImageData>,
+    /// 8 bits, while the seat's sidebar has a building armed: 0 not armed or
+    /// not in sight, 1 the building's foundation top left may stand here
+    /// (`Placeable`), 2 blocked.
+    #[prost(message, optional, tag = "10")]
+    pub placement: ::core::option::Option<ImageData>,
+}
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct ObservationRaw {
     #[prost(message, optional, tag = "1")]
@@ -3151,7 +3210,7 @@ pub struct RequestJoinGame {
 /// What a joining seat's interface does (RFC 0002 sections 10 and 11). The
 /// feature-layer and UI interfaces remain later chains; only the seating
 /// options the raw and spatial interfaces need are here.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct InterfaceOptions {
     /// With this on, the admitted units of a raw order become the seat's
     /// selection through the game's own `Command::Select`, as if the player had
@@ -3169,7 +3228,7 @@ pub struct InterfaceOptions {
 /// the stock value: 64 × 64 screen and minimap layers over the stock
 /// 856 × 736 tactical viewport. A pair given one side only, a zero dimension,
 /// or one larger than 4096 is refused at join.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct SpatialCameraSetup {
     #[prost(uint32, optional, tag = "1")]
     pub screen_width: ::core::option::Option<u32>,
@@ -3185,6 +3244,12 @@ pub struct SpatialCameraSetup {
     pub viewport_width: ::core::option::Option<u32>,
     #[prost(uint32, optional, tag = "6")]
     pub viewport_height: ::core::option::Option<u32>,
+    /// The speed type the `pathable` screen layer is read for (RFC 0002
+    /// section 11, "for the chosen speed types"). One of Foot, Track, Wheel,
+    /// Hover, Winged, Float, Amphibious or FloatBeach; absent or empty keeps
+    /// Foot. An unknown value refuses the join INVALID_INTERFACE.
+    #[prost(string, tag = "7")]
+    pub speed_type: ::prost::alloc::string::String,
 }
 /// A lockstep match starts when every participant has joined. A join before
 /// that is answered once the last one has joined.
@@ -3463,6 +3528,12 @@ pub struct RequestObservation {
     /// Also list the projectiles in sight (`ObservationRaw.projectiles`).
     #[prost(bool, tag = "3")]
     pub projectiles: bool,
+    /// Also fill `Observation.spatial`, the seat's screen feature layers
+    /// (RFC 0002 section 11): every bin centre sampled through the game's
+    /// inverse, with no blending. A whole-map read, an observer and a replay
+    /// connection have no seat camera and answer no layers.
+    #[prost(bool, tag = "4")]
+    pub spatial_layers: bool,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct PlayerResult {
@@ -3493,6 +3564,12 @@ pub struct Observation {
     /// reader, an observer and a replay.
     #[prost(message, repeated, tag = "6")]
     pub abilities: ::prost::alloc::vec::Vec<UnitAbility>,
+    /// The seat's screen feature layers, with
+    /// `RequestObservation.spatial_layers` (RFC 0002 section 11). Absent when
+    /// the request left it out, and for a whole-map read, an observer and a
+    /// replay.
+    #[prost(message, optional, tag = "7")]
+    pub spatial: ::core::option::Option<SpatialObservation>,
 }
 /// The player's panels. Only the sidebar is built so far; the other section 12
 /// panels follow.

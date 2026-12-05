@@ -376,20 +376,22 @@ class InterfaceOptions(_message.Message):
     def __init__(self, raw_affects_selection: _Optional[bool] = ..., spatial: _Optional[_Union[SpatialCameraSetup, _Mapping]] = ...) -> None: ...
 
 class SpatialCameraSetup(_message.Message):
-    __slots__ = ("screen_width", "screen_height", "minimap_width", "minimap_height", "viewport_width", "viewport_height")
+    __slots__ = ("screen_width", "screen_height", "minimap_width", "minimap_height", "viewport_width", "viewport_height", "speed_type")
     SCREEN_WIDTH_FIELD_NUMBER: _ClassVar[int]
     SCREEN_HEIGHT_FIELD_NUMBER: _ClassVar[int]
     MINIMAP_WIDTH_FIELD_NUMBER: _ClassVar[int]
     MINIMAP_HEIGHT_FIELD_NUMBER: _ClassVar[int]
     VIEWPORT_WIDTH_FIELD_NUMBER: _ClassVar[int]
     VIEWPORT_HEIGHT_FIELD_NUMBER: _ClassVar[int]
+    SPEED_TYPE_FIELD_NUMBER: _ClassVar[int]
     screen_width: int
     screen_height: int
     minimap_width: int
     minimap_height: int
     viewport_width: int
     viewport_height: int
-    def __init__(self, screen_width: _Optional[int] = ..., screen_height: _Optional[int] = ..., minimap_width: _Optional[int] = ..., minimap_height: _Optional[int] = ..., viewport_width: _Optional[int] = ..., viewport_height: _Optional[int] = ...) -> None: ...
+    speed_type: str
+    def __init__(self, screen_width: _Optional[int] = ..., screen_height: _Optional[int] = ..., minimap_width: _Optional[int] = ..., minimap_height: _Optional[int] = ..., viewport_width: _Optional[int] = ..., viewport_height: _Optional[int] = ..., speed_type: _Optional[str] = ...) -> None: ...
 
 class ResponseJoinGame(_message.Message):
     __slots__ = ("error", "error_details", "player_id", "observer")
@@ -558,14 +560,16 @@ class ResponseStep(_message.Message):
     def __init__(self, game_loop: _Optional[int] = ...) -> None: ...
 
 class RequestObservation(_message.Message):
-    __slots__ = ("game_loop", "disable_fog", "projectiles")
+    __slots__ = ("game_loop", "disable_fog", "projectiles", "spatial_layers")
     GAME_LOOP_FIELD_NUMBER: _ClassVar[int]
     DISABLE_FOG_FIELD_NUMBER: _ClassVar[int]
     PROJECTILES_FIELD_NUMBER: _ClassVar[int]
+    SPATIAL_LAYERS_FIELD_NUMBER: _ClassVar[int]
     game_loop: int
     disable_fog: bool
     projectiles: bool
-    def __init__(self, game_loop: _Optional[int] = ..., disable_fog: _Optional[bool] = ..., projectiles: _Optional[bool] = ...) -> None: ...
+    spatial_layers: bool
+    def __init__(self, game_loop: _Optional[int] = ..., disable_fog: _Optional[bool] = ..., projectiles: _Optional[bool] = ..., spatial_layers: _Optional[bool] = ...) -> None: ...
 
 class PlayerResult(_message.Message):
     __slots__ = ("player_id", "result")
@@ -576,20 +580,22 @@ class PlayerResult(_message.Message):
     def __init__(self, player_id: _Optional[int] = ..., result: _Optional[_Union[Result, str]] = ...) -> None: ...
 
 class Observation(_message.Message):
-    __slots__ = ("game_loop", "player_common", "raw_data", "score", "ui", "abilities")
+    __slots__ = ("game_loop", "player_common", "raw_data", "score", "ui", "abilities", "spatial")
     GAME_LOOP_FIELD_NUMBER: _ClassVar[int]
     PLAYER_COMMON_FIELD_NUMBER: _ClassVar[int]
     RAW_DATA_FIELD_NUMBER: _ClassVar[int]
     SCORE_FIELD_NUMBER: _ClassVar[int]
     UI_FIELD_NUMBER: _ClassVar[int]
     ABILITIES_FIELD_NUMBER: _ClassVar[int]
+    SPATIAL_FIELD_NUMBER: _ClassVar[int]
     game_loop: int
     player_common: _raw_pb2.PlayerCommon
     raw_data: _raw_pb2.ObservationRaw
     score: Score
     ui: ObservationUI
     abilities: _containers.RepeatedCompositeFieldContainer[_raw_pb2.UnitAbility]
-    def __init__(self, game_loop: _Optional[int] = ..., player_common: _Optional[_Union[_raw_pb2.PlayerCommon, _Mapping]] = ..., raw_data: _Optional[_Union[_raw_pb2.ObservationRaw, _Mapping]] = ..., score: _Optional[_Union[Score, _Mapping]] = ..., ui: _Optional[_Union[ObservationUI, _Mapping]] = ..., abilities: _Optional[_Iterable[_Union[_raw_pb2.UnitAbility, _Mapping]]] = ...) -> None: ...
+    spatial: _raw_pb2.SpatialObservation
+    def __init__(self, game_loop: _Optional[int] = ..., player_common: _Optional[_Union[_raw_pb2.PlayerCommon, _Mapping]] = ..., raw_data: _Optional[_Union[_raw_pb2.ObservationRaw, _Mapping]] = ..., score: _Optional[_Union[Score, _Mapping]] = ..., ui: _Optional[_Union[ObservationUI, _Mapping]] = ..., abilities: _Optional[_Iterable[_Union[_raw_pb2.UnitAbility, _Mapping]]] = ..., spatial: _Optional[_Union[_raw_pb2.SpatialObservation, _Mapping]] = ...) -> None: ...
 
 class ObservationUI(_message.Message):
     __slots__ = ("sidebar",)
