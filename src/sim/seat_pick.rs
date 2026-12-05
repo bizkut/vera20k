@@ -304,6 +304,14 @@ fn pick_distance_sq(dx: f32, dy: f32) -> f32 {
     dx * dx + PICK_Y_WEIGHT * dy * dy
 }
 
+/// The point pick's score of an anchor `(dx, dy)` world pixels from the
+/// point: [`pick_distance_sq`] truncated to an integer, as
+/// [`pick_object_at_point`] compares it (a lower score is nearer; equal
+/// scores tie). The screen object layers rank a bin's objects by it.
+pub fn pick_distance(dx: f32, dy: f32) -> i32 {
+    pick_distance_sq(dx, dy) as i32
+}
+
 /// The object under the cursor that DetermineAction sees, for the cursor and
 /// the click. ProcessClickCoords692515 calls TacticalPick6DA380 once before
 /// passing that same identity to DetermineAction and LeftUp693271/69328B:
@@ -779,7 +787,7 @@ pub fn pick_object_at_point<'a>(
         // object that would become the nearest asks the admission tests.
         // They only read, so the winner is the same.
         let (sx, sy) = source.screen_position(entity);
-        let distance = pick_distance_sq(sx - world_x, sy - world_y) as i32;
+        let distance = pick_distance(sx - world_x, sy - world_y);
         if distance < PICK_DISTANCE_THRESHOLD as i32
             && best.is_none_or(|(_, best_distance)| distance < best_distance)
             && pick_admits_object(

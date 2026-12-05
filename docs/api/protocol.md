@@ -1,7 +1,7 @@
 # Machine API protocol
 
 How a program plays VERA20k without the window: the wire, the roles, the match's statuses and
-every request of protocol version 0.18. The design and its later phases are
+every request of protocol version 0.19. The design and its later phases are
 [RFC 0002](../rfcs/0002-machine-api-and-rl-environment.md); the messages are
 [`api/proto/vera20k_api/api.proto`](../../api/proto/vera20k_api/api.proto) and
 [`raw.proto`](../../api/proto/vera20k_api/raw.proto), whose comments describe each field. A
@@ -439,6 +439,24 @@ through the gate's `Placeable` for that building's foundation top left. Layers f
 read gate as `ObservationRaw`, so a layer and the raw grids never disagree. A whole-map read,
 an observer and replay playback have no seat camera and answer no layers.
 
+The object layers come as three bundles of `SpatialObjectBundle`: `ground_objects`,
+`bridge_objects` and `air_objects`. They draw exactly the seat's `ObservationRaw.units`, less
+the objects that are off the map (in limbo or carried) or underground; an object's bundle is its
+display layer (air and top in the air, ground and surface on a bridge deck when it stands on one,
+else on the ground). Each object sits in the bin its screen anchor falls in, the anchor the
+game's pick tests; where anchors share a bin, the lowest pick score
+(`dx² + 0.5·dy²` to the sample point, truncated) wins, and an equal score goes to the lower tag.
+A ground bin no anchor fell in shows the readable building whose foundation holds the bin's
+sampled cell. `unit_density` counts anchors only. Every value is the raw unit's own field, so it
+is 0 wherever that field is absent: `unit_type` (the rules type handle + 1, the worn type of a
+disguise), `player_id` (house index + 1, the worn house), `player_relative`, `unit_category`,
+`unit_hit_points` and `unit_hit_points_ratio` (percent) for every drawn object; `rank`,
+`timed_state` (1 iron curtain, 2 EMP, 3 berserk), `cloaked` and, on the ground bundle,
+`build_progress` and `powered` for the seat's own objects; `active` (a building's working
+animation) and `selected` (the seat's selection). There is no `cargo_ratio`, `storage_ratio` or
+`placeholder` layer, and another house's detected cloaked object is not marked cloaked, because
+the raw unit carries none of them.
+
 `camera` is the remaining keyboard camera commands on the seat's own camera (RFC 0002
 section 10, `ActionUI`): `KIND_CENTER_BASE` (the house's `Get_Base_Or_Starting_Coord
 0x0050DF30` view), `KIND_CENTER_VIEW` (`CenterViewCommandClass::Execute 0x00536E00`),
@@ -693,7 +711,11 @@ recording (E12) is not built.
 
 Field numbers and enum values never change meaning. A later version adds fields, enum values and
 request kinds; the numbers of the kinds the RFC plans are reserved in `Request` and `Response`
-now. A server answers a kind it does not know with `Response.error`. Version 0.18 adds the RFC 0002
+now. A server answers a kind it does not know with `Response.error`. Version 0.19 adds the RFC 0002
+section 11 screen object layers: `SpatialScreenLayers.ground_objects`, `bridge_objects` and
+`air_objects` (`SpatialObjectBundle`), the seat's raw units by display layer at their screen
+anchors, nearest anchor by the pick's score per bin, with building foundations behind the
+anchors. Version 0.18 adds the RFC 0002
 section 11 screen terrain layers: `RequestObservation.spatial_layers`,
 `Observation.spatial.screen` (`SpatialScreenLayers`, one `ImageData` per layer) and
 `SpatialCameraSetup.speed_type` for the `pathable` layer. The layers sample each bin's centre

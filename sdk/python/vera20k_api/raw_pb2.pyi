@@ -496,8 +496,40 @@ class SpatialObservation(_message.Message):
     screen: SpatialScreenLayers
     def __init__(self, screen: _Optional[_Union[SpatialScreenLayers, _Mapping]] = ...) -> None: ...
 
+class SpatialObjectBundle(_message.Message):
+    __slots__ = ("unit_type", "player_id", "player_relative", "unit_category", "unit_hit_points", "unit_hit_points_ratio", "rank", "timed_state", "selected", "cloaked", "unit_density", "build_progress", "active", "powered")
+    UNIT_TYPE_FIELD_NUMBER: _ClassVar[int]
+    PLAYER_ID_FIELD_NUMBER: _ClassVar[int]
+    PLAYER_RELATIVE_FIELD_NUMBER: _ClassVar[int]
+    UNIT_CATEGORY_FIELD_NUMBER: _ClassVar[int]
+    UNIT_HIT_POINTS_FIELD_NUMBER: _ClassVar[int]
+    UNIT_HIT_POINTS_RATIO_FIELD_NUMBER: _ClassVar[int]
+    RANK_FIELD_NUMBER: _ClassVar[int]
+    TIMED_STATE_FIELD_NUMBER: _ClassVar[int]
+    SELECTED_FIELD_NUMBER: _ClassVar[int]
+    CLOAKED_FIELD_NUMBER: _ClassVar[int]
+    UNIT_DENSITY_FIELD_NUMBER: _ClassVar[int]
+    BUILD_PROGRESS_FIELD_NUMBER: _ClassVar[int]
+    ACTIVE_FIELD_NUMBER: _ClassVar[int]
+    POWERED_FIELD_NUMBER: _ClassVar[int]
+    unit_type: ImageData
+    player_id: ImageData
+    player_relative: ImageData
+    unit_category: ImageData
+    unit_hit_points: ImageData
+    unit_hit_points_ratio: ImageData
+    rank: ImageData
+    timed_state: ImageData
+    selected: ImageData
+    cloaked: ImageData
+    unit_density: ImageData
+    build_progress: ImageData
+    active: ImageData
+    powered: ImageData
+    def __init__(self, unit_type: _Optional[_Union[ImageData, _Mapping]] = ..., player_id: _Optional[_Union[ImageData, _Mapping]] = ..., player_relative: _Optional[_Union[ImageData, _Mapping]] = ..., unit_category: _Optional[_Union[ImageData, _Mapping]] = ..., unit_hit_points: _Optional[_Union[ImageData, _Mapping]] = ..., unit_hit_points_ratio: _Optional[_Union[ImageData, _Mapping]] = ..., rank: _Optional[_Union[ImageData, _Mapping]] = ..., timed_state: _Optional[_Union[ImageData, _Mapping]] = ..., selected: _Optional[_Union[ImageData, _Mapping]] = ..., cloaked: _Optional[_Union[ImageData, _Mapping]] = ..., unit_density: _Optional[_Union[ImageData, _Mapping]] = ..., build_progress: _Optional[_Union[ImageData, _Mapping]] = ..., active: _Optional[_Union[ImageData, _Mapping]] = ..., powered: _Optional[_Union[ImageData, _Mapping]] = ...) -> None: ...
+
 class SpatialScreenLayers(_message.Message):
-    __slots__ = ("height_map", "visibility_map", "land_type", "resources", "overlay", "radiation", "effects", "buildable", "pathable", "placement")
+    __slots__ = ("height_map", "visibility_map", "land_type", "resources", "overlay", "radiation", "effects", "buildable", "pathable", "placement", "ground_objects", "bridge_objects", "air_objects")
     HEIGHT_MAP_FIELD_NUMBER: _ClassVar[int]
     VISIBILITY_MAP_FIELD_NUMBER: _ClassVar[int]
     LAND_TYPE_FIELD_NUMBER: _ClassVar[int]
@@ -508,6 +540,9 @@ class SpatialScreenLayers(_message.Message):
     BUILDABLE_FIELD_NUMBER: _ClassVar[int]
     PATHABLE_FIELD_NUMBER: _ClassVar[int]
     PLACEMENT_FIELD_NUMBER: _ClassVar[int]
+    GROUND_OBJECTS_FIELD_NUMBER: _ClassVar[int]
+    BRIDGE_OBJECTS_FIELD_NUMBER: _ClassVar[int]
+    AIR_OBJECTS_FIELD_NUMBER: _ClassVar[int]
     height_map: ImageData
     visibility_map: ImageData
     land_type: ImageData
@@ -518,7 +553,10 @@ class SpatialScreenLayers(_message.Message):
     buildable: ImageData
     pathable: ImageData
     placement: ImageData
-    def __init__(self, height_map: _Optional[_Union[ImageData, _Mapping]] = ..., visibility_map: _Optional[_Union[ImageData, _Mapping]] = ..., land_type: _Optional[_Union[ImageData, _Mapping]] = ..., resources: _Optional[_Union[ImageData, _Mapping]] = ..., overlay: _Optional[_Union[ImageData, _Mapping]] = ..., radiation: _Optional[_Union[ImageData, _Mapping]] = ..., effects: _Optional[_Union[ImageData, _Mapping]] = ..., buildable: _Optional[_Union[ImageData, _Mapping]] = ..., pathable: _Optional[_Union[ImageData, _Mapping]] = ..., placement: _Optional[_Union[ImageData, _Mapping]] = ...) -> None: ...
+    ground_objects: SpatialObjectBundle
+    bridge_objects: SpatialObjectBundle
+    air_objects: SpatialObjectBundle
+    def __init__(self, height_map: _Optional[_Union[ImageData, _Mapping]] = ..., visibility_map: _Optional[_Union[ImageData, _Mapping]] = ..., land_type: _Optional[_Union[ImageData, _Mapping]] = ..., resources: _Optional[_Union[ImageData, _Mapping]] = ..., overlay: _Optional[_Union[ImageData, _Mapping]] = ..., radiation: _Optional[_Union[ImageData, _Mapping]] = ..., effects: _Optional[_Union[ImageData, _Mapping]] = ..., buildable: _Optional[_Union[ImageData, _Mapping]] = ..., pathable: _Optional[_Union[ImageData, _Mapping]] = ..., placement: _Optional[_Union[ImageData, _Mapping]] = ..., ground_objects: _Optional[_Union[SpatialObjectBundle, _Mapping]] = ..., bridge_objects: _Optional[_Union[SpatialObjectBundle, _Mapping]] = ..., air_objects: _Optional[_Union[SpatialObjectBundle, _Mapping]] = ...) -> None: ...
 
 class ObservationRaw(_message.Message):
     __slots__ = ("player", "units", "map_state", "snapshots", "events", "alerts", "effects", "projectiles", "control_groups")

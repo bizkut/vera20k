@@ -517,6 +517,20 @@ pub(crate) fn entity_display_layer(
 }
 
 impl Simulation {
+    /// The display layer object `id` is in now: its `In_Which_Layer`
+    /// dispatch ([`entity_layer`]), the owner the picture, the pick and the
+    /// gate's `Layer` read share. `None` for no such object. A read for
+    /// callers above sim/ (the API's screen object layers).
+    pub fn entity_display_layer(&self, id: u64, rules: &RuleSet) -> Option<DisplayLayer> {
+        entity_display_layer(
+            &self.substrate.entities,
+            &self.interner,
+            self.map.resolved_terrain.as_ref(),
+            id,
+            rules,
+        )
+    }
+
     /// Resubmit `id`'s display from its current state, as a native
     /// resubmission site does.
     #[cfg(any(test, feature = "test-support"))]

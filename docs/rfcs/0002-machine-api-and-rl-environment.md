@@ -1799,6 +1799,57 @@ actions (including `PlaceBuilding` and the foundation preview painted at a curso
 observer layers, and a LightningStorm, PsychicDominator, Iron Curtain or Chronosphere area beyond
 its centre cell (those owners keep only a cell). Those four remain centre-only.
 
+### Phase 6, chain 3 as built (protocol 0.19)
+
+The screen object layers. `SpatialScreenLayers` gains three `SpatialObjectBundle`s,
+`ground_objects`, `bridge_objects` and `air_objects`, filled by `api::raw::spatial` in one pass
+over the seat's raw units after the terrain layers. The objects are exactly
+`ObservationRaw.units` for the seat — the list the read gate already built — so a bundle never
+shows what the raw interface does not: an enemy under shroud or fog is absent, and a disguised
+enemy is drawn as the type and house it wears. Of those units, an object in limbo (a factory, a
+transport, a launcher) or carried (`PassengerRole::is_inside_transport`) is not on the map and is
+not drawn, nor is an underground one.
+
+The bundle is the object's display layer, read through a new public core accessor,
+`Simulation::entity_display_layer` (the `In_Which_Layer` owner `world::entity_layer` the picture,
+the pick and the gate's `Layer` read share): air and top are the air bundle; ground and surface are
+the bridge-deck bundle when the object stands on a deck (`on_bridge`, as the occupancy list choice
+`cell_list_layer_for_entity` reads it) and the ground bundle otherwise; underground is skipped. So
+a landed aircraft is on the ground and a flying one in the air.
+
+Each object's anchor is `visual_position::screen_position`, the anchor the point pick tests, and
+it falls in one bin through `SpatialProjection::screen_world_point_bin`, the inverse of
+`screen_bin_rect` over the same `f64` half-open edges (an edge belongs to the bin that starts
+there). Where anchors share a bin the object with the lowest pick score wins:
+`seat_pick::pick_distance`, now public, is the pick's `dx² + 0.5·dy²` truncated to an integer as
+`pick_object_at_point` compares it, measured to the bin's world sample point; an equal score goes to
+the lower tag. A building is drawn over its foundation the way the pick falls back from its anchor
+pass to the cell: a ground bin that no anchor won shows the readable building that is first on the
+bin's sampled cell's ground list (`OccupancyGrid::first_building_on_layer`), one lookup per bin.
+`unit_density` counts anchors only, saturating at 255.
+
+The fields carry the RFC's names, and each is the raw unit's own gated field, resolved once per
+object: `unit_type` is the rules type handle + 1 (0 none), `player_id` the house index + 1,
+`player_relative` the `Alliance`, `unit_category` the `UnitCategory`, `unit_hit_points` the
+health and `unit_hit_points_ratio` its percentage of strength (`HealthPercent`); for the seat's
+own objects `rank` (1 rookie, 2 veteran, 3 elite), `timed_state` (1 iron curtain, 2 EMP,
+3 berserk, the first that holds) and `cloaked`; `selected` is the seat's selection. The ground
+bundle also has `build_progress` and `powered` (own buildings) and `active` (a building's
+working animation, the public `Animating`). The core change is read-only: the accessor, the
+point → bin inverse and a public name for the pick's existing score; no simulation state or
+command changes, so the recorded LAN replays are unaffected.
+
+Ambiguities resolved here: "the pick's distance" is its integer score, measured to the bin's
+sample point; `player_id` and `rank` are shifted by one so 0 stays none; the RFC's single
+`hit_points` scalar is `unit_hit_points`, and its ratio is the gate's percentage rather than a
+second read. Residuals: `cargo_ratio` and `storage_ratio` are left out, because the raw unit
+carries the space left and the ore carried but not the object's capacity (a garrison's differs
+from its cargo hold); `placeholder` is left out, because no raw unit reports a building being
+placed (`show_placeholders`); `cloaked` marks only the seat's own objects, because the gate's
+`Cloaked` is an `own` property, so a detected enemy cloaked object is not marked
+(`show_cloaked`); and `rank` and `timed_state` are likewise own-only. The minimap layers, the
+spatial actions and the cursor-time placement preview remain later chains.
+
 ## Risks
 
 | Risk | Effect | Answer |
@@ -1842,6 +1893,7 @@ its centre cell (those owners keep only a cell). Those four remain centre-only.
 
 | Version | Date | Change |
 | --- | --- | --- |
+| 0.23.0 | 2026-12-06 | Phase 6, chain 3: the screen object layers (protocol 0.19). `SpatialScreenLayers` gains ground, bridge-deck and air `SpatialObjectBundle`s drawn from exactly the seat's raw units by their display layer (`Simulation::entity_display_layer`), anchored where the pick tests them (`SpatialProjection::screen_world_point_bin`), nearest by the pick's integer score (`seat_pick::pick_distance`) with ties to the lower tag, and building foundations in the bins no anchor won. Residuals: `cargo_ratio`, `storage_ratio`, `placeholder` and enemy cloaked objects. |
 | 0.22.0 | 2026-12-03 | Phase 6, chain 2: the screen terrain layers (protocol 0.18). `ScreenSampler` caches the bin → cell map per camera, setup and terrain revision; `RequestObservation.spatial_layers` fills `Observation.spatial.screen`, and `SpatialCameraSetup.speed_type` chooses the `pathable` row. Every value follows the read gate; `placement` reads the armed building through `Placeable`, and the `effects` area uses each sim owner's shape. Minimap layers and spatial actions remain later chains. |
 | 0.21.0 | 2026-12-03 | Phase 6 begins: `SpatialCameraSetup` on the join, the spatial projection owner (`sim::seat_spatial`), the radar click clamp and camera centring moved to core, and the per-seat camera revision with `PlayerRaw.camera` reporting it and `Action.camera_revision` (protocol 0.17). Layers and spatial actions remain later chains. |
 | 0.20.0 | 2026-12-03 | Phase 5 acceptance: `seat_interface_parity` as one suite over every part, `keyboard_catalog_test`, the remaining `ActionUI` kinds, the `abilities` query and `Observation.abilities`, and the windowed-game-unchanged LAN comparison. Protocol 0.16. |

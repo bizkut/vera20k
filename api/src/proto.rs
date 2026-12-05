@@ -214,6 +214,60 @@ pub struct SpatialObservation {
     #[prost(message, optional, tag = "1")]
     pub screen: ::core::option::Option<SpatialScreenLayers>,
 }
+/// One bundle of screen object layers (RFC 0002 section 11): the seat's raw
+/// units (`ObservationRaw.units`) that are drawn on one surface, ground,
+/// bridge deck or air, each at its screen anchor. A bin shows the object the
+/// pick scores nearest its sample point, ties to the lower tag; a ground bin
+/// no anchor fell in shows the readable building whose foundation holds its
+/// sampled cell. Every value is the raw unit's own gated field: 0 is none or
+/// not readable.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SpatialObjectBundle {
+    /// 32 bits: the type's rules handle + 1, the `UnitTypeData` entry whose
+    /// name is the raw unit's `unit_type` (a disguise's worn type).
+    #[prost(message, optional, tag = "1")]
+    pub unit_type: ::core::option::Option<ImageData>,
+    /// 8 bits: the owner's house index + 1 (a disguise's worn house).
+    #[prost(message, optional, tag = "2")]
+    pub player_id: ::core::option::Option<ImageData>,
+    /// 8 bits: `Alliance`.
+    #[prost(message, optional, tag = "3")]
+    pub player_relative: ::core::option::Option<ImageData>,
+    /// 8 bits: `UnitCategory`.
+    #[prost(message, optional, tag = "4")]
+    pub unit_category: ::core::option::Option<ImageData>,
+    /// 32 bits: current health.
+    #[prost(message, optional, tag = "5")]
+    pub unit_hit_points: ::core::option::Option<ImageData>,
+    /// 8 bits: health as a percentage of strength, 0 to 100.
+    #[prost(message, optional, tag = "6")]
+    pub unit_hit_points_ratio: ::core::option::Option<ImageData>,
+    /// 8 bits, own objects: 1 rookie, 2 veteran, 3 elite.
+    #[prost(message, optional, tag = "7")]
+    pub rank: ::core::option::Option<ImageData>,
+    /// 8 bits, own objects: 1 iron curtain, 2 EMP, 3 berserk (the first that
+    /// holds).
+    #[prost(message, optional, tag = "8")]
+    pub timed_state: ::core::option::Option<ImageData>,
+    /// 8 bits: 1 in the seat's selection.
+    #[prost(message, optional, tag = "9")]
+    pub selected: ::core::option::Option<ImageData>,
+    /// 8 bits, own objects: 1 cloaked.
+    #[prost(message, optional, tag = "10")]
+    pub cloaked: ::core::option::Option<ImageData>,
+    /// 8 bits: the anchors in the bin, saturating at 255.
+    #[prost(message, optional, tag = "11")]
+    pub unit_density: ::core::option::Option<ImageData>,
+    /// Ground bundle only. 8 bits, own buildings: build-up, 0 to 100.
+    #[prost(message, optional, tag = "12")]
+    pub build_progress: ::core::option::Option<ImageData>,
+    /// Ground bundle only. 8 bits, buildings: 1 in the working animation.
+    #[prost(message, optional, tag = "13")]
+    pub active: ::core::option::Option<ImageData>,
+    /// Ground bundle only. 8 bits, own buildings: 1 on-line.
+    #[prost(message, optional, tag = "14")]
+    pub powered: ::core::option::Option<ImageData>,
+}
 /// The screen terrain layers. All values come through the seat's read gate
 /// (RFC 0002 section 6). `height_map`, `land_type` and `buildable` are the
 /// live public grid anywhere (their `StartRaw` counterparts are frame 0);
@@ -261,6 +315,15 @@ pub struct SpatialScreenLayers {
     /// (`Placeable`), 2 blocked.
     #[prost(message, optional, tag = "10")]
     pub placement: ::core::option::Option<ImageData>,
+    /// The seat's objects on the ground.
+    #[prost(message, optional, tag = "11")]
+    pub ground_objects: ::core::option::Option<SpatialObjectBundle>,
+    /// The seat's objects on a bridge deck.
+    #[prost(message, optional, tag = "12")]
+    pub bridge_objects: ::core::option::Option<SpatialObjectBundle>,
+    /// The seat's objects in the air.
+    #[prost(message, optional, tag = "13")]
+    pub air_objects: ::core::option::Option<SpatialObjectBundle>,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct ObservationRaw {

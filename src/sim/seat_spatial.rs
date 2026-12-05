@@ -218,13 +218,30 @@ impl SpatialProjection {
         }
         let (vw, vh) = self.setup.viewport();
         let bin = |index: u32, extent: u32, resolution: u32| {
-            let low = f64::from(index) * f64::from(extent) / f64::from(resolution);
-            let high = f64::from(index + 1) * f64::from(extent) / f64::from(resolution);
-            (low as f32, high as f32)
+            (
+                bin_edge(index, extent, resolution) as f32,
+                bin_edge(index + 1, extent, resolution) as f32,
+            )
         };
         let (x0, x1) = bin(j, vw, width);
         let (y0, y1) = bin(i, vh, height);
         Some(((x0, y0), (x1, y1)))
+    }
+
+    /// The screen bin `(i, j)` holding world pixel `(x, y)` through the
+    /// camera's window at its zoom: the half-open bin whose edges
+    /// [`Self::screen_bin_rect`] reports, compared in `f64` so a point on an
+    /// edge falls in the bin that starts there. `None` outside the viewport.
+    pub fn screen_world_point_bin(&self, x: f32, y: f32) -> Option<(u32, u32)> {
+        let (width, height) = self.setup.screen();
+        let (vw, vh) = self.setup.viewport();
+        let zoom = f64::from(self.zoom);
+        let tactical_x = (f64::from(x) - f64::from(self.origin.0)) * zoom;
+        let tactical_y = (f64::from(y) - f64::from(self.origin.1)) * zoom;
+        Some((
+            bin_index(tactical_y, vh, height)?,
+            bin_index(tactical_x, vw, width)?,
+        ))
     }
 
     /// The sample point of bin `(i, j)`: the centre of its tactical-pixel
@@ -331,6 +348,31 @@ impl SpatialProjection {
         let (viewport_w, viewport_h) = self.setup.viewport();
         Some(surface.click_camera_cell((x, y), map_size, (viewport_w as i32, viewport_h as i32)))
     }
+}
+
+/// The left (top) edge of bin `index` of `resolution` bins over `extent`
+/// tactical pixels: `index · extent / resolution`.
+fn bin_edge(index: u32, extent: u32, resolution: u32) -> f64 {
+    f64::from(index) * f64::from(extent) / f64::from(resolution)
+}
+
+/// The bin of `resolution` bins over `extent` whose half-open
+/// `[bin_edge(k), bin_edge(k + 1))` holds `point`; `None` outside
+/// `[0, extent)`.
+fn bin_index(point: f64, extent: u32, resolution: u32) -> Option<u32> {
+    if !(0.0..f64::from(extent)).contains(&point) || resolution == 0 {
+        return None;
+    }
+    // The division's estimate can sit one bin off an edge; the edges decide.
+    let mut index =
+        ((point * f64::from(resolution) / f64::from(extent)) as u32).min(resolution - 1);
+    while index > 0 && point < bin_edge(index, extent, resolution) {
+        index -= 1;
+    }
+    while index + 1 < resolution && point >= bin_edge(index + 1, extent, resolution) {
+        index += 1;
+    }
+    Some(index)
 }
 
 /// The screen bins' cells for one camera and terrain revision (RFC 0002
