@@ -670,6 +670,7 @@ pub(super) fn check_super_weapon_target(
         armed,
         PlaceAction::Stock(type_action),
         clicked_cell(context, world),
+        context.paid,
     ) else {
         // `0x004AC294`: an action that names no type queues nothing.
         return Ok(no_change(action));
@@ -961,6 +962,144 @@ mod tests {
     /// `0x004AC20C`), and `Order` routes the same release there; with a
     /// selection the release is the selection's own click and the Super stays
     /// selected.
+    /// A paid two-click source re-targeted before the seat steps: its first
+    /// Begin, the right click's cancel and the re-armed second Begin all wait
+    /// unqueued (the batch so far, then the seat's ledger), so each source
+    /// click allocates its ticket sequence past the ones still waiting; equal
+    /// sequences would make the receiver refuse the second as stale.
+    #[test]
+    #[ignore = "requires the retail install: set RA2_DIR to the game folder"]
+    fn a_retargeted_paid_source_takes_a_newer_ticket_sequence() {
+        fixture::on_game_stack(|| {
+            use vera20k_core::sim::seat_sidebar::{CameoId, DEFAULT_VISIBLE_ROWS, SidebarTab};
+            let mut scenario = fixture::alamo();
+            let (house, mcv) = seat_mcv(&scenario);
+            let sphere = "ChronoSphereSpecial";
+            {
+                let rules = &mut scenario.runtime.resources_mut().rules;
+                rules.set_ares_form_for_test(true);
+                rules
+                    .super_weapons
+                    .get_mut(sphere)
+                    .expect("retail's Chronosphere")
+                    .money_amount = -500;
+            }
+            let source = scenario.sim().interner().get(sphere).expect("interned");
+            let mut instance =
+                vera20k_core::sim::superweapon::SuperWeaponInstance::new(source, house, 0);
+            instance.set_is_active_for_test(true);
+            instance.set_is_ready_for_test(true);
+            scenario
+                .runtime
+                .simulation
+                .super_weapons_mut_for_test()
+                .entry(house)
+                .or_default()
+                .insert(source, instance);
+            let sim = scenario.sim();
+            let rules = &scenario.runtime.resources.rules;
+            let supers =
+                vera20k_core::sim::superweapon::superweapon_views_for_owner(sim, rules, &house);
+            let candidates = vera20k_core::sim::seat_sidebar::cameo_candidates(
+                sim,
+                rules,
+                None,
+                house,
+                &[],
+                &supers,
+            );
+            let mut sidebar = SeatSidebar::default();
+            sidebar.reconcile_cameos(house, &candidates, DEFAULT_VISIBLE_ROWS, &[], rules.ares());
+            let index = sidebar
+                .cameo_strips()
+                .items(SidebarTab::Defense)
+                .iter()
+                .position(|cameo| cameo.id == CameoId::SuperWeapon(source))
+                .expect("the Chronosphere's cameo");
+            let camera = opening_camera(&scenario, house);
+            let at_mcv = bin_of(&scenario, &camera, mcv);
+            let target = |id| {
+                spatial(
+                    id,
+                    0,
+                    proto::action::Action::SuperWeaponTarget(proto::ActionSuperWeaponTarget {
+                        point: Some(at_mcv.clone()),
+                    }),
+                )
+            };
+            let right = spatial(
+                2,
+                0,
+                proto::action::Action::RightClick(proto::ActionRightClick {}),
+            );
+            let rearm = spatial(
+                3,
+                0,
+                proto::action::Action::CameoClick(proto::ActionCameoClick {
+                    tab: crate::session::sidebar_tab_proto(SidebarTab::Defense) as i32,
+                    index: index as u32,
+                    button: proto::CameoButton::Left as i32,
+                }),
+            );
+            let check = |actions: &[proto::Action], staged: &[Command]| {
+                let mut targeting = SeatTargeting::default();
+                targeting.select_super_weapon(sphere.into());
+                let checked = super::super::check_actions_with_interface(
+                    &scenario,
+                    0,
+                    actions,
+                    0,
+                    staged,
+                    false,
+                    &mut SeatSelection::default(),
+                    &mut SeatControlGroups::default(),
+                    &mut SeatOrderModes::default(),
+                    &mut SeatPlanningMode::default(),
+                    &PlanReservation::default(),
+                    &mut sidebar.clone(),
+                    &mut targeting,
+                    &mut camera.clone(),
+                    &mut SeatInputModes::default(),
+                    &mut FormationLocks::default(),
+                    &mut vera20k_core::sim::seat_radar::events::RadarEvents::default(),
+                    SpatialCameraSetup::stock(),
+                )
+                .expect("the batch is admitted");
+                checked
+                    .into_iter()
+                    .flat_map(|checked| checked.commands)
+                    .filter_map(|command| match command {
+                        Command::BeginPaidSuperWeapon { selection, .. } => Some(selection),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            };
+            // One batch: Begin, right click, re-arm, Begin.
+            let begins = check(&[target(1), right.clone(), rearm.clone(), target(4)], &[]);
+            assert_eq!(begins.len(), 2, "two source clicks begin tickets");
+            assert!(
+                begins[1].sequence > begins[0].sequence,
+                "the batch's second Begin is newer: {begins:?}"
+            );
+            // The first Begin and its cancel still staged from an earlier batch.
+            let staged = [
+                Command::BeginPaidSuperWeapon {
+                    selection: begins[0],
+                    target_rx: 0,
+                    target_ry: 0,
+                },
+                Command::CancelPaidSuperWeapon {
+                    selection: begins[0],
+                },
+            ];
+            let later = check(&[target(1)], &staged);
+            assert!(
+                later[0].sequence > begins[0].sequence,
+                "a later batch's Begin is newer than the staged one: {later:?}"
+            );
+        });
+    }
+
     #[test]
     #[ignore = "requires the retail install: set RA2_DIR to the game folder"]
     fn a_selected_superweapon_takes_an_empty_selections_release() {
@@ -1001,6 +1140,7 @@ mod tests {
                     0,
                     actions,
                     0,
+                    &[],
                     false,
                     selection,
                     &mut SeatControlGroups::default(),

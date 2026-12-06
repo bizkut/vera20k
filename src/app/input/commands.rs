@@ -642,6 +642,7 @@ pub(crate) fn launch_super_weapon_at_cell(
             armed,
             action,
             cell,
+            &[],
         )
     }) else {
         return;
@@ -677,6 +678,7 @@ pub(crate) fn queue_super_weapon_click(
         owner_id,
         sw_type_id,
         cell,
+        &[],
     ) else {
         return;
     };

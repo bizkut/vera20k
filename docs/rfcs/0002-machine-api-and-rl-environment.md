@@ -1962,7 +1962,10 @@ Recall, AddTeam and Center keys, with those keys' map-mode clears, is one core d
 The client's paid-pointer reconcile (`reconcile_paid_super_weapon_cursor`, after every input and
 frame) runs for an API seat after each admitted batch and each frame: a ticket its pointer no
 longer holds is cancelled by the seat's own command, projected past the commands the seat issued
-that the game has not executed (`projected_paid_super_weapon_selection_after`).
+that the game has not executed (`projected_paid_super_weapon_selection_after`). A paid source
+click allocates its ticket sequence past the same unexecuted commands and the batch's earlier
+ones, so a source re-targeted before the seat steps is never the stale twin of its cancelled
+first click.
 
 Ambiguities resolved here: a refused local placement is an issue-time `CANNOT_PLACE` (the player
 hears CannotDeployHere); an API seat's +0x1181 is its shroud at the clicked origin, which a cursor

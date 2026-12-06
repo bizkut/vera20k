@@ -878,13 +878,18 @@ pub fn super_weapon_pointer_target_is_valid(
 
 /// The SPECIAL_PLACE `owner` queues for `sw_type_id` at `cell`. A paid
 /// two-click power's source and final clicks are explicit extension commands;
-/// stock commands and native payloads are unchanged.
+/// stock commands and native payloads are unchanged. A source click takes a
+/// sequence past every Begin of `owner`'s still queued, including `staged`:
+/// its commands issued but not yet queued in `sim` (a headless seat's ledger
+/// and batch so far; the windowed client queues at once and passes none), so
+/// a re-armed source click is never the stale twin of a cancelled one.
 pub fn launch_command(
     sim: &Simulation,
     rules: &RuleSet,
     owner: InternedId,
     sw_type_id: InternedId,
     cell: (u16, u16),
+    staged: &[Command],
 ) -> Option<Command> {
     let ticket = sim
         .paid_super_weapon_selection(owner)
@@ -898,7 +903,9 @@ pub fn launch_command(
     } else if let Some(mut selection) =
         sim.next_paid_super_weapon_selection(rules, owner, sw_type_id)
     {
-        if let Some(queued) = sim.pending_paid_super_weapon_sequence(owner, sw_type_id, rules) {
+        if let Some(queued) =
+            sim.pending_paid_super_weapon_sequence(owner, sw_type_id, rules, staged)
+        {
             let next = queued.checked_add(1)?;
             selection.sequence = selection.sequence.max(next);
         }
@@ -927,10 +934,11 @@ pub fn special_place_command(
     armed: &str,
     action: PlaceAction<'_>,
     cell: (u16, u16),
+    staged: &[Command],
 ) -> Option<(String, Command)> {
     let section = special_place_type(rules, armed, action)?;
     let sw_type_id = sim.interner().get(section)?;
-    let command = launch_command(sim, rules, owner, sw_type_id, cell)?;
+    let command = launch_command(sim, rules, owner, sw_type_id, cell, staged)?;
     Some((section.to_owned(), command))
 }
 

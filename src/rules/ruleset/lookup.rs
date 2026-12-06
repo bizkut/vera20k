@@ -926,6 +926,13 @@ impl RuleSet {
         self.npatch_fixes = fixes;
     }
 
+    /// Test hook: read these (retail) rules as an Ares game does, for chains
+    /// whose Ares-only commands a retail fixture cannot otherwise reach.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_ares_form_for_test(&mut self, ares: bool) {
+        self.reads_ares_way = ares;
+    }
+
     /// VERA: whether this game plays RA2 Mode (docs/ra2-mode.md): original
     /// Red Alert 2's rules where they differ from Yuri's Revenge. Sim and
     /// rules read this one answer; app, asset and INI-root code read the

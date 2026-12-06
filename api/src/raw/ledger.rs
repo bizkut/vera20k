@@ -15,6 +15,18 @@ use vera20k_core::sim::replay::ReplayInterfaceEntry;
 use super::act::{CheckedAction, command_unit, refusal_code};
 use crate::proto;
 
+/// A paid two-click Super command: what the seat's pointer reconcile and its
+/// source clicks' ticket sequences project past the game's queue.
+pub(crate) fn is_paid_super_weapon_command(command: &vera20k_core::sim::command::Command) -> bool {
+    use vera20k_core::sim::command::Command;
+    matches!(
+        command,
+        Command::BeginPaidSuperWeapon { .. }
+            | Command::CancelPaidSuperWeapon { .. }
+            | Command::CompletePaidSuperWeapon { .. }
+    )
+}
+
 /// One sealed action whose commands are not all executed yet.
 #[derive(Clone)]
 struct InFlight {
@@ -79,7 +91,6 @@ impl ActionLedger {
     pub(crate) fn unexecuted_paid_super_weapon_commands(
         &self,
     ) -> Vec<vera20k_core::sim::command::Command> {
-        use vera20k_core::sim::command::Command;
         self.sent
             .iter()
             .map(|sent| &sent.envelope.payload)
@@ -89,14 +100,7 @@ impl ActionLedger {
                     .flat_map(|(action, _)| action.commands.iter()),
             )
             .chain(&self.staged_interface)
-            .filter(|command| {
-                matches!(
-                    command,
-                    Command::BeginPaidSuperWeapon { .. }
-                        | Command::CancelPaidSuperWeapon { .. }
-                        | Command::CompletePaidSuperWeapon { .. }
-                )
-            })
+            .filter(|command| is_paid_super_weapon_command(command))
             .cloned()
             .collect()
     }

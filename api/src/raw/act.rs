@@ -41,7 +41,7 @@ use vera20k_core::sim::seat_targeting::{self, SeatTargeting, SuperWeaponClick};
 use vera20k_core::sim::world::Simulation;
 use vera20k_wasm_ext::{NAME_SUPER_WEAPON, NAME_TECHNO_TYPE, Order, Status};
 
-use super::{Reader, click, seat_view};
+use super::{Reader, click, ledger, seat_view};
 use crate::proto;
 
 mod spatial;
@@ -147,6 +147,7 @@ pub(crate) fn check_actions_with_options(
         seat,
         actions,
         staged_commands,
+        &[],
         raw_affects_selection,
         selection,
         control_groups,
@@ -173,6 +174,7 @@ pub(crate) fn check_actions_with_interface(
     seat: u32,
     actions: &[proto::Action],
     staged_commands: usize,
+    staged_paid: &[Command],
     raw_affects_selection: bool,
     selection: &mut SeatSelection,
     control_groups: &mut SeatControlGroups,
@@ -214,7 +216,9 @@ pub(crate) fn check_actions_with_interface(
         house,
         bounds: scenario.runtime.view().playfield_authority().0,
         spatial,
+        paid: &[],
     };
+    let mut paid = staged_paid.to_vec();
     // Checking never mutates the seat's selection: a refused or rate-limited
     // batch leaves it exactly as it was. Only a fully admitted batch commits
     // the draft.
@@ -267,7 +271,10 @@ pub(crate) fn check_actions_with_interface(
             ))
         } else {
             check_action(
-                &context,
+                &Context {
+                    paid: &paid,
+                    ..context
+                },
                 action,
                 &mut draft,
                 &mut draft_groups,
@@ -306,6 +313,15 @@ pub(crate) fn check_actions_with_interface(
                     additive: false,
                 });
             }
+        }
+        if let Ok(checked) = &checked {
+            paid.extend(
+                checked
+                    .commands
+                    .iter()
+                    .filter(|command| ledger::is_paid_super_weapon_command(command))
+                    .cloned(),
+            );
         }
         outcomes.push(checked);
     }
@@ -412,6 +428,7 @@ pub(crate) fn command_unit(command: &Command) -> Option<u64> {
 }
 
 /// The one check for an action: the house actions, then the command table.
+#[derive(Clone, Copy)]
 struct Context<'a> {
     view: ClientView<'a>,
     sim: &'a Simulation,
@@ -423,6 +440,10 @@ struct Context<'a> {
     /// The seat's spatial grid (RFC 0002 section 11): where a screen or
     /// minimap point of a spatial action lies.
     spatial: SpatialCameraSetup,
+    /// The seat's paid two-click Super commands the game has not queued yet:
+    /// its ledger's, then this batch's earlier actions', in issue order. A
+    /// source click allocates its ticket sequence past them.
+    paid: &'a [Command],
 }
 
 fn check_action(
@@ -2303,6 +2324,7 @@ fn check_cameo_click(
                         house,
                         sw_type,
                         (0, 0),
+                        context.paid,
                     ));
                 }
             }
@@ -3086,6 +3108,7 @@ mod tests {
                 0,
                 &actions,
                 0,
+                &[],
                 false,
                 &mut selection,
                 &mut groups,
@@ -3132,6 +3155,7 @@ mod tests {
                 0,
                 &[beacon],
                 0,
+                &[],
                 false,
                 &mut selection,
                 &mut groups,
@@ -3165,6 +3189,7 @@ mod tests {
                 0,
                 &[fire],
                 0,
+                &[],
                 false,
                 &mut selection,
                 &mut groups,
@@ -4068,6 +4093,7 @@ mod tests {
                 0,
                 &[press],
                 0,
+                &[],
                 false,
                 &mut SeatSelection::default(),
                 &mut SeatControlGroups::default(),
@@ -4159,6 +4185,7 @@ mod tests {
                         0,
                         std::slice::from_ref(action),
                         0,
+                        &[],
                         false,
                         &mut SeatSelection::default(),
                         &mut SeatControlGroups::default(),
@@ -4703,6 +4730,7 @@ mod tests {
             0,
             actions,
             0,
+            &[],
             false,
             selection,
             &mut SeatControlGroups::default(),

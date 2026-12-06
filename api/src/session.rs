@@ -2104,6 +2104,7 @@ impl Session {
                 player_id,
                 &raw_actions,
                 staged_commands,
+                &book.ledger.unexecuted_paid_super_weapon_commands(),
                 book.raw_affects_selection,
                 &mut book.selection,
                 &mut book.control_groups,

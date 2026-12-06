@@ -1046,11 +1046,14 @@ fn project_control_groups<'a>(
 
 impl Simulation {
     /// Read-only input projection; accepted commands remain the sole authority.
+    /// `staged` is the owner's commands issued but not yet in this queue (a
+    /// headless seat's ledger and its batch so far), in issue order.
     pub fn pending_paid_super_weapon_sequence(
         &self,
         owner: InternedId,
         source: InternedId,
         rules: &RuleSet,
+        staged: &[Command],
     ) -> Option<u64> {
         pending_paid_super_weapon_sequence(
             self.playfield_bounds(),
@@ -1065,6 +1068,7 @@ impl Simulation {
             owner,
             source,
             rules,
+            staged,
         )
     }
 }
@@ -1089,7 +1093,14 @@ pub fn pending_paid_super_weapon_sequence(
     owner: InternedId,
     source: InternedId,
     rules: &RuleSet,
+    staged: &[Command],
 ) -> Option<u64> {
+    let sequence = |payload: &Command| match payload {
+        Command::BeginPaidSuperWeapon { selection, .. } if selection.source == source => {
+            Some(selection.sequence)
+        }
+        _ => None,
+    };
     queued_commands_with_rules(
         playfield_bounds,
         playfield_size_height,
@@ -1102,14 +1113,9 @@ pub fn pending_paid_super_weapon_sequence(
         local_commands,
         rules,
     )
-    .filter_map(|command| match &command.payload {
-        Command::BeginPaidSuperWeapon { selection, .. }
-            if command.owner == owner && selection.source == source =>
-        {
-            Some(selection.sequence)
-        }
-        _ => None,
-    })
+    .filter(|command| command.owner == owner)
+    .filter_map(|command| sequence(&command.payload))
+    .chain(staged.iter().filter_map(sequence))
     .max()
 }
 
