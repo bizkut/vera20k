@@ -2070,8 +2070,11 @@ seat's routes. The driver runs per live seat after its frame bookkeeping, for th
 house with the seat's control: offline its orders reach the next frame, as the client's
 `try_schedule_command` does, mid-step too; a lockstep seat's are its interface commands, sent
 with its next step through the exchange, as a lockstep client sends its input. Detached seats
-send nothing and replay playback runs none. A Stop order the batch admits ends that transport's
-route, as the client's Stop key; the other ends are the driver's own. Determinism: the driver
+send nothing and replay playback runs none. A step seals the seat's actions and its interface's
+own commands (route orders, the paid Super pointer's cancellation, the offline Planning
+unselect) in one queue, in issue order, as a client's input queue sends them. A Stop order the
+batch admits ends that transport's route at its place in the batch, as the client's Stop key;
+the other ends are the driver's own. Determinism: the driver
 reads simulation state only, with no randomness, and its orders are the house's ordinary
 commands, so each seat's driver runs for its own house alone.
 

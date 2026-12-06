@@ -10682,6 +10682,57 @@ mod tests {
                 }),
             );
             assert!(routes(&mut session).is_empty(), "Stop ends the route");
+            // Stop, the key again and a drop click in one batch: the Stop ends
+            // the old route where it stands, and the click gives a new one.
+            let batch = proto::Request {
+                id: 32,
+                request: Some(request::Request::Action(proto::RequestAction {
+                    actions: vec![
+                        proto::Action {
+                            action_id: 9,
+                            camera_revision: 0,
+                            action: Some(proto::action::Action::Order(proto::ActionRawOrder {
+                                command: 2,
+                                unit_tags: vec![transport],
+                                target: None,
+                                value: None,
+                            })),
+                        },
+                        proto::Action {
+                            action_id: 10,
+                            camera_revision: 0,
+                            action: Some(proto::action::Action::UiMode(proto::ActionUiMode {
+                                mode: proto::action_ui_mode::Mode::Ferry as i32,
+                                on: true,
+                            })),
+                        },
+                        proto::Action {
+                            action_id: 11,
+                            camera_revision: view.revision,
+                            action: Some(centre.clone()),
+                        },
+                    ],
+                })),
+            };
+            let Handled::Reply(response) = session.handle(ADMIN, false, batch) else {
+                panic!("an action batch does not park");
+            };
+            let Some(response::Response::Action(answer)) = response.response else {
+                panic!("no action answer");
+            };
+            assert!(
+                answer
+                    .result
+                    .iter()
+                    .all(|result| result.code() == proto::ActionResultCode::ActionResultSuccess),
+                "{:?}",
+                answer.result
+            );
+            assert_eq!(
+                routes(&mut session).len(),
+                1,
+                "the later drop click's route stays"
+            );
         });
     }
 

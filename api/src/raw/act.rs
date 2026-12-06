@@ -333,6 +333,18 @@ pub(crate) fn check_actions_with_interface(
             draft_beacons.store.clear_selection();
         }
         if let Ok(checked) = &checked {
+            // VERA's Stop key ends the stopped transports' ferry routes
+            // (`app::input::ferry::stop_selected`) where it is pressed: a
+            // later drop click in the batch gives a new one.
+            let stopped: Vec<u64> = checked
+                .commands
+                .iter()
+                .filter_map(|command| match command {
+                    Command::Stop { entity_id } => Some(*entity_id),
+                    _ => None,
+                })
+                .collect();
+            draft_ferry.end_for(&stopped);
             paid.extend(
                 checked
                     .commands
@@ -387,21 +399,8 @@ pub(crate) fn check_actions_with_interface(
     *input_modes = draft_input_modes;
     *formation_locks = draft_locks;
     *radar = draft_radar;
-    let admitted: Vec<CheckedAction> = outcomes.drain(..).filter_map(Result::ok).collect();
-    // VERA's Stop key ends the stopped transports' ferry routes
-    // (`app::input::ferry::stop_selected`): a Stop the batch admitted ends
-    // its unit's route.
-    let stopped: Vec<u64> = admitted
-        .iter()
-        .flat_map(|checked| &checked.commands)
-        .filter_map(|command| match command {
-            Command::Stop { entity_id } => Some(*entity_id),
-            _ => None,
-        })
-        .collect();
-    draft_ferry.end_for(&stopped);
     *ferry = draft_ferry;
-    Ok(admitted)
+    Ok(outcomes.drain(..).filter_map(Result::ok).collect())
 }
 
 /// The receiver's refusal as the protocol's result (RFC 0002 section 9, as

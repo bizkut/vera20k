@@ -725,8 +725,11 @@ owner, `sim::seat_ferry`, that both hold.
   for its own infantry and vehicles at rest in the four-cell pick-up circle, a Move across, the
   transport's own Unload, a Move back. They are the seat's ordinary commands: offline they reach
   the next frame as the client's do, mid-step too; a lockstep seat's go out with its next step,
-  through its exchange. A detached seat's routes wait. Replay playback runs none.
-- **The end.** A Stop order for a transport ends its route, as the Stop key does; so does losing
+  through its exchange. A step sends the seat's actions and its interface's own commands (these
+  orders, a dropped paid Super pointer's cancellation, the offline Planning unselect) in the
+  order they were issued, so an order issued before a Stop never runs after it. A detached seat's routes wait. Replay playback runs none.
+- **The end.** A Stop order for a transport ends its route where it stands in the batch, as the
+  Stop key does, so a later drop click in the same batch gives a new one; so does losing
   the transport, a new drop click for it, or the transport found away from its route.
 - **Observation.** `ObservationRaw.ferry_routes` (`FerryRoute`: transport, pick-up, drop,
   waypoints, leg) lists the seat's routes. A whole-map reader, an observer and a replay hold none.

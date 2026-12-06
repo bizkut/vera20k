@@ -51,12 +51,23 @@ struct SentCommand {
     action: Option<usize>,
 }
 
+/// One entry of a seat's staged queue, in issue order.
+#[derive(Clone)]
+enum Staged {
+    /// An admitted action and its interface-track entry.
+    Action(CheckedAction, Option<usize>),
+    /// A command the seat's interface issues on its own (a dropped paid
+    /// Super pointer's cancellation, the offline Planning unselect, a ferry
+    /// route's order), untracked like an action's selection command.
+    Interface(vera20k_core::sim::command::Command),
+}
+
 #[derive(Default, Clone)]
 pub(crate) struct ActionLedger {
-    staged: Vec<(CheckedAction, Option<usize>)>,
-    /// Commands the seat's interface issues beside its actions (a dropped
-    /// paid Super pointer's cancellation), sent after the staged actions'.
-    staged_interface: Vec<vera20k_core::sim::command::Command>,
+    /// Everything the seat issued since its last step, actions and its
+    /// interface's own commands in one queue: the step seals them in the
+    /// order they were issued, as a client's input queue sends them.
+    staged: Vec<Staged>,
     in_flight: Vec<Option<InFlight>>,
     sent: Vec<SentCommand>,
     pending_clicks: Vec<(u64, proto::Action, Option<usize>)>,
@@ -68,21 +79,40 @@ pub(crate) struct ActionLedger {
 impl ActionLedger {
     /// Whether actions wait for the seat's next step.
     pub(crate) fn has_staged(&self) -> bool {
-        !self.staged.is_empty() || !self.staged_interface.is_empty()
+        !self.staged.is_empty()
+    }
+
+    /// The staged actions, in issue order.
+    fn staged_actions(&self) -> impl Iterator<Item = &CheckedAction> {
+        self.staged.iter().filter_map(|entry| match entry {
+            Staged::Action(action, _) => Some(action),
+            Staged::Interface(_) => None,
+        })
+    }
+
+    /// Every staged command, the actions' and the interface's, in issue
+    /// order.
+    fn staged_commands(&self) -> impl Iterator<Item = &vera20k_core::sim::command::Command> {
+        self.staged.iter().flat_map(|entry| match entry {
+            Staged::Action(action, _) => action.commands.as_slice(),
+            Staged::Interface(command) => std::slice::from_ref(command),
+        })
     }
     /// Native records already reserved by batches staged for the next step.
     pub(crate) fn staged_command_count(&self) -> usize {
         self.staged
             .iter()
-            .map(|(action, _)| action.native_records())
+            .map(|entry| match entry {
+                Staged::Action(action, _) => action.native_records(),
+                Staged::Interface(_) => 1,
+            })
             .sum::<usize>()
-            + self.staged_interface.len()
     }
 
     /// Stage a command the seat's interface issues on its own, untracked
     /// like an action's selection command: its verdict decides no action.
     pub(crate) fn stage_interface_command(&mut self, command: vera20k_core::sim::command::Command) {
-        self.staged_interface.push(command);
+        self.staged.push(Staged::Interface(command));
     }
 
     /// The paid two-click Super commands this seat issued that the game has
@@ -94,12 +124,7 @@ impl ActionLedger {
         self.sent
             .iter()
             .map(|sent| &sent.envelope.payload)
-            .chain(
-                self.staged
-                    .iter()
-                    .flat_map(|(action, _)| action.commands.iter()),
-            )
-            .chain(&self.staged_interface)
+            .chain(self.staged_commands())
             .filter(|command| is_paid_super_weapon_command(command))
             .cloned()
             .collect()
@@ -120,7 +145,7 @@ impl ActionLedger {
                 });
                 index
             });
-            self.staged.push((action, track_index));
+            self.staged.push(Staged::Action(action, track_index));
         }
     }
 
@@ -128,9 +153,8 @@ impl ActionLedger {
     /// order: an offline action is a `Command::AssignControlGroup`, and a
     /// later batch's recall must see it before the step seals the ledger.
     pub(crate) fn staged_control_groups(&self) -> Vec<(usize, Vec<u64>)> {
-        self.staged
-            .iter()
-            .flat_map(|(action, _)| &action.commands)
+        self.staged_actions()
+            .flat_map(|action| &action.commands)
             .filter_map(|command| match command {
                 vera20k_core::sim::command::Command::AssignControlGroup { group, entity_ids } => {
                     vera20k_core::sim::seat_control_groups::slot_for_raw_group(*group)
@@ -154,11 +178,7 @@ impl ActionLedger {
         self.sent
             .iter()
             .map(|sent| &sent.envelope.payload)
-            .chain(
-                self.staged
-                    .iter()
-                    .flat_map(|(action, _)| action.commands.iter()),
-            )
+            .chain(self.staged_commands())
             .filter(|command| {
                 matches!(
                     command,
@@ -179,7 +199,19 @@ impl ActionLedger {
         step_count: u64,
     ) -> Vec<CommandEnvelope> {
         let mut envelopes = Vec::new();
-        for (checked, track_index) in self.staged.drain(..) {
+        for entry in self.staged.drain(..) {
+            let (checked, track_index) = match entry {
+                Staged::Action(checked, track_index) => (checked, track_index),
+                Staged::Interface(command) => {
+                    let envelope = CommandEnvelope::new(house, execute_tick, command);
+                    envelopes.push(envelope.clone());
+                    self.sent.push(SentCommand {
+                        envelope,
+                        action: None,
+                    });
+                    continue;
+                }
+            };
             if let Some(entry) = track_index.and_then(|index| self.track.get_mut(index)) {
                 entry.sealed_step_count = Some(step_count);
                 entry.sealed_game_loop = Some(frame);
@@ -234,14 +266,6 @@ impl ActionLedger {
                     action: None,
                 });
             }
-        }
-        for command in self.staged_interface.drain(..) {
-            let envelope = CommandEnvelope::new(house, execute_tick, command);
-            envelopes.push(envelope.clone());
-            self.sent.push(SentCommand {
-                envelope,
-                action: None,
-            });
         }
         envelopes
     }
@@ -457,6 +481,46 @@ mod tests {
         let (executed, errors) = ledger.take_report();
         assert!(errors.is_empty(), "a navigation no-op reports no refusal");
         assert!(executed.is_empty());
+    }
+
+    /// The step seals in issue order across actions and interface
+    /// commands: a ferry route's Move staged before an admitted Stop goes out
+    /// before it, and an interface command staged after it follows it.
+    #[test]
+    fn interface_commands_seal_in_issue_order_with_the_actions() {
+        let house = InternedId::from_index(3);
+        let mut ledger = ActionLedger::default();
+        ledger.stage_interface_command(move_to(11, 40));
+        ledger.stage(
+            vec![CheckedAction {
+                action: proto::Action {
+                    action_id: 5,
+                    camera_revision: 0,
+                    action: None,
+                },
+                units: vec![11],
+                commands: vec![Command::Stop { entity_id: 11 }],
+                no_commands_ok: false,
+                selection_command: None,
+            }],
+            0,
+            false,
+        );
+        ledger.stage_interface_command(move_to(12, 41));
+        assert_eq!(ledger.staged_command_count(), 3);
+        let sent: Vec<Command> = ledger
+            .seal(house, 9, 0, 1)
+            .into_iter()
+            .map(|envelope| envelope.payload)
+            .collect();
+        assert_eq!(
+            sent,
+            vec![
+                move_to(11, 40),
+                Command::Stop { entity_id: 11 },
+                move_to(12, 41)
+            ]
+        );
     }
 
     #[test]
