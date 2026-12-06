@@ -1516,7 +1516,7 @@ pub(crate) fn zone_click(match_state: &mut MatchState) -> bool {
     });
     let unit_ids: Vec<u64> = assignments.iter().map(GuardAssignment::entity_id).collect();
     // Guarding overrides any active ferry route on those units.
-    match_state.input.ferry.end_for(&unit_ids);
+    match_state.input.ferry.routes.end_for(&unit_ids);
     for assignment in assignments {
         match_state.input.guard_zone.add(assignment);
     }

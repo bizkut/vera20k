@@ -92,6 +92,12 @@ pub fn guard_candidate(
 pub struct SeatInputModes {
     formation_line: bool,
     ferry: bool,
+    /// The Planning Mode key held while the Ferry click is armed
+    /// (`app::input::ferry::via_key_edge`): clicks add waypoints.
+    ferry_waypoint: bool,
+    /// The waypoints clicked so far for the armed Ferry click.
+    ferry_via: [(u16, u16); crate::sim::seat_ferry::MAX_VIA],
+    ferry_via_len: u8,
     guard_zone: bool,
 }
 
@@ -112,8 +118,44 @@ impl SeatInputModes {
         self.ferry
     }
 
+    /// Arm or drop the Ferry click; dropping it also lets go of the
+    /// waypoint key and its waypoints (`FerryState::disarm`).
     pub fn set_ferry(&mut self, on: bool) {
         self.ferry = on;
+        if !on {
+            self.ferry_waypoint = false;
+            self.ferry_via_len = 0;
+        }
+    }
+
+    /// The waypoint key held while the Ferry click is armed: the click adds
+    /// a waypoint (`FerryState::waypoint_click`).
+    pub const fn ferry_waypoint(&self) -> bool {
+        self.ferry && self.ferry_waypoint
+    }
+
+    /// The Planning Mode key's edge for the Ferry click; it marks clicks
+    /// only while the click is armed. Whether it changed.
+    pub fn set_ferry_waypoint(&mut self, held: bool) -> bool {
+        let held = held && self.ferry;
+        let changed = self.ferry_waypoint != held;
+        self.ferry_waypoint = held;
+        changed
+    }
+
+    /// The waypoints clicked so far for the armed Ferry click.
+    pub fn ferry_via(&self) -> &[(u16, u16)] {
+        &self.ferry_via[..usize::from(self.ferry_via_len)]
+    }
+
+    /// A taken waypoint click: the cell joins the route, up to
+    /// [`crate::sim::seat_ferry::MAX_VIA`].
+    pub fn push_ferry_via(&mut self, cell: (u16, u16)) {
+        let len = usize::from(self.ferry_via_len);
+        if len < self.ferry_via.len() {
+            self.ferry_via[len] = cell;
+            self.ferry_via_len += 1;
+        }
     }
 
     /// The Guard Zone key (`app::input::guard_zone`, VERA): the next left
@@ -148,5 +190,23 @@ mod tests {
         assert!(modes.guard_zone() && modes.formation_line() && !modes.ferry());
         modes.reset();
         assert!(!modes.formation_line() && !modes.ferry() && !modes.guard_zone());
+    }
+
+    /// The waypoint key marks clicks only while the Ferry click is armed,
+    /// and dropping the click drops the key and its waypoints.
+    #[test]
+    fn ferry_waypoints_live_with_the_armed_click() {
+        let mut modes = SeatInputModes::default();
+        assert!(!modes.set_ferry_waypoint(true) && !modes.ferry_waypoint());
+        modes.set_ferry(true);
+        assert!(modes.set_ferry_waypoint(true) && modes.ferry_waypoint());
+        for cell in 0..10 {
+            modes.push_ferry_via((cell, 1));
+        }
+        assert_eq!(modes.ferry_via().len(), crate::sim::seat_ferry::MAX_VIA);
+        modes.set_ferry(false);
+        assert!(!modes.ferry_waypoint() && modes.ferry_via().is_empty());
+        modes.set_ferry(true);
+        assert!(!modes.ferry_waypoint(), "the key was let go with the click");
     }
 }

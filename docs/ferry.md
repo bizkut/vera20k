@@ -99,6 +99,17 @@ down inside the circle would board again.
   and computer players do not use it.
 - Units standing idle inside the circle are picked up too, so keep units that
   should stay behind outside it.
+- A crossing picks the free cell nearest the drop spot by what stands on the
+  ground there, seen or not, so it can steer around a unit the player cannot
+  see.
+
+## Machine API
+
+A seat of the machine API ([protocol](api/protocol.md), 0.24) has the same
+ferry: `ui_mode.MODE_FERRY` is the key, `MODE_FERRY_WAYPOINT` the held
+Planning Mode key, and `spatial_order` the click. The seat's routes run from
+its own frames for its own house and are listed in
+`ObservationRaw.ferry_routes`; a Stop order ends a transport's route.
 
 ## Keys
 
@@ -108,4 +119,5 @@ keyboard file leaves J unused.
 
 ## Code
 
+The routes and their orders: `src/sim/seat_ferry.rs`. The keys and marks:
 `src/app/input/ferry.rs`.

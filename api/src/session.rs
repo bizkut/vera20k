@@ -358,6 +358,10 @@ struct SeatBook {
     input_modes: vera20k_core::sim::seat_input_modes::SeatInputModes,
     /// The seat's formation locks (VERA): the places a locked selection keeps.
     formation_locks: vera20k_core::sim::seat_formation::FormationLocks,
+    /// The seat's VERA ferry routes (`sim::seat_ferry`, `docs/ferry.md`):
+    /// input state whose orders the seat's frames send for its house. Never
+    /// hashed or exchanged; a quick save carries it with the seat's book.
+    ferry: vera20k_core::sim::seat_ferry::FerryRoutes,
     /// Sealed offline commands the frame applies at its ingress, waiting for
     /// the frame their `execute_tick` names. `advance_offline` passes them on
     /// that frame only; a step may end before they are due, and a quick save
@@ -2123,6 +2127,7 @@ impl Session {
                 &mut book.camera,
                 &mut book.input_modes,
                 &mut book.formation_locks,
+                &mut book.ferry,
                 &mut book.radar,
                 book.spatial,
             )
@@ -3558,6 +3563,7 @@ impl Game {
         {
             raw_data.beacons =
                 raw::beacons::observed(&seat.book.beacons.store, self.scenario.sim(), seat.house);
+            raw_data.ferry_routes = seat.book.ferry.routes().iter().map(ferry_route).collect();
         }
         // A live seat's camera. A whole-map reader owns none, and a replay
         // records no per-seat interface state (RFC 0002 section 7, "camera").
@@ -4132,6 +4138,42 @@ fn planning_frame_pass(scenario: &HeadlessScenario, seat: &mut Seat, output: &Si
     book.planning.end_frame_pass();
 }
 
+/// One ferry route as the observation reports it.
+fn ferry_route(route: &vera20k_core::sim::seat_ferry::FerryRoute) -> proto::FerryRoute {
+    use vera20k_core::sim::seat_ferry::Leg;
+    let point = |(x, y): (u16, u16)| proto::CellPoint {
+        x: u32::from(x),
+        y: u32::from(y),
+    };
+    proto::FerryRoute {
+        transport_tag: route.transport(),
+        pickup: Some(point(route.pickup())),
+        drop: Some(point(route.drop_spot())),
+        via: route.via().iter().copied().map(point).collect(),
+        leg: match route.leg() {
+            Leg::Loading => proto::ferry_route::Leg::Loading,
+            Leg::ToDrop => proto::ferry_route::Leg::ToDrop,
+            Leg::Unloading => proto::ferry_route::Leg::Unloading,
+            Leg::ToPickup => proto::ferry_route::Leg::ToPickup,
+        } as i32,
+    }
+}
+
+/// VERA's ferry frame pass for an API seat (`FerryRoutes::frame_pass`), once
+/// per frame after the frame's events as the windowed client's
+/// `app::input::ferry::frame_pass` runs it: every eighth game loop the
+/// routes' orders for the seat's own house, with the seat's control.
+/// Replay playback runs none.
+fn ferry_frame_pass(scenario: &HeadlessScenario, seat: &mut Seat) -> Vec<Command> {
+    let sim = scenario.sim();
+    let Some(control) = raw::click::control(sim, seat.player_id, seat.house) else {
+        return Vec::new();
+    };
+    seat.book
+        .ferry
+        .frame_pass(sim, &scenario.runtime.resources.rules, &control, seat.house)
+}
+
 /// The windowed client's `reconcile_paid_super_weapon_cursor` for an API
 /// seat, after a batch is staged and after each frame its own Super pointer
 /// followed: a paid two-click ticket the seat's pointer no longer holds is
@@ -4453,6 +4495,15 @@ fn advance_offline(game: &mut Game, frames: u64) -> Result<u64, String> {
             reached,
         );
         planning_frame_pass(&game.scenario, seat, &output);
+        // The offline client schedules the routes' orders straight into the
+        // next frame (`try_schedule_command`), mid-step too.
+        for command in ferry_frame_pass(&game.scenario, seat) {
+            seat.book.pending_frame_ingress.push(CommandEnvelope::new(
+                seat.house,
+                reached + 1,
+                command,
+            ));
+        }
         reconcile_paid_pointer(&game.scenario, seat);
         game.end = game.ended();
         for type_id in cleared.drain(..) {
@@ -4573,8 +4624,14 @@ fn advance_lockstep(game: &mut Game, frames: u64) -> Result<u64, String> {
             );
             planning_frame_pass(&game.scenario, seat, &output);
             // A detached seat sends nothing, as a disconnected client: its
-            // ticket is reconciled once it rejoins and steps again.
+            // ticket is reconciled once it rejoins and steps again, and its
+            // routes wait.
             if !seat.detached {
+                // A lockstep client sends its routes' orders with its input;
+                // a seat's go out with its next step.
+                for command in ferry_frame_pass(&game.scenario, seat) {
+                    seat.book.ledger.stage_interface_command(command);
+                }
                 reconcile_paid_pointer(&game.scenario, seat);
             }
         }
@@ -10460,6 +10517,359 @@ mod tests {
                 ally.beacons.is_empty(),
                 "a defeated house's beacon is hidden"
             );
+        });
+    }
+
+    /// VERA's ferry for an API seat (protocol 0.24): with a transport
+    /// selected and `MODE_FERRY` armed, a click with `MODE_FERRY_WAYPOINT`
+    /// held adds a waypoint, then the spatial order is the drop click and
+    /// the route is observed; the seat's frames then send its orders (the
+    /// infantry at rest in the pick-up circle is told aboard), and a Stop
+    /// order ends the route.
+    #[test]
+    #[ignore = "requires the retail install: a stock map and its assets"]
+    fn a_seats_ferry_route_boards_its_infantry_from_its_frames() {
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            let seat = start(&mut session, 3);
+            step(&mut session, 1);
+            let mcv = seat_mcv(&observe(&mut session), seat);
+            let (transport, gi, drop) = {
+                let game = session.game.as_mut().unwrap();
+                let owner = game
+                    .scenario
+                    .sim()
+                    .interner()
+                    .resolve(game.seats[0].house)
+                    .to_owned();
+                let entity = game.scenario.sim().entities().get(mcv).unwrap();
+                let (mx, my) = (entity.position.rx(), entity.position.ry());
+                let runtime = &mut game.scenario.runtime;
+                let rules = &runtime.resources.rules;
+                let transport = runtime
+                    .simulation
+                    .spawn_object("BFRT", &owner, mx + 2, my, 0, rules)
+                    .expect("a transport");
+                let gi = runtime
+                    .simulation
+                    .spawn_object("E1", &owner, mx + 3, my + 1, 0, rules)
+                    .expect("an infantry");
+                (transport, gi, (mx + 14, my))
+            };
+            step(&mut session, 1);
+            let camera = |session: &mut Session| {
+                observe(session)
+                    .observation
+                    .and_then(|observation| observation.raw_data)
+                    .and_then(|raw| raw.player)
+                    .and_then(|player| player.camera)
+                    .expect("the seat's camera")
+            };
+            let send = |session: &mut Session, action_id: u32, revision: u64, action| {
+                let answer = action_on(
+                    session,
+                    ADMIN,
+                    proto::Action {
+                        action_id,
+                        camera_revision: revision,
+                        action: Some(action),
+                    },
+                );
+                assert_eq!(
+                    answer.result[0].code(),
+                    proto::ActionResultCode::ActionResultSuccess,
+                    "{}",
+                    answer.result[0].details
+                );
+            };
+            select_on(&mut session, ADMIN, 1, transport);
+            send(
+                &mut session,
+                2,
+                0,
+                proto::action::Action::CameraMove(proto::ActionCameraMove {
+                    target: Some(proto::action_camera_move::Target::Center(proto::Point {
+                        x: i32::from(drop.0) * 256 + 128,
+                        y: i32::from(drop.1) * 256 + 128,
+                        z: 0,
+                    })),
+                }),
+            );
+            send(
+                &mut session,
+                3,
+                0,
+                proto::action::Action::UiMode(proto::ActionUiMode {
+                    mode: proto::action_ui_mode::Mode::Ferry as i32,
+                    on: true,
+                }),
+            );
+            let view = camera(&mut session);
+            let centre = proto::action::Action::SpatialOrder(proto::ActionSpatialOrder {
+                point: Some(proto::SpatialPoint {
+                    x: view.screen_width / 2,
+                    y: view.screen_height / 2,
+                }),
+                ..Default::default()
+            });
+            // With the waypoint key held the click is a waypoint, and the
+            // drop click stays armed.
+            let waypoint_key = |on| {
+                proto::action::Action::UiMode(proto::ActionUiMode {
+                    mode: proto::action_ui_mode::Mode::FerryWaypoint as i32,
+                    on,
+                })
+            };
+            send(&mut session, 6, 0, waypoint_key(true));
+            send(&mut session, 7, view.revision, centre.clone());
+            send(&mut session, 8, 0, waypoint_key(false));
+            {
+                let modes = &session.game.as_ref().unwrap().seats[0].book.input_modes;
+                assert!(modes.ferry(), "a waypoint click keeps the drop click armed");
+                assert_eq!(modes.ferry_via().len(), 1, "the waypoint is kept");
+            }
+            send(
+                &mut session,
+                4,
+                view.revision,
+                proto::action::Action::SpatialOrder(proto::ActionSpatialOrder {
+                    point: Some(proto::SpatialPoint {
+                        x: view.screen_width / 2,
+                        y: view.screen_height / 2,
+                    }),
+                    ..Default::default()
+                }),
+            );
+            let routes = |session: &mut Session| {
+                observe(session)
+                    .observation
+                    .and_then(|observation| observation.raw_data)
+                    .map(|raw| raw.ferry_routes)
+                    .unwrap_or_default()
+            };
+            let given = routes(&mut session);
+            assert_eq!(given.len(), 1, "the drop click gives the route");
+            assert_eq!(given[0].transport_tag, transport);
+            assert_eq!(given[0].leg(), proto::ferry_route::Leg::Loading);
+            assert_eq!(given[0].via.len(), 1, "the route passes the waypoint");
+            assert!(
+                !session.game.as_ref().unwrap().seats[0]
+                    .book
+                    .input_modes
+                    .ferry(),
+                "the drop click disarms the key"
+            );
+            let boarding = |session: &Session| {
+                let sim = session.game.as_ref().unwrap().scenario.sim();
+                sim.entities().get(gi).is_some_and(|entity| {
+                    entity.passenger_role().is_inside_transport()
+                        || entity.mission.current().known()
+                            == Some(vera20k_core::sim::mission::MissionType::Enter)
+                })
+            };
+            assert!(!boarding(&session));
+            step(&mut session, 20);
+            assert!(boarding(&session), "the route's look tells the GI aboard");
+            send(
+                &mut session,
+                5,
+                0,
+                proto::action::Action::Order(proto::ActionRawOrder {
+                    command: 2,
+                    unit_tags: vec![transport],
+                    target: None,
+                    value: None,
+                }),
+            );
+            assert!(routes(&mut session).is_empty(), "Stop ends the route");
+            // Stop, the key again and a drop click in one batch: the Stop ends
+            // the old route where it stands, and the click gives a new one.
+            let batch = proto::Request {
+                id: 32,
+                request: Some(request::Request::Action(proto::RequestAction {
+                    actions: vec![
+                        proto::Action {
+                            action_id: 9,
+                            camera_revision: 0,
+                            action: Some(proto::action::Action::Order(proto::ActionRawOrder {
+                                command: 2,
+                                unit_tags: vec![transport],
+                                target: None,
+                                value: None,
+                            })),
+                        },
+                        proto::Action {
+                            action_id: 10,
+                            camera_revision: 0,
+                            action: Some(proto::action::Action::UiMode(proto::ActionUiMode {
+                                mode: proto::action_ui_mode::Mode::Ferry as i32,
+                                on: true,
+                            })),
+                        },
+                        proto::Action {
+                            action_id: 11,
+                            camera_revision: view.revision,
+                            action: Some(centre.clone()),
+                        },
+                    ],
+                })),
+            };
+            let Handled::Reply(response) = session.handle(ADMIN, false, batch) else {
+                panic!("an action batch does not park");
+            };
+            let Some(response::Response::Action(answer)) = response.response else {
+                panic!("no action answer");
+            };
+            assert!(
+                answer
+                    .result
+                    .iter()
+                    .all(|result| result.code() == proto::ActionResultCode::ActionResultSuccess),
+                "{:?}",
+                answer.result
+            );
+            assert_eq!(
+                routes(&mut session).len(),
+                1,
+                "the later drop click's route stays"
+            );
+        });
+    }
+
+    /// A lockstep seat's ferry (protocol 0.24): its frames run the route's
+    /// look for its own house, and the orders go out with the seat's next
+    /// step as the seat's own interface commands.
+    #[test]
+    #[ignore = "requires the retail install: a stock map and its assets"]
+    fn a_lockstep_seats_ferry_orders_go_out_with_its_next_step() {
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            let created = create_lockstep(&mut session, 7, 0, None);
+            let (first, _second) = join_two(&mut session, &created);
+            step_both(&mut session, 1);
+            let mcv = seat_mcv(&observe_on(&mut session, SEAT_A), first);
+            let (transport, gi, drop) = {
+                let game = session.game.as_mut().unwrap();
+                let owner = game
+                    .scenario
+                    .sim()
+                    .interner()
+                    .resolve(game.seats[0].house)
+                    .to_owned();
+                let entity = game.scenario.sim().entities().get(mcv).unwrap();
+                let (mx, my) = (entity.position.rx(), entity.position.ry());
+                let runtime = &mut game.scenario.runtime;
+                let rules = &runtime.resources.rules;
+                let transport = runtime
+                    .simulation
+                    .spawn_object("BFRT", &owner, mx + 2, my, 0, rules)
+                    .expect("a transport");
+                let gi = runtime
+                    .simulation
+                    .spawn_object("E1", &owner, mx + 3, my + 1, 0, rules)
+                    .expect("an infantry");
+                (transport, gi, (mx + 14, my))
+            };
+            step_both(&mut session, 1);
+            let send = |session: &mut Session, action_id: u32, revision: u64, action| {
+                let answer = action_on(
+                    session,
+                    SEAT_A,
+                    proto::Action {
+                        action_id,
+                        camera_revision: revision,
+                        action: Some(action),
+                    },
+                );
+                assert_eq!(
+                    answer.result[0].code(),
+                    proto::ActionResultCode::ActionResultSuccess,
+                    "{}",
+                    answer.result[0].details
+                );
+            };
+            send(
+                &mut session,
+                1,
+                0,
+                proto::action::Action::Selection(proto::ActionSelection {
+                    kind: proto::action_selection::Kind::Tags as i32,
+                    unit_tags: vec![transport],
+                    additive: false,
+                    group: 0,
+                }),
+            );
+            send(
+                &mut session,
+                2,
+                0,
+                proto::action::Action::CameraMove(proto::ActionCameraMove {
+                    target: Some(proto::action_camera_move::Target::Center(proto::Point {
+                        x: i32::from(drop.0) * 256 + 128,
+                        y: i32::from(drop.1) * 256 + 128,
+                        z: 0,
+                    })),
+                }),
+            );
+            send(
+                &mut session,
+                3,
+                0,
+                proto::action::Action::UiMode(proto::ActionUiMode {
+                    mode: proto::action_ui_mode::Mode::Ferry as i32,
+                    on: true,
+                }),
+            );
+            let view = observe_on(&mut session, SEAT_A)
+                .observation
+                .and_then(|observation| observation.raw_data)
+                .and_then(|raw| raw.player)
+                .and_then(|player| player.camera)
+                .expect("the seat's camera");
+            send(
+                &mut session,
+                4,
+                view.revision,
+                proto::action::Action::SpatialOrder(proto::ActionSpatialOrder {
+                    point: Some(proto::SpatialPoint {
+                        x: view.screen_width / 2,
+                        y: view.screen_height / 2,
+                    }),
+                    ..Default::default()
+                }),
+            );
+            assert_eq!(
+                session.game.as_ref().unwrap().seats[0]
+                    .book
+                    .ferry
+                    .routes()
+                    .len(),
+                1,
+                "the drop click gives the route"
+            );
+            let boarding = |session: &Session| {
+                let sim = session.game.as_ref().unwrap().scenario.sim();
+                sim.entities().get(gi).is_some_and(|entity| {
+                    entity.passenger_role().is_inside_transport()
+                        || entity.mission.current().known()
+                            == Some(vera20k_core::sim::mission::MissionType::Enter)
+                })
+            };
+            // The look runs within eight frames; its Enter waits for the
+            // seat's next step.
+            step_both(&mut session, 9);
+            assert!(!boarding(&session), "nothing went out mid-step");
+            assert!(
+                session.game.as_ref().unwrap().seats[0]
+                    .book
+                    .ledger
+                    .staged_command_count()
+                    > 0,
+                "the look's orders wait in the seat's ledger"
+            );
+            // Sealed by this step, it executes after the exchange's latency.
+            step_both(&mut session, 15);
+            assert!(boarding(&session), "the next step sent the Enter");
         });
     }
 

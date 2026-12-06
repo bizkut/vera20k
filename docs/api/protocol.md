@@ -1,7 +1,7 @@
 # Machine API protocol
 
 How a program plays VERA20k without the window: the wire, the roles, the match's statuses and
-every request of protocol version 0.23. The design and its later phases are
+every request of protocol version 0.24. The design and its later phases are
 [RFC 0002](../rfcs/0002-machine-api-and-rl-environment.md); the messages are
 [`api/proto/vera20k_api/api.proto`](../../api/proto/vera20k_api/api.proto) and
 [`raw.proto`](../../api/proto/vera20k_api/raw.proto), whose comments describe each field. A
@@ -479,8 +479,10 @@ key state; `MODE_FERRY` and `MODE_GUARD_ZONE` arm only when the selection holds 
 an armed, orderable unit (`sim::seat_input_modes`), and arming one disarms the other, as the
 keys do; `MODE_FORMATION_LOCK` runs the client's toggle (`sim::seat_formation`): `on` locks the
 selection's places or unlocks it when it is one locked formation already, fewer than two units
-do nothing, and `off` unlocks. The tactical point each armed mode completes is the phase 6
-spatial action. `delete_marked` is the Delete key: it deletes the seat's retained Planning Mode
+do nothing, and `off` unlocks. `MODE_FERRY_WAYPOINT` (0.24) is the Planning Mode key held while
+the Ferry click is armed: while it is on, each `spatial_order` is a waypoint click. It holds only
+while the Ferry click is armed, and dropping the click lets go of it and its waypoints. The
+tactical point each armed mode completes is the phase 6 spatial action. `delete_marked` is the Delete key: it deletes the seat's retained Planning Mode
 highlight (`DeleteCommand731A10`), else the seat's selected beacon (`DeleteBeacon(-1, -1)` at
 `0x00731A24`, 0.22; [Beacons](#beacons)). `fire_tactical_sw` is Phobos'
 FireTacticalSW1..10, which press Phobos' superweapon sidebar. That sidebar, its keys and its
@@ -605,9 +607,9 @@ whole, so a selection and the order that uses it may share a batch.
   (`SellUnit`, `10057E70`), and over no object the wall sale for an own wall on a cell the seat
   sees; on-line sends Off Line for an online building and On Line otherwise (Ares' TogglePower,
   `0x004ABFB3..0x004AC006`). Anything else, another house's building included, is an admitted
-  click that sends nothing. The mode stays armed and the selection is unchanged. A ferry or
-  guard-zone click answers `ACTION_RESULT_NOT_SUPPORTED`: their per-frame drivers are a later
-  chain. In Planning Mode a press PlanMgr refuses (`0x0063A5A0`) arms nothing, so the click does
+  click that sends nothing. The mode stays armed and the selection is unchanged. With the Ferry
+  click armed the click is its drop click next (0.24, [Ferry](#ferry)); a guard-zone click
+  answers `ACTION_RESULT_NOT_SUPPORTED`: its per-frame driver is a later chain. In Planning Mode a press PlanMgr refuses (`0x0063A5A0`) arms nothing, so the click does
   nothing; over the hover node the release connects the selection's actors to it (`0x0063AD50`,
   one connect record each) or, with nothing selected, keeps the node as the seat's highlight for
   `delete_marked`; a release over a node the selection may not connect to does nothing; else the
@@ -669,7 +671,7 @@ The minimap forms of `spatial_order` and `unit_command` (`on_minimap`) answer
 `ACTION_RESULT_NOT_SUPPORTED`: the radar's order click needs the radar's object pick
 (`GetObjectAtRadarPixel 0x00656750`, the dot tracker) and its keep table, which the windowed
 client still owns, so the minimap's placement and superweapon releases are not offered either.
-The ferry and guard-zone clicks are a later chain. Raw `order` row 12 (`PlaceReadyBuilding`) is held to the same local refusal as
+The guard-zone click is a later chain. Raw `order` row 12 (`PlaceReadyBuilding`) is held to the same local refusal as
 `place_building`: outside the build area or over unexplored cells it answers
 `ACTION_RESULT_CANNOT_PLACE` and is never sent.
 
@@ -705,6 +707,38 @@ in a network match, so an offline seat never has one.
 A beacon's label (`EditBeaconMessage 0x00431450`, record `0x22`) is not offered yet. The windowed
 client's records keep their wire format: an API seat's records travel between the seats inside
 the server and never reach the network.
+
+### Ferry
+
+VERA's ferry ([ferry](../ferry.md), 0.24; not in the game) is the windowed client's, from one core
+owner, `sim::seat_ferry`, that both hold.
+
+- **The click.** `ui_mode.MODE_FERRY` arms it with a transport selected. `spatial_order` is then
+  the drop click: each selected transport that can ferry there (`Passengers=`, the seat's own,
+  the drop spot a Move click would send it to and more than seven cells from where it stands)
+  gets a route through the waypoints, replacing its earlier one; the click is disarmed and sends
+  nothing. With `MODE_FERRY_WAYPOINT` on, the click is a waypoint instead: a cell one of the
+  selected transports can move to joins the route (eight at most) and the drop click stays armed.
+  With no transport left selected the drop click is an ordinary click.
+- **The routes' orders.** After each frame's events the seat's routes take one look every eighth
+  game loop for the seat's own house, with the seat's control, as the client's frame pass: Enter
+  for its own infantry and vehicles at rest in the four-cell pick-up circle, a Move across, the
+  transport's own Unload, a Move back. They are the seat's ordinary commands: offline they reach
+  the next frame as the client's do, mid-step too; a lockstep seat's go out with its next step,
+  through its exchange. A step sends the seat's actions and its interface's own commands (these
+  orders, a dropped paid Super pointer's cancellation, the offline Planning unselect) in the
+  order they were issued, so an order issued before a Stop never runs after it. A detached seat's routes wait. Replay playback runs none.
+- **The end.** A Stop order for a transport ends its route where it stands in the batch, as the
+  Stop key does, so a later drop click in the same batch gives a new one; so does losing
+  the transport, a new drop click for it, or the transport found away from its route.
+- **Observation.** `ObservationRaw.ferry_routes` (`FerryRoute`: transport, pick-up, drop,
+  waypoints, leg) lists the seat's routes. A whole-map reader, an observer and a replay hold none.
+- **Sight.** Boarding reads only the seat's own units; a crossing's free drop cell reads what
+  stands on the ground there, seen or not, as the windowed feature does, so it can steer around
+  a unit the seat cannot see.
+
+Routes are interface state: never hashed or exchanged, carried by a quick save with the seat's
+book, and not in a save game.
 
 ### Timing
 
@@ -876,7 +910,11 @@ recording (E12) is not built.
 
 Field numbers and enum values never change meaning. A later version adds fields, enum values and
 request kinds; the numbers of the kinds the RFC plans are reserved in `Request` and `Response`
-now. A server answers a kind it does not know with `Response.error`. Version 0.23 makes
+now. A server answers a kind it does not know with `Response.error`. Version 0.24 adds VERA's
+ferry for a seat ([Ferry](#ferry)): `spatial_order` is the armed Ferry click,
+`ui_mode.MODE_FERRY_WAYPOINT` its waypoint key, `ObservationRaw.ferry_routes` (`FerryRoute`) the
+routes, whose orders the seat's frames send; the guard-zone click still answers
+`ACTION_RESULT_NOT_SUPPORTED`. Version 0.23 makes
 `spatial_order` take the Repair, Sell and on-line clicks and Planning Mode's node click, and adds
 `formation_line` (`ActionFormationLine`); the ferry and guard-zone clicks still answer
 `ACTION_RESULT_NOT_SUPPORTED`. Version 0.22 adds lockstep

@@ -70,6 +70,7 @@ pub(crate) fn observe(
             projectiles,
             control_groups: Vec::new(),
             beacons: Vec::new(),
+            ferry_routes: Vec::new(),
         },
     )
 }

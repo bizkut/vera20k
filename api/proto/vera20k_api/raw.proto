@@ -310,6 +310,31 @@ message ObservationRaw {
   // beacon's house not defeated), House-major. Empty for a whole-map
   // reader, an observer and a replay, which hold no beacon store.
   repeated BeaconMarker beacons = 10;
+  // The seat's VERA ferry routes (protocol 0.24, `docs/ferry.md`), in the
+  // order they were given. Empty for a whole-map reader, an observer and a
+  // replay, which hold no routes.
+  repeated FerryRoute ferry_routes = 11;
+}
+
+// One ferry route (`sim::seat_ferry::FerryRoute`): a transport carrying units
+// from its pick-up spot to its drop spot and back. Its orders are the seat's
+// ordinary commands, sent from the seat's frames every eighth game loop.
+message FerryRoute {
+  enum Leg {
+    LEG_UNSPECIFIED = 0;
+    // Waiting at the pick-up spot; own units at rest in the circle board.
+    LEG_LOADING = 1;
+    LEG_TO_DROP = 2;
+    LEG_UNLOADING = 3;
+    LEG_TO_PICKUP = 4;
+  }
+  uint64 transport_tag = 1;
+  CellPoint pickup = 2;
+  CellPoint drop = 3;
+  // The waypoints, in the order the way out passes them; the way back takes
+  // them in reverse.
+  repeated CellPoint via = 4;
+  Leg leg = 5;
 }
 
 // One multiplayer beacon (`BeaconClass`, three per house).
@@ -811,10 +836,18 @@ message ActionUiMode {
     // Formation Lock: `on` locks the current selection's places, `off`
     // unlocks them (`sim::seat_formation::FormationLocks`).
     MODE_FORMATION_LOCK = 2;
-    // The Ferry key: arm or clear the drop click (VERA; the click is phase 6).
+    // The Ferry key (VERA, `docs/ferry.md`): arm or clear the drop click,
+    // armed only with a transport selected. The `ActionSpatialOrder` that
+    // follows is the drop click (protocol 0.24).
     MODE_FERRY = 3;
     // The Guard Zone key: arm or clear the zone click (VERA; phase 6).
     MODE_GUARD_ZONE = 4;
+    // The Planning Mode key held while the Ferry click is armed (protocol
+    // 0.24): `on` holds it, `off` lets go. While held, each spatial order is
+    // a waypoint click: a cell one of the selected transports can move to
+    // joins the route (eight at most) and the drop click stays armed. It
+    // holds only while the Ferry click is armed; dropping the click lets go.
+    MODE_FERRY_WAYPOINT = 5;
   }
   Mode mode = 1;
   bool on = 2;
@@ -927,8 +960,13 @@ message ActionSelectRect {
 // Off/On Line; anything else is an admitted click that sends nothing, and the
 // mode stays armed. In Planning Mode a refused press does nothing, the hover
 // node takes the release (connect, or the highlight with nothing selected),
-// else the click is planned. The ferry and guard-zone clicks answer
-// NOT_SUPPORTED until their chain. `on_minimap` (the radar's order
+// else the click is planned. With the Ferry click armed the click is its drop
+// click (protocol 0.24): every selected transport that can ferry there gets a
+// route through the waypoints clicked so far, the click is disarmed and
+// nothing is sent then; the routes' orders follow from the seat's frames
+// (`ObservationRaw.ferry_routes`). With no transport left selected the click
+// is an ordinary one. The guard-zone click answers NOT_SUPPORTED until its
+// chain. `on_minimap` (the radar's order
 // click) is refused NOT_SUPPORTED until the radar's object pick reaches the
 // seat.
 message ActionSpatialOrder {

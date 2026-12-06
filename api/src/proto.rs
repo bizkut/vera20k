@@ -373,6 +373,78 @@ pub struct ObservationRaw {
     /// reader, an observer and a replay, which hold no beacon store.
     #[prost(message, repeated, tag = "10")]
     pub beacons: ::prost::alloc::vec::Vec<BeaconMarker>,
+    /// The seat's VERA ferry routes (protocol 0.24, `docs/ferry.md`), in the
+    /// order they were given. Empty for a whole-map reader, an observer and a
+    /// replay, which hold no routes.
+    #[prost(message, repeated, tag = "11")]
+    pub ferry_routes: ::prost::alloc::vec::Vec<FerryRoute>,
+}
+/// One ferry route (`sim::seat_ferry::FerryRoute`): a transport carrying units
+/// from its pick-up spot to its drop spot and back. Its orders are the seat's
+/// ordinary commands, sent from the seat's frames every eighth game loop.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct FerryRoute {
+    #[prost(uint64, tag = "1")]
+    pub transport_tag: u64,
+    #[prost(message, optional, tag = "2")]
+    pub pickup: ::core::option::Option<CellPoint>,
+    #[prost(message, optional, tag = "3")]
+    pub drop: ::core::option::Option<CellPoint>,
+    /// The waypoints, in the order the way out passes them; the way back takes
+    /// them in reverse.
+    #[prost(message, repeated, tag = "4")]
+    pub via: ::prost::alloc::vec::Vec<CellPoint>,
+    #[prost(enumeration = "ferry_route::Leg", tag = "5")]
+    pub leg: i32,
+}
+/// Nested message and enum types in `FerryRoute`.
+pub mod ferry_route {
+    #[derive(
+        Clone,
+        Copy,
+        Debug,
+        PartialEq,
+        Eq,
+        Hash,
+        PartialOrd,
+        Ord,
+        ::prost::Enumeration
+    )]
+    #[repr(i32)]
+    pub enum Leg {
+        Unspecified = 0,
+        /// Waiting at the pick-up spot; own units at rest in the circle board.
+        Loading = 1,
+        ToDrop = 2,
+        Unloading = 3,
+        ToPickup = 4,
+    }
+    impl Leg {
+        /// String value of the enum field names used in the ProtoBuf definition.
+        ///
+        /// The values are not transformed in any way and thus are considered stable
+        /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+        pub fn as_str_name(&self) -> &'static str {
+            match self {
+                Self::Unspecified => "LEG_UNSPECIFIED",
+                Self::Loading => "LEG_LOADING",
+                Self::ToDrop => "LEG_TO_DROP",
+                Self::Unloading => "LEG_UNLOADING",
+                Self::ToPickup => "LEG_TO_PICKUP",
+            }
+        }
+        /// Creates an enum from field names used in the ProtoBuf definition.
+        pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+            match value {
+                "LEG_UNSPECIFIED" => Some(Self::Unspecified),
+                "LEG_LOADING" => Some(Self::Loading),
+                "LEG_TO_DROP" => Some(Self::ToDrop),
+                "LEG_UNLOADING" => Some(Self::Unloading),
+                "LEG_TO_PICKUP" => Some(Self::ToPickup),
+                _ => None,
+            }
+        }
+    }
 }
 /// One multiplayer beacon (`BeaconClass`, three per house).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
@@ -1097,10 +1169,18 @@ pub mod action_ui_mode {
         /// Formation Lock: `on` locks the current selection's places, `off`
         /// unlocks them (`sim::seat_formation::FormationLocks`).
         FormationLock = 2,
-        /// The Ferry key: arm or clear the drop click (VERA; the click is phase 6).
+        /// The Ferry key (VERA, `docs/ferry.md`): arm or clear the drop click,
+        /// armed only with a transport selected. The `ActionSpatialOrder` that
+        /// follows is the drop click (protocol 0.24).
         Ferry = 3,
         /// The Guard Zone key: arm or clear the zone click (VERA; phase 6).
         GuardZone = 4,
+        /// The Planning Mode key held while the Ferry click is armed (protocol
+        /// 0.24): `on` holds it, `off` lets go. While held, each spatial order is
+        /// a waypoint click: a cell one of the selected transports can move to
+        /// joins the route (eight at most) and the drop click stays armed. It
+        /// holds only while the Ferry click is armed; dropping the click lets go.
+        FerryWaypoint = 5,
     }
     impl Mode {
         /// String value of the enum field names used in the ProtoBuf definition.
@@ -1114,6 +1194,7 @@ pub mod action_ui_mode {
                 Self::FormationLock => "MODE_FORMATION_LOCK",
                 Self::Ferry => "MODE_FERRY",
                 Self::GuardZone => "MODE_GUARD_ZONE",
+                Self::FerryWaypoint => "MODE_FERRY_WAYPOINT",
             }
         }
         /// Creates an enum from field names used in the ProtoBuf definition.
@@ -1124,6 +1205,7 @@ pub mod action_ui_mode {
                 "MODE_FORMATION_LOCK" => Some(Self::FormationLock),
                 "MODE_FERRY" => Some(Self::Ferry),
                 "MODE_GUARD_ZONE" => Some(Self::GuardZone),
+                "MODE_FERRY_WAYPOINT" => Some(Self::FerryWaypoint),
                 _ => None,
             }
         }
@@ -1294,8 +1376,13 @@ pub struct ActionSelectRect {
 /// Off/On Line; anything else is an admitted click that sends nothing, and the
 /// mode stays armed. In Planning Mode a refused press does nothing, the hover
 /// node takes the release (connect, or the highlight with nothing selected),
-/// else the click is planned. The ferry and guard-zone clicks answer
-/// NOT_SUPPORTED until their chain. `on_minimap` (the radar's order
+/// else the click is planned. With the Ferry click armed the click is its drop
+/// click (protocol 0.24): every selected transport that can ferry there gets a
+/// route through the waypoints clicked so far, the click is disarmed and
+/// nothing is sent then; the routes' orders follow from the seat's frames
+/// (`ObservationRaw.ferry_routes`). With no transport left selected the click
+/// is an ordinary one. The guard-zone click answers NOT_SUPPORTED until its
+/// chain. `on_minimap` (the radar's order
 /// click) is refused NOT_SUPPORTED until the radar's object pick reaches the
 /// seat.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
