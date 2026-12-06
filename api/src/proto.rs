@@ -884,7 +884,7 @@ pub struct Action {
     pub camera_revision: u64,
     #[prost(
         oneof = "action::Action",
-        tags = "2, 3, 4, 5, 6, 10, 11, 9, 12, 13, 14, 15, 8, 16, 17, 18, 19, 20, 21, 23, 24, 25, 26"
+        tags = "2, 3, 4, 5, 6, 10, 11, 9, 12, 13, 14, 15, 8, 16, 17, 18, 19, 20, 21, 23, 24, 25, 26, 27, 28, 29"
     )]
     pub action: ::core::option::Option<action::Action>,
 }
@@ -940,6 +940,14 @@ pub mod action {
         SpatialOrder(super::ActionSpatialOrder),
         #[prost(message, tag = "26")]
         UnitCommand(super::ActionUnitCommand),
+        /// Building placement, superweapon targeting and the right button
+        /// (protocol 0.21).
+        #[prost(message, tag = "27")]
+        PlaceBuilding(super::ActionPlaceBuilding),
+        #[prost(message, tag = "28")]
+        SuperWeaponTarget(super::ActionSuperWeaponTarget),
+        #[prost(message, tag = "29")]
+        RightClick(super::ActionRightClick),
     }
 }
 /// One keyboard camera command on the seat's own camera (RFC 0002 section 10,
@@ -1106,15 +1114,15 @@ pub struct ActionTaunt {
     pub number: u32,
 }
 /// Delete (`DeleteCommand731A10`): the seat's retained highlight in Planning
-/// Mode, else the selected beacon. The API seat has no beacon store, so only
-/// the highlighted plan node is deleted here; the beacon half is phase 6.
+/// Mode, else the selected beacon. The API seat has no beacon store yet, so
+/// only the highlighted plan node is deleted here; the beacon half comes with
+/// the beacon chain.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ActionDeleteMarked {}
-/// Phobos' FireTacticalSW1..10: press entry `index` (0..9) of the seat's
-/// superweapon sidebar. The sidebar's ordering, filters and expanded state are
-/// the phase 6 spatial action, so the server refuses this action
-/// NOT_SUPPORTED for now; the catalog test still classifies the key as this
-/// action, never presentation only.
+/// Phobos' FireTacticalSW1..10: press entry `index` (0..9) of the Phobos
+/// superweapon sidebar. That sidebar and its keys are not built in any VERA
+/// build yet (unported Phobos code), so the windowed game has no such key and
+/// the server refuses this action NOT_SUPPORTED.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ActionFireTacticalSw {
     #[prost(uint32, tag = "1")]
@@ -1243,12 +1251,18 @@ pub struct ActionSelectRect {
 }
 /// `Order` (RFC 0002 section 11, pysc2's `Smart`): the tactical left release
 /// at a screen point with the held keys, by the seat's selection, exactly as
-/// the windowed game resolves it: the seat's pick, the context action the
-/// selection answers (move, attack, enter, capture, harvest, deploy, guard or
-/// nothing), and, when the action is Select, the release's selection arm.
+/// the windowed game resolves it (`DisplayClass::BandBox_LeftUp 0x004AB9B0`).
+/// An armed building takes the click first, whatever the selection, as
+/// `ActionPlaceBuilding`; with nothing selected a selected superweapon takes it
+/// as `ActionSuperWeaponTarget`. Otherwise: the seat's pick, the context action
+/// the selection answers (move, attack, enter, capture, harvest, deploy, guard
+/// or nothing), and, when the action is Select, the release's selection arm.
 /// The chords are the game's: Ctrl force fire, Alt force move, Ctrl+Alt
-/// guard area, Ctrl+Shift attack move. `on_minimap` (the radar's order click)
-/// is refused NOT_SUPPORTED until the radar's object pick reaches the seat.
+/// guard area, Ctrl+Shift attack move. The repair, sell and on-line clicks,
+/// ferry and guard-zone clicks, Planning Mode's node click and beacon clicks
+/// answer NOT_SUPPORTED until their chains. `on_minimap` (the radar's order
+/// click) is refused NOT_SUPPORTED until the radar's object pick reaches the
+/// seat.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ActionSpatialOrder {
     #[prost(message, optional, tag = "1")]
@@ -1274,9 +1288,48 @@ pub struct ActionUnitCommand {
     #[prost(bool, tag = "3")]
     pub on_minimap: bool,
 }
+/// `PlaceBuilding` (RFC 0002 section 11): the tactical left release at a
+/// screen point while a ready building is armed (`ActionCameoClick` on its
+/// ready cameo), `BandBox_LeftUp`'s placement branch
+/// (`0x004ABA16..0x004ABC67`): the foundation's top left is the clicked cell
+/// plus the type's offset, and the placement is refused CANNOT_PLACE, staying
+/// armed, when the seat's house may not build there (`Display 0x004A8EB0`) or
+/// the foundation is not wholly explored by the seat (`0x004A9070`), as the
+/// client's CannotDeployHere. Otherwise the PLACE event is sent and the
+/// building is disarmed; the receiver may still refuse it, which re-arms the
+/// placement as the game's retry does. INVALID_ARGUMENT when no building is
+/// armed. Spatial: a stale `Action.camera_revision` refuses it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ActionPlaceBuilding {
+    #[prost(message, optional, tag = "1")]
+    pub point: ::core::option::Option<SpatialPoint>,
+}
+/// `SuperWeaponTarget` (RFC 0002 section 11): the tactical left release at a
+/// screen point with nothing selected while a superweapon is selected
+/// (`ActionCameoClick` on its ready cameo, or the Chrono Warp a Chronosphere
+/// launch selects): `BandBox_LeftUp`'s SPECIAL_PLACE (`0x004AC20C`) at the
+/// clicked cell. A Force Shield needs the seat's pick to be a building allied
+/// with the seat (`SuperWeaponType::GetAction 0x006CEF80`), else the click
+/// does nothing, as in the game. The superweapon stays selected until its
+/// launch's tail drops it. INVALID_ARGUMENT when no superweapon is selected or
+/// the seat has a selection (then the click is the selection's `Order`).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ActionSuperWeaponTarget {
+    #[prost(message, optional, tag = "1")]
+    pub point: ::core::option::Option<SpatialPoint>,
+}
+/// The right button's release on the tactical view (`DisplayClass::RightUp
+/// 0x004AAE47`, native defaults): it consumes one armed mode, in the game's
+/// order (`Display::Cancel 0x004AAD30`): a ready building's placement,
+/// Repair or Sell, the on-line mode, the selected superweapon, the beacon
+/// mode, then VERA's ferry and guard-zone clicks (`ActionUI`); with none armed
+/// it clears the selection (`Unselect_All`). An OFFLINE seat's clear sends the
+/// client's empty `Command::Select`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ActionRightClick {}
 /// The sidebar's four tabs (RFC 0002 section 12). `SidebarTab` changes the
 /// active strip; the Structures and Defense keys' ready-building tail is the
-/// phase 6 placement action.
+/// placement action.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ActionSidebarTab {
     #[prost(enumeration = "SidebarTab", tag = "1")]
@@ -1292,7 +1345,14 @@ pub struct ActionSidebarScroll {
 /// A press on a build cameo `index` of `tab`, in the strip's game order.
 /// `index` addresses the whole retained strip, not the scrolled rows: scroll
 /// is presentation only for an API seat. Left is build/resume/arm/place;
-/// right is hold then cancel, as the mouse.
+/// right is hold then cancel, as the mouse. A left press on a ready building
+/// arms its placement (`HouseClass::Manual_Place 0x004FB840`, refused while a
+/// placement is pending) and clears the selection and the cursor modes. On a
+/// superweapon cameo, left selects it for `ActionSuperWeaponTarget`, or fires
+/// a type with no target action at once, after the game's own checks
+/// (`SelectClass::Action 0x006AAE6D..0x006AAFB8`): a superweapon that cannot
+/// fire, cannot be paid for, or whose targeting constraints or Ares refuse it
+/// is refused NOT_READY; right drops the selected superweapon.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ActionCameoClick {
     #[prost(enumeration = "SidebarTab", tag = "1")]
@@ -1419,8 +1479,10 @@ pub mod action_selection {
 /// replay nor the state hash. The transition is the game's own Display setter
 /// (`SetRepairMode 0x004AC8C0`, `SetSellMode 0x004AC660`,
 /// `SetTogglePowerMode 0x004AC820`), so a toggle means what the key means.
-/// Beacon placement, building placement and superweapon targeting are the
-/// phase 6 spatial actions (the beacon store is the client's out-of-band owner).
+/// Beacon placement is a later spatial action (the beacon store is the
+/// client's out-of-band owner); building placement and superweapon targeting
+/// are `ActionPlaceBuilding` and `ActionSuperWeaponTarget`. A pending
+/// placement refuses the Repair, Sell, on-line and beacon transitions.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ActionToggleMode {
     #[prost(enumeration = "action_toggle_mode::Mode", tag = "1")]
@@ -1454,8 +1516,8 @@ pub mod action_toggle_mode {
         Planning = 4,
         /// The PlaceBeacon key's placement-mode transition
         /// (`Enter_Beacon_Placement_Mode 0x00731A30`, refused once the seat's
-        /// house is out). The beacon's cell is the phase 6 spatial action; the
-        /// API seat has no selected-beacon store yet.
+        /// house is out). The beacon's cell is the beacon chain's spatial action;
+        /// the API seat has no selected-beacon store yet.
         Beacon = 5,
     }
     impl Mode {
@@ -3789,12 +3851,25 @@ pub struct Observation {
     #[prost(message, optional, tag = "7")]
     pub spatial: ::core::option::Option<SpatialObservation>,
 }
-/// The player's panels. Only the sidebar is built so far; the other section 12
-/// panels follow.
+/// The player's panels. The sidebar and the armed pointer are built so far;
+/// the other section 12 panels follow.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct ObservationUi {
     #[prost(message, optional, tag = "1")]
     pub sidebar: ::core::option::Option<SidebarPanel>,
+    /// The seat's armed tactical pointer (protocol 0.21).
+    #[prost(message, optional, tag = "2")]
+    pub targeting: ::core::option::Option<TargetingPanel>,
+}
+/// What the seat's next tactical left release places or fires: the armed
+/// ready building's type, or the selected superweapon's section (also the
+/// Chrono Warp a Chronosphere launch selects). At most one is set.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct TargetingPanel {
+    #[prost(string, tag = "1")]
+    pub placement_type: ::prost::alloc::string::String,
+    #[prost(string, tag = "2")]
+    pub super_weapon_type: ::prost::alloc::string::String,
 }
 /// The seat's sidebar: four strips in the game's cameo order.
 #[derive(Clone, PartialEq, ::prost::Message)]

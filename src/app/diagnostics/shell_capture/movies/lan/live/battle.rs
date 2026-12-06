@@ -493,6 +493,7 @@ impl BattleOpening {
                         state
                             .match_state
                             .input
+                            .targeting
                             .building_placement_issuer()
                             .is_some(),
                         "completed cameo did not enter manual placement"
@@ -512,7 +513,6 @@ impl BattleOpening {
                         &state.process_assets,
                         &mut state.audio.sfx_player,
                         &state.persistence,
-                        "GAPOWR",
                         cursor,
                     );
                     action = Some("complete GAPOWR cameo and tactical PLACE");
@@ -580,6 +580,7 @@ impl BattleOpening {
                         state
                             .match_state
                             .input
+                            .targeting
                             .building_placement_issuer()
                             .is_some(),
                         "ready GAPILE did not enter placement"
@@ -599,7 +600,6 @@ impl BattleOpening {
                         &state.process_assets,
                         &mut state.audio.sfx_player,
                         &state.persistence,
-                        "GAPILE",
                         cursor,
                     );
                     self.step = Step::BarracksPlacing;
@@ -3866,7 +3866,7 @@ fn select_entity(state: &mut AppState, id: u64) -> Result<()> {
             "tactical cancel did not clear selection before object{id}: projected={:?}, pending={}, targeting={:?}",
             projected_selection(&state.frontend, &state.match_state),
             state.match_state.input.selection_order_pending,
-            state.match_state.input.targeting_mode
+            state.match_state.input.targeting.mode()
         );
         click_entity(state, id)?;
     }
@@ -4073,6 +4073,7 @@ fn placement_cursor(
             let preview = crate::sim::production::placement_preview_for_owner_with_overlays(
                 sim,
                 rules,
+                sim.session().current_house(),
                 &owner,
                 type_id,
                 origin.0,

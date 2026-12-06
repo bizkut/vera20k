@@ -99,31 +99,6 @@ pub(super) fn visible_object_under_point(
     .map(|hover| hover.stable_id)
 }
 
-/// SuperWeaponType6CEF80's pointer gate, shared by the cursor and release.
-/// Type10 accepts only the picked Building whose owner considers the current
-/// player allied (original4F9A50, called with the target House as ECX).
-/// The native launch body and non-pointer producers do not have this gate.
-fn super_weapon_pointer_target_is_valid(
-    sim: &crate::sim::world::Simulation,
-    viewer: InternedId,
-    kind: crate::rules::superweapon_type::SuperWeaponKind,
-    picked: Option<u64>,
-) -> bool {
-    if kind != crate::rules::superweapon_type::SuperWeaponKind::ForceShield {
-        return true;
-    }
-    picked
-        .and_then(|id| sim.entities().get(id))
-        .is_some_and(|target| {
-            target.category() == crate::map::entities::EntityCategory::Structure
-                && crate::map::houses::is_allied_with(
-                    sim.house_alliances().as_map(),
-                    sim.interner().resolve(target.owner()),
-                    sim.interner().resolve(viewer),
-                )
-        })
-}
-
 /// Reuse the ordinary visible-object picker; do not prefer a building behind
 /// the object the pointer actually selects. No target or alliance is retained.
 pub(crate) fn super_weapon_pointer_target_at_cursor_is_valid(
@@ -151,7 +126,7 @@ pub(crate) fn super_weapon_pointer_target_at_cursor_is_valid(
         match_state.input.cursor_x,
         match_state.input.cursor_y,
     );
-    super_weapon_pointer_target_is_valid(
+    crate::sim::seat_targeting::super_weapon_pointer_target_is_valid(
         &runtime.simulation,
         viewer,
         sw.kind,
@@ -482,7 +457,11 @@ pub(crate) fn try_repair_sell_mode_click(
 
 /// BandBox_LeftUp's placement branch (`0x004ABA16..0x004ABC67`) for the
 /// clicked `cursor_cell`: the tactical click's Cell, or the radar release's
-/// (`0x00653D58`).
+/// (`0x00653D58`). The decision is the seat interface's
+/// ([`crate::sim::seat_targeting::SeatTargeting::click_placement`]); the
+/// visibility it reads is +0x1181 as `UpdateFoundationCenter 0x004A94DA`
+/// latched it. Over the radar the centre is the last tactical one
+/// ([`crate::app::match_runtime::sim_tick::FoundationCentre::Tactical`]).
 pub(crate) fn place_ready_building_at_cell(
     platform: &PlatformState,
     renderer: &RendererState,
@@ -492,110 +471,83 @@ pub(crate) fn place_ready_building_at_cell(
     process_assets: &ProcessAssets,
     sfx_player: &mut Option<SfxPlayer>,
     persistence: &PersistenceState,
-    type_id: &str,
     cursor_cell: (u16, u16),
 ) {
-    // The original producer refuses a null current product and uses the
-    // issuer captured by ManualPlace, rather than choosing a House again.
-    let Some(issuer) = match_state.input.building_placement_issuer() else {
-        return;
-    };
-    let Some(owner) = match_state
-        .sim_runtime
-        .runtime()
-        .map(|runtime| runtime.simulation.interner().resolve(issuer).to_string())
-    else {
-        return;
-    };
-    // LeftUp4ABA16..4ABA59 uses its supplied clicked Cell and recomputes
-    // proximity, rather than latching the previous draw's coordinate/result.
-    let (origin, in_build_area) = match_state
-        .sim_runtime
-        .runtime()
-        .and_then(|runtime| {
-            let sim = &runtime.simulation;
-            let rules = &runtime.resources.rules;
-            rules.object(type_id).map(|object| {
-                // LeftUp4ABA16 adds the same type-derived offset as preview,
-                // using this fresh clicked Cell rather than the last draw.
-                let origin = object.foundation.placement_origin_at_cursor(cursor_cell);
-                // RESIDUAL (dormant, no retail type sets `PowersUpBuilding=`): LeftUp
-                // `0x004ABA64..0x004ABA9D` also sets proximity when the clicked Building
-                // takes this upgrade (`0x00452670`); this recompute leaves that out.
-                let in_build_area =
-                    sim.is_within_build_area(rules, &owner, object, origin.0, origin.1);
-                (origin, in_build_area)
-            })
-        })
-        .unwrap_or((cursor_cell, false));
-    let (rx, ry) = origin;
-    // Visibility1181 is latched by UpdateFoundationCenter4A94DA. LeftUp
-    // checks it after the freshly recomputed proximity1180(4ABAA4/4ABAB2).
-    // Over the radar the centre is the last tactical one
-    // ([`crate::app::match_runtime::sim_tick::FoundationCentre::Tactical`]).
-    let visible = match_state
+    let latched_visible = match_state
         .input
-        .building_placement_preview
-        .as_ref()
+        .targeting
+        .preview()
         .is_none_or(|preview| preview.foundation_visible);
-    if !in_build_area || !visible {
-        if let Some(reason) = match_state
-            .input
-            .building_placement_preview
-            .as_ref()
-            .and_then(|preview| preview.reason.as_ref())
-        {
-            log::warn!(
-                "Ready building placement rejected locally: owner={} type={} cell=({}, {}) reason={}",
-                owner,
-                type_id,
-                rx,
-                ry,
-                reason.label()
+    let reason = match_state
+        .input
+        .targeting
+        .preview()
+        .and_then(|preview| preview.reason.as_ref())
+        .map(|reason| reason.label());
+    let Some(runtime) = match_state.sim_runtime.runtime() else {
+        return;
+    };
+    let click = match_state.input.targeting.click_placement(
+        &runtime.simulation,
+        &runtime.resources.rules,
+        cursor_cell,
+        |_, _, _| latched_visible,
+        &mut match_state.match_presentation.sidebar_projection.model,
+    );
+    let owner_name = |owner| runtime.simulation.interner().resolve(owner).to_owned();
+    match click {
+        None | Some(crate::sim::seat_targeting::PlacementClick::NoProduct) => {}
+        Some(crate::sim::seat_targeting::PlacementClick::Refused {
+            owner,
+            type_id,
+            origin,
+        }) => {
+            if let Some(reason) = reason {
+                log::warn!(
+                    "Ready building placement rejected locally: owner={} type={} cell=({}, {}) reason={}",
+                    owner_name(owner),
+                    type_id,
+                    origin.0,
+                    origin.1,
+                    reason
+                );
+            }
+            // LeftUp4ABAA4/4ABAB2 checks independent proximity/visibility
+            // bytes1180/1181, not the Cell draw's IsClearToBuild result. Failure
+            // reaches4ABC76 local CannotDeployHere before queuing.
+            crate::app::input::dispatch::push_local_eva(
+                &mut match_state.match_audio,
+                crate::sim::seat_sidebar::click::EVA_CANNOT_DEPLOY_HERE,
             );
         }
-        // LeftUp4ABAA4/4ABAB2 checks independent proximity/visibility
-        // bytes1180/1181, not the Cell draw's IsClearToBuild result. Failure
-        // reaches4ABC76 local CannotDeployHere before queuing. Near red terrain
-        // still emits PLACE; House4FB0E0/Unlimbo refuses it and restores the
-        // saved ready product through the existing input lifecycle owner.
-        // Native: cameo_order local_invalid_site_retains_then_valid_place;
-        // placement_render documents the Cell draw/admission boundary.
-        crate::app::input::dispatch::push_local_eva(
-            &mut match_state.match_audio,
-            crate::sim::seat_sidebar::click::EVA_CANNOT_DEPLOY_HERE,
-        );
-        return;
+        Some(crate::sim::seat_targeting::PlacementClick::Placed {
+            owner,
+            type_id,
+            origin,
+            command,
+        }) => {
+            let owner = owner_name(owner);
+            schedule_command(
+                platform,
+                renderer,
+                diag,
+                frontend,
+                match_state,
+                process_assets,
+                sfx_player,
+                persistence,
+                &owner,
+                command,
+            );
+            log::info!(
+                "Ready building placement queued: owner={} type={} cell=({}, {}) execute_tick=current",
+                owner,
+                type_id,
+                origin.0,
+                origin.1
+            );
+        }
     }
-    let type_interned = intern_in_sim(&mut match_state.sim_runtime, type_id);
-    schedule_command(
-        platform,
-        renderer,
-        diag,
-        frontend,
-        match_state,
-        process_assets,
-        sfx_player,
-        persistence,
-        &owner,
-        Command::PlaceReadyBuilding {
-            type_id: type_interned,
-            rx,
-            ry,
-        },
-    );
-    // Clear placement mode immediately so the foundation preview stops following
-    // the cursor after the order is issued.
-    match_state
-        .input
-        .submit_building_placement(&mut match_state.match_presentation.sidebar_projection.model);
-    log::info!(
-        "Ready building placement queued: owner={} type={} cell=({}, {}) execute_tick=current",
-        owner,
-        type_id,
-        rx,
-        ry
-    );
 }
 
 /// Schedule `Command::LaunchSuperWeapon` at the current cursor cell.
@@ -658,88 +610,54 @@ pub(crate) fn launch_super_weapon_at_cursor(
         return;
     };
     launch_super_weapon_at_cell(
-        frontend,
         match_state,
         section,
-        PlaceAction::Stock(&action),
+        crate::sim::seat_targeting::PlaceAction::Stock(&action),
         cell,
     );
-}
-
-/// The superweapon action a release hands `BandBox_LeftUp`'s SPECIAL_PLACE
-/// (`0x004AC20C`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PlaceAction<'a> {
-    /// A stock action, by its ActionType name (`0x007E4C50`).
-    Stock(&'a str),
-    /// An Ares superweapon action, above `SuperWeaponDisallowed`, which
-    /// only the radar's Ares superweapon answer hands over.
-    Ares,
-}
-
-/// The type `BandBox_LeftUp`'s SPECIAL_PLACE names for `action`, with
-/// `armed` the armed type (`0x004AC20C..0x004AC21A`): the first
-/// `[SuperWeaponTypes]` entry whose `Action=` it is
-/// ([`crate::sim::superweapon::first_super_type_with_action`]), or none, and
-/// none queues no event (`0x004AC294`). Ares replaces that lookup (hook
-/// `0x4AC20C`, `DisplayClass_LeftMouseButtonUp` 10034BF0): an Ares action
-/// above `SuperWeaponDisallowed` (0x7E) names its current type, the armed one
-/// (resuming at `0x4AC21C`); a stock action names the armed type when it is
-/// that type's `Action=` (`+0xBC`); anything else names none (`0x4AC294`). It
-/// is superweapon code, so it follows [`RuleSet::ares_form`].
-///
-/// [`RuleSet::ares_form`]: crate::rules::ruleset::RuleSet::ares_form
-pub(crate) fn special_place_type<'a>(
-    rules: &'a crate::rules::ruleset::RuleSet,
-    armed: &'a str,
-    action: PlaceAction<'_>,
-) -> Option<&'a str> {
-    match action {
-        PlaceAction::Ares => Some(armed),
-        PlaceAction::Stock(action) if rules.ares_form() => rules
-            .super_weapon(armed)
-            .is_some_and(|sw| sw.has_action(action))
-            .then_some(armed),
-        PlaceAction::Stock(action) => {
-            crate::sim::superweapon::first_super_type_with_action(rules, action)
-        }
-    }
 }
 
 /// BandBox_LeftUp's SPECIAL_PLACE (`0x004AC20C`) for `action`, with `armed`
 /// the armed type, at the clicked `(rx, ry)`: the tactical click's Cell, or
 /// the radar release's (`0x00653D58`), whose action names no pointer target
-/// to admit.
+/// to admit ([`crate::sim::seat_targeting::special_place_command`]).
 pub(crate) fn launch_super_weapon_at_cell(
-    frontend: &FrontendState,
     match_state: &mut MatchState,
     armed: &str,
-    action: PlaceAction<'_>,
-    (rx, ry): (u16, u16),
+    action: crate::sim::seat_targeting::PlaceAction<'_>,
+    cell: (u16, u16),
 ) {
-    let Some(section) = crate::app::state::active_rules(frontend, match_state)
-        .and_then(|rules| special_place_type(rules, armed, action))
-        .map(str::to_owned)
-    else {
-        return;
-    };
-    let section = section.as_str();
     let Some(owner) = preferred_command_owner(&match_state.sim_runtime) else {
         return;
     };
-    let sw_type_id = intern_in_sim(&mut match_state.sim_runtime, section);
-    queue_super_weapon_click(match_state, &owner, sw_type_id, (rx, ry));
+    let Some(runtime) = match_state.sim_runtime.runtime() else {
+        return;
+    };
+    let sim = &runtime.simulation;
+    let Some((section, command)) = sim.interner().get(&owner).and_then(|owner_id| {
+        crate::sim::seat_targeting::special_place_command(
+            sim,
+            &runtime.resources.rules,
+            owner_id,
+            armed,
+            action,
+            cell,
+        )
+    }) else {
+        return;
+    };
+    try_schedule_command(match_state, &owner, command);
     log::info!(
         "SuperWeapon launch queued: owner={} section={} cell=({}, {}) issue_frame=current",
         owner,
         section,
-        rx,
-        ry
+        cell.0,
+        cell.1
     );
 }
 
-/// Paid source/final clicks use explicit extension commands. Stock commands
-/// and native capture payloads are unchanged.
+/// The command a Super press that fires at once queues
+/// ([`crate::sim::seat_targeting::launch_command`]).
 pub(crate) fn queue_super_weapon_click(
     match_state: &mut MatchState,
     owner: &str,
@@ -753,50 +671,16 @@ pub(crate) fn queue_super_weapon_click(
     let Some(owner_id) = sim.interner().get(owner) else {
         return;
     };
-    let Some(command) =
-        super_weapon_click_command(sim, &runtime.resources.rules, owner_id, sw_type_id, cell)
-    else {
+    let Some(command) = crate::sim::seat_targeting::launch_command(
+        sim,
+        &runtime.resources.rules,
+        owner_id,
+        sw_type_id,
+        cell,
+    ) else {
         return;
     };
     try_schedule_command(match_state, owner, command);
-}
-
-fn super_weapon_click_command(
-    sim: &crate::sim::world::Simulation,
-    rules: &crate::rules::ruleset::RuleSet,
-    owner_id: InternedId,
-    sw_type_id: InternedId,
-    cell: (u16, u16),
-) -> Option<Command> {
-    let ticket = sim
-        .paid_super_weapon_selection(owner_id)
-        .filter(|ticket| ticket.destination == sw_type_id);
-    let command = if let Some(selection) = ticket {
-        Command::CompletePaidSuperWeapon {
-            selection,
-            target_rx: cell.0,
-            target_ry: cell.1,
-        }
-    } else if let Some(mut selection) =
-        sim.next_paid_super_weapon_selection(rules, owner_id, sw_type_id)
-    {
-        if let Some(queued) = sim.pending_paid_super_weapon_sequence(owner_id, sw_type_id, rules) {
-            let next = queued.checked_add(1)?;
-            selection.sequence = selection.sequence.max(next);
-        }
-        Command::BeginPaidSuperWeapon {
-            selection,
-            target_rx: cell.0,
-            target_ry: cell.1,
-        }
-    } else {
-        Command::LaunchSuperWeapon {
-            sw_type_id,
-            target_rx: cell.0,
-            target_ry: cell.1,
-        }
-    };
-    Some(command)
 }
 
 /// Every local cursor cancellation/reselection submits a ticketed command,
@@ -813,32 +697,14 @@ pub(crate) fn reconcile_paid_super_weapon_cursor(match_state: &mut MatchState) {
     let Some(owner_id) = sim.interner().get(&owner) else {
         return;
     };
-    let selected = match_state
-        .input
-        .targeting_mode
-        .as_ref()
-        .and_then(crate::app::types::TargetingMode::as_super_weapon);
-    if let Some(command) =
-        paid_super_weapon_cursor_cancellation(sim, &runtime.resources.rules, owner_id, selected)
-    {
+    if let Some(command) = match_state.input.targeting.paid_cursor_cancellation(
+        sim,
+        &runtime.resources.rules,
+        owner_id,
+        &[],
+    ) {
         try_schedule_command(match_state, &owner, command);
     }
-}
-
-fn paid_super_weapon_cursor_cancellation(
-    sim: &crate::sim::world::Simulation,
-    rules: &crate::rules::ruleset::RuleSet,
-    owner: InternedId,
-    selected: Option<&str>,
-) -> Option<Command> {
-    let (selection, in_queue) = sim.projected_paid_super_weapon_selection(owner, rules)?;
-    let expected = if in_queue {
-        selection.source
-    } else {
-        selection.destination
-    };
-    (!selected.is_some_and(|name| name.eq_ignore_ascii_case(sim.interner().resolve(expected))))
-        .then_some(Command::CancelPaidSuperWeapon { selection })
 }
 
 /// Queue one attack-move per object for a dev stress army. Every order goes

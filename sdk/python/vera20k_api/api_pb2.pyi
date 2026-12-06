@@ -598,10 +598,20 @@ class Observation(_message.Message):
     def __init__(self, game_loop: _Optional[int] = ..., player_common: _Optional[_Union[_raw_pb2.PlayerCommon, _Mapping]] = ..., raw_data: _Optional[_Union[_raw_pb2.ObservationRaw, _Mapping]] = ..., score: _Optional[_Union[Score, _Mapping]] = ..., ui: _Optional[_Union[ObservationUI, _Mapping]] = ..., abilities: _Optional[_Iterable[_Union[_raw_pb2.UnitAbility, _Mapping]]] = ..., spatial: _Optional[_Union[_raw_pb2.SpatialObservation, _Mapping]] = ...) -> None: ...
 
 class ObservationUI(_message.Message):
-    __slots__ = ("sidebar",)
+    __slots__ = ("sidebar", "targeting")
     SIDEBAR_FIELD_NUMBER: _ClassVar[int]
+    TARGETING_FIELD_NUMBER: _ClassVar[int]
     sidebar: SidebarPanel
-    def __init__(self, sidebar: _Optional[_Union[SidebarPanel, _Mapping]] = ...) -> None: ...
+    targeting: TargetingPanel
+    def __init__(self, sidebar: _Optional[_Union[SidebarPanel, _Mapping]] = ..., targeting: _Optional[_Union[TargetingPanel, _Mapping]] = ...) -> None: ...
+
+class TargetingPanel(_message.Message):
+    __slots__ = ("placement_type", "super_weapon_type")
+    PLACEMENT_TYPE_FIELD_NUMBER: _ClassVar[int]
+    SUPER_WEAPON_TYPE_FIELD_NUMBER: _ClassVar[int]
+    placement_type: str
+    super_weapon_type: str
+    def __init__(self, placement_type: _Optional[str] = ..., super_weapon_type: _Optional[str] = ...) -> None: ...
 
 class SidebarPanel(_message.Message):
     __slots__ = ("active_tab", "scroll_row", "max_scroll_rows", "strips")

@@ -464,7 +464,7 @@ pub(crate) fn tactical_mouse(
                 // LeftDown 0x004AC310 has no planning test, so a drag off the
                 // hover node in Planning Mode makes a band box.
                 if press_on_hover_node
-                    || match_state.input.targeting_mode.is_some()
+                    || match_state.input.targeting.mode().is_some()
                     || match_state
                         .match_presentation
                         .sidebar_gadget_state
@@ -636,7 +636,7 @@ pub(crate) enum LeftUp {
     /// ([`crate::app::input::radar`]).
     Radar {
         target: crate::render::radar::NativeRadarInputTarget,
-        super_weapon: Option<crate::app::input::commands::PlaceAction<'static>>,
+        super_weapon: Option<crate::sim::seat_targeting::PlaceAction<'static>>,
         /// VERA minimap beacons: the radar answered the beacon action
         /// ([`crate::app::input::radar::with_minimap_beacon`]).
         beacon: bool,
@@ -685,7 +685,7 @@ fn left_up_branches(
 ) {
     // A pending placement takes the clicked Cell, whatever the action
     // (`0x004ABA16..0x004ABC67`).
-    if let Some(type_id) = match_state.input.armed_building_type().map(str::to_owned) {
+    if match_state.input.targeting.armed_building_type().is_some() {
         let cell = match click {
             LeftUp::Tactical => crate::app::match_runtime::sim_tick::screen_point_to_world_cell(
                 match_state,
@@ -703,7 +703,6 @@ fn left_up_branches(
             process_assets,
             sfx_player,
             persistence,
-            &type_id,
             cell,
         );
         return;
@@ -772,11 +771,11 @@ fn left_up_branches(
     if let Some(action) = super_weapon
         && let Some(armed) = match_state
             .input
+            .targeting
             .armed_super_weapon_type()
             .map(str::to_owned)
     {
         crate::app::input::commands::launch_super_weapon_at_cell(
-            frontend,
             match_state,
             &armed,
             action,
@@ -809,11 +808,14 @@ fn tactical_left_up(
         match_state.input.selection_order_pending,
     )
     .is_empty();
-    match match_state.input.tactical_pointer_mode(
-        &match_state.match_presentation.sidebar_gadget_state,
+    match match_state.input.targeting.tactical_pointer_mode(
+        match_state
+            .match_presentation
+            .sidebar_gadget_state
+            .order_modes(),
         selection_empty,
     ) {
-        super::state::TacticalPointerMode::SuperWeapon(section) => {
+        crate::sim::seat_targeting::TacticalPointerMode::SuperWeapon(section) => {
             let section = section.to_owned();
             crate::app::input::commands::launch_super_weapon_at_cursor(
                 platform,
@@ -825,7 +827,7 @@ fn tactical_left_up(
             );
             return;
         }
-        super::state::TacticalPointerMode::RepairSell => {
+        crate::sim::seat_targeting::TacticalPointerMode::RepairSell => {
             crate::app::input::commands::try_repair_sell_mode_click(
                 platform,
                 renderer,
@@ -838,7 +840,7 @@ fn tactical_left_up(
             );
             return;
         }
-        super::state::TacticalPointerMode::Power => {
+        crate::sim::seat_targeting::TacticalPointerMode::Power => {
             crate::app::input::power_mode::click(
                 platform,
                 renderer,
@@ -851,7 +853,7 @@ fn tactical_left_up(
             );
             return;
         }
-        super::state::TacticalPointerMode::Ordinary => {}
+        crate::sim::seat_targeting::TacticalPointerMode::Ordinary => {}
     }
     // VERA ferry: the armed click sets the selected transports' route, a
     // left-button tool in both control schemes like the ones around it.
@@ -1376,8 +1378,9 @@ fn cancel_armed_pointer_mode(
     persistence: &PersistenceState,
 ) -> bool {
     if match_state
-        .input
-        .cancel_pointer_mode(&mut match_state.match_presentation.sidebar_gadget_state)
+        .match_presentation
+        .sidebar_gadget_state
+        .cancel_pointer_mode(&mut match_state.input.targeting)
     {
         return true;
     }
@@ -1533,7 +1536,7 @@ pub(crate) fn minimap_mouse(
             if right_click_orders && match_state.input.minimap_press_active() => {}
         (MouseButton::Left, true)
             if left_click_can_issue_orders(&match_state.input, &persistence.options_profile)
-                || match_state.input.targeting_mode.is_some()
+                || match_state.input.targeting.mode().is_some()
                 // VERA minimap beacons: the beacon click stays on the left
                 // button, as on the battlefield, in both schemes. RESIDUAL:
                 // the release asks the radar again, so a team key pressed

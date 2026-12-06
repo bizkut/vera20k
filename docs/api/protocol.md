@@ -1,7 +1,7 @@
 # Machine API protocol
 
 How a program plays VERA20k without the window: the wire, the roles, the match's statuses and
-every request of protocol version 0.20. The design and its later phases are
+every request of protocol version 0.21. The design and its later phases are
 [RFC 0002](../rfcs/0002-machine-api-and-rl-environment.md); the messages are
 [`api/proto/vera20k_api/api.proto`](../../api/proto/vera20k_api/api.proto) and
 [`raw.proto`](../../api/proto/vera20k_api/raw.proto), whose comments describe each field. A
@@ -332,6 +332,9 @@ the health and veterancy navigation, and the `KIND_GROUP_*` kinds are the team k
 `KIND_GROUP_RECALL_ADDITIVE` Shift+digit (add the slot to the selection), and
 `KIND_GROUP_ADD` appends the current selection to the slot (VERA extension: the game has no
 keyboard binding for it). `group` names the slot 0..9 for those kinds. `additive` is Shift.
+Recall, recall-additive and center start by turning the seat's Repair, Sell, on-line and beacon
+modes off (refused while a building placement is pending) and, in an NPatch match, dropping its
+selected superweapon, as the team keys do (0.21); assign and add keep them.
 An OFFLINE match is the client's single-player case: assignment and add commit the same
 `Command::AssignControlGroup` the Ctrl+digit path schedules, with the client's slot-to-raw
 mapping, so Techno+214 receives them; recall and `control_groups` read
@@ -376,10 +379,12 @@ transition; a network match only, `NOT_PERMITTED` offline exactly as the key is,
 seat is refused `VETOED`). These are interface state, never commands: entering Planning Mode
 emits nothing, leaving it emits the `PLANCOMMIT` the key emits, and a mode toggle that enables
 Repair, Sell or Power clears the seat's selection as the game does, sending the offline
-client's own empty `Select`; a lockstep beacon entry clears the seat's own selection and
-commits nothing. Beacon placement, building placement, superweapon targeting and the cursor
-clicks in those modes are the phase 6 spatial actions; beacons stay with the client's
-out-of-band owner.
+client's own empty `Select`, and in an NPatch match turning Repair or Sell on drops the selected
+superweapon (NPExt item 89, 0.21); a lockstep beacon entry clears the seat's own selection and
+commits nothing. A pending building placement refuses the Repair, Sell, on-line and beacon
+transitions, as the Display setters do. Building placement and superweapon targeting are the
+spatial actions `place_building` and `super_weapon_target` ([Spatial actions](#spatial-actions));
+beacon placement is a later chain, and beacons stay with the client's out-of-band owner.
 
 `camera_move` moves the seat's camera to the tactical view's centre at one absolute lepton
 coordinate (`Point`, including Z). It is interface state, never a command, and enters neither
@@ -475,11 +480,11 @@ keys do; `MODE_FORMATION_LOCK` runs the client's toggle (`sim::seat_formation`):
 selection's places or unlocks it when it is one locked formation already, fewer than two units
 do nothing, and `off` unlocks. The tactical point each armed mode completes is the phase 6
 spatial action. `delete_marked` is the Delete key: it deletes the seat's retained Planning Mode
-highlight (`DeleteCommand731A10`); the beacon half of that key is phase 6, because an API seat
-has no selected-beacon store. `fire_tactical_sw` is Phobos' FireTacticalSW1..10: the key
-presses the windowed client's superweapon sidebar, whose ordering, filters and expanded state
-are the phase 6 spatial work, so the action answers `NOT_SUPPORTED` (the catalog test
-classifies the key as this action, never presentation only). `auto_load` is VERA's Ctrl+D
+highlight (`DeleteCommand731A10`); the beacon half of that key comes with the beacon chain,
+because an API seat has no selected-beacon store yet. `fire_tactical_sw` is Phobos'
+FireTacticalSW1..10, which press Phobos' superweapon sidebar. That sidebar, its keys and its
+toggle are unported Phobos code that no VERA build compiles ([Phobos](../phobos.md)), so the
+windowed game has no such key either and the action answers `NOT_SUPPORTED`. `auto_load` is VERA's Ctrl+D
 smart command: one convenience order per selected unit from the selection's common
 capability, `NOT_SUPPORTED` in a lockstep match exactly as the client's key is single-player
 only. `taunt` is the native taunt packet (`TauntCommandClass::Execute 0x00536350`): number 1..8,
@@ -494,14 +499,25 @@ an empty tab, `sidebar_scroll` queues rows (positive down) that move one per fra
 `cameo_click` presses cameo `index` of `tab` with the game's own `SelectClass::Action
 0x006AAD00`; `index` addresses the whole retained strip, because scroll is presentation
 only for an API seat. Left builds, resumes, arms a ready building or places a finished mobile; right
-holds the running build and then cancels, as the mouse. The commands are the windowed client's
+holds the running build and then cancels, as the mouse. Arming a ready building is
+`HouseClass::Manual_Place 0x004FB840`: refused while a placement is pending, and on entry it
+clears the cursor-mode bytes and the selection (the offline client's empty `Select`). On a
+superweapon cameo, left is the game's Super click (`SelectClass::Action
+0x006AAE6D..0x006AAFB8`, the decision in `sim::seat_targeting`): a superweapon that cannot fire,
+cannot be paid for, or whose targeting constraints or Ares refuse it answers
+`ACTION_RESULT_NOT_READY`; a type with no target action (or Ares' UseAITargeting) fires at once
+at (0,0); otherwise it is selected for `super_weapon_target`, clearing the cursor modes and the
+selection. Right drops the selected superweapon. The commands are the windowed client's
 native records — PRODUCE (event 14), SUSPEND (15), ABANDON (16/46) and PLACE11 — built by the
 same `encoded_production_command` and click owner the client uses. A press with no event (build
 limit, an unlinked cameo, a refused structure strip) answers success with no command. API seats
 use native click defaults: VERA's ShiftQueue modifiers are not exposed yet. `Observation.ui`
 carries `sidebar` with the active tab, scroll row, and each strip's cameos in game order with
-type, enabled, build limit, progress, queued count, building, held, ready and armed. It is
-absent for a whole-map reader, an observer and replay playback, whose strips are not recorded.
+type, enabled, build limit, progress, queued count, building, held, ready and armed, and
+`targeting` (`TargetingPanel`, 0.21) with the armed building's `placement_type` or the selected
+superweapon's `super_weapon_type` (including the Chrono Warp a Chronosphere launch selects). It
+is absent for a whole-map reader, an observer and replay playback, whose strips are not
+recorded.
 Residuals: (1) a headless seat also visits a factory its retained strip has no cameo for, after
 the strip's own entries, so a raw semantic production ordered before the cameo reconciles (or
 after it is gone) still yields its unit or ready building; frequency follows raw orders against
@@ -576,10 +592,36 @@ whole, so a selection and the order that uses it may share a batch.
   (`modifiers`: Ctrl force fire, Alt force move, Ctrl+Alt guard area, Ctrl+Shift attack move) by
   the seat's selection. The game decides whether it moves, attacks, enters, captures, harvests,
   deploys or does nothing; where it answers Select, or leaves the click to selection, the click
-  selects as `select_point` does (Shift toggles unless the answer was Select). While the seat has
-  a building or superweapon armed, a repair, sell or on-line mode, a ferry or guard-zone click,
-  Planning Mode, or the beacon mode with nothing selected, the release would be that mode's
-  click, which is a later chain: the action answers `ACTION_RESULT_NOT_SUPPORTED`.
+  selects as `select_point` does (Shift toggles unless the answer was Select). The release's
+  earlier arms come first, as `BandBox_LeftUp` takes them: an armed building takes the click
+  whatever the selection (`place_building`), and with nothing selected a selected superweapon
+  takes it (`super_weapon_target`); with a selection the superweapon stays selected and the click
+  is the selection's. While the seat has a repair, sell or on-line mode, a ferry or guard-zone
+  click, Planning Mode, or the beacon mode with nothing selected, the release would be that
+  mode's click, which is a later chain: the action answers `ACTION_RESULT_NOT_SUPPORTED`.
+- `place_building` (`ActionPlaceBuilding`, 0.21): the release while a ready building is armed
+  (`BandBox_LeftUp 0x004ABA16..0x004ABC67`). The foundation's top left is the clicked cell plus
+  the type's offset; the house's build area (`Display 0x004A8EB0`) is recomputed there, and the
+  foundation must be wholly explored by the seat (`0x004A9070`, the seat's own shroud, as a
+  player's cursor resting there latches it). Either refusal is the client's CannotDeployHere
+  (`0x004ABC76`): `ACTION_RESULT_CANNOT_PLACE`, the building stays armed. Otherwise the PLACE
+  event is sent and the placement moves to the game's retry copy: the receiver's success drops
+  it, its refusal re-arms the building. An expired product does nothing; no armed building is
+  `ACTION_RESULT_INVALID_ARGUMENT`.
+- `super_weapon_target` (`ActionSuperWeaponTarget`, 0.21): the release with nothing selected
+  while a superweapon is selected: SPECIAL_PLACE (`0x004AC20C`) at the clicked cell, for the type
+  its `Action=` names, paid two-click powers with the game's tickets. As the client reconciles
+  after every input and frame, a ticket the seat's pointer no longer holds after an admitted batch
+  or a frame is cancelled by the seat's own command at its next step. A Force Shield needs the
+  seat's pick to be a building allied with the seat (`SuperWeaponType::GetAction 0x006CEF80`),
+  else the click does nothing. The superweapon stays selected until its launch's tail drops it
+  (a Chronosphere selects its Chrono Warp). With a selection, or no superweapon selected,
+  `ACTION_RESULT_INVALID_ARGUMENT`.
+- `right_click` (`ActionRightClick`, 0.21): the right button's release with native defaults
+  (`DisplayClass::RightUp 0x004AAE47`): one armed rung (`Display::Cancel 0x004AAD30`: a ready
+  building's placement, Repair or Sell, on-line, the superweapon), then the beacon mode, VERA's
+  ferry and guard-zone clicks, else the selection's clear (the offline client's empty
+  `Select`).
 - `unit_command` (`ActionUnitCommand`): one command-table row for the seat's selected units of
   its own house at the seat's pick: the picked object for a row that takes an object (no object
   answers `ACTION_RESULT_INVALID_TARGET`), the clicked cell, clamped as the dispatch clamps it,
@@ -594,8 +636,11 @@ whole, so a selection and the order that uses it may share a batch.
 The minimap forms of `spatial_order` and `unit_command` (`on_minimap`) answer
 `ACTION_RESULT_NOT_SUPPORTED`: the radar's order click needs the radar's object pick
 (`GetObjectAtRadarPixel 0x00656750`, the dot tracker) and its keep table, which the windowed
-client still owns. Building and superweapon placement, beacons, the repair/sell/on-line clicks,
-ferry and guard-zone clicks and formation-line drags are later chains.
+client still owns, so the minimap's placement and superweapon releases are not offered either.
+Beacons, the repair/sell/on-line clicks, ferry and guard-zone clicks and formation-line drags are
+later chains. Raw `order` row 12 (`PlaceReadyBuilding`) is held to the same local refusal as
+`place_building`: outside the build area or over unexplored cells it answers
+`ACTION_RESULT_CANNOT_PLACE` and is never sent.
 
 ### Timing
 
@@ -767,7 +812,11 @@ recording (E12) is not built.
 
 Field numbers and enum values never change meaning. A later version adds fields, enum values and
 request kinds; the numbers of the kinds the RFC plans are reserved in `Request` and `Response`
-now. A server answers a kind it does not know with `Response.error`. Version 0.20 adds the RFC
+now. A server answers a kind it does not know with `Response.error`. Version 0.21 adds building
+placement and superweapon targeting ([Spatial actions](#spatial-actions)): `place_building`,
+`super_weapon_target`, `right_click`, `ObservationUI.targeting`, the routing of `spatial_order`
+to an armed building or selected superweapon, the Super click's checks on `cameo_click`, and the
+client's local placement refusal on raw row 12. Version 0.20 adds the RFC
 0002 section 11 screen spatial actions ([Spatial actions](#spatial-actions)): `select_point`,
 `select_rect`, `spatial_order`, `unit_command`, the `minimap_point` and `screen_point` forms of
 `camera_move`, and `ACTION_RESULT_STALE_CAMERA` for a stale `Action.camera_revision`.

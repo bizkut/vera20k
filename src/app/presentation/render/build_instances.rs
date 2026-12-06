@@ -1575,7 +1575,7 @@ fn build_placement_preview(
         #[cfg(feature = "phobos")]
         ghost: Vec::new(),
     };
-    let current = match_state.input.building_placement_preview.as_ref();
+    let current = match_state.input.targeting.preview();
     let cursor_in = crate::app::input::camera::cursor_over_battlefield(
         platform,
         renderer,
@@ -1585,7 +1585,10 @@ fn build_placement_preview(
     );
     let draws = crate::render::selection_overlay::placement_cell_draws(
         current,
-        match_state.input.pending_building_placement_preview(),
+        match_state
+            .input
+            .targeting
+            .pending_building_placement_preview(),
         cursor_in,
     );
     let shape = match_state
@@ -1637,7 +1640,7 @@ fn build_placement_ghost(
     if !globals.enabled || !match_state.match_presentation.show_placement_preview {
         return Vec::new();
     }
-    let Some(type_id) = match_state.input.armed_building_type() else {
+    let Some(type_id) = match_state.input.targeting.armed_building_type() else {
         return Vec::new();
     };
     let Some(object) = rules.object(type_id) else {

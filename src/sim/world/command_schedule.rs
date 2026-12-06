@@ -1122,6 +1122,18 @@ impl Simulation {
         owner: InternedId,
         rules: &RuleSet,
     ) -> Option<(crate::sim::superweapon::PaidSuperWeaponSelection, bool)> {
+        self.projected_paid_super_weapon_selection_after(owner, rules, &[])
+    }
+
+    /// [`Self::projected_paid_super_weapon_selection`] followed by `staged`,
+    /// the owner's commands issued but not yet in this queue (a headless
+    /// seat's ledger), in issue order.
+    pub fn projected_paid_super_weapon_selection_after(
+        &self,
+        owner: InternedId,
+        rules: &RuleSet,
+        staged: &[Command],
+    ) -> Option<(crate::sim::superweapon::PaidSuperWeaponSelection, bool)> {
         projected_paid_super_weapon_selection(
             self.playfield_bounds(),
             self.playfield_size_height(),
@@ -1135,6 +1147,7 @@ impl Simulation {
             &self.local_commands,
             owner,
             rules,
+            staged,
         )
     }
 }
@@ -1161,10 +1174,23 @@ pub fn projected_paid_super_weapon_selection(
     >,
     owner: InternedId,
     rules: &RuleSet,
+    staged: &[Command],
 ) -> Option<(crate::sim::superweapon::PaidSuperWeaponSelection, bool)> {
     let mut selected = super_weapons
         .paid_selection(owner)
         .map(|ticket| (ticket, false));
+    let follow =
+        |selected: &mut Option<(crate::sim::superweapon::PaidSuperWeaponSelection, bool)>,
+         payload: &Command| match *payload {
+            Command::BeginPaidSuperWeapon { selection, .. } => *selected = Some((selection, true)),
+            Command::CancelPaidSuperWeapon { selection }
+            | Command::CompletePaidSuperWeapon { selection, .. }
+                if selected.is_some_and(|(ticket, _)| ticket == selection) =>
+            {
+                *selected = None
+            }
+            _ => {}
+        };
     for command in queued_commands_with_rules(
         playfield_bounds,
         playfield_size_height,
@@ -1179,16 +1205,10 @@ pub fn projected_paid_super_weapon_selection(
     )
     .filter(|command| command.owner == owner)
     {
-        match command.payload {
-            Command::BeginPaidSuperWeapon { selection, .. } => selected = Some((selection, true)),
-            Command::CancelPaidSuperWeapon { selection }
-            | Command::CompletePaidSuperWeapon { selection, .. }
-                if selected.is_some_and(|(ticket, _)| ticket == selection) =>
-            {
-                selected = None
-            }
-            _ => {}
-        }
+        follow(&mut selected, &command.payload);
+    }
+    for payload in staged {
+        follow(&mut selected, payload);
     }
     selected
 }

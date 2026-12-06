@@ -742,6 +742,13 @@ impl SuperWeaponInstance {
         self.is_ready = value;
     }
 
+    /// A paid two-click ticket held by this source, as an executed
+    /// `BeginPaidSuperWeapon` leaves it.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_paid_selection_for_test(&mut self, selection: Option<PaidSuperWeaponSelection>) {
+        self.paid_selection = selection;
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn set_is_suspended_for_test(&mut self, value: bool) {
         self.is_suspended = value;

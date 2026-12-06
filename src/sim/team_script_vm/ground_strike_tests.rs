@@ -214,6 +214,7 @@ fn retail_soviet_tank_team_completes_its_stock_attack_script() {
                     placement_preview_for_owner_with_overlays(
                         sim,
                         rules,
+                        sim.session().current_house(),
                         "Enemy",
                         "GAPOWR",
                         rx,

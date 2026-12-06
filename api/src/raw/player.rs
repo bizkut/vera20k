@@ -587,7 +587,14 @@ mod tests {
                 let x = cx.saturating_sub(16).saturating_add(dx);
                 let y = cy.saturating_sub(16).saturating_add(dy);
                 let Some(preview) = placement_preview_for_owner_with_overlays(
-                    sim, rules, &owner, type_name, x, y, overlays,
+                    sim,
+                    rules,
+                    sim.session().current_house(),
+                    &owner,
+                    type_name,
+                    x,
+                    y,
+                    overlays,
                 ) else {
                     continue;
                 };

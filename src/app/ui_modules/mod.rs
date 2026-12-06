@@ -540,10 +540,10 @@ fn local_inputs(state: &AppState) -> LocalInputs {
             .type_handle(name)
             .map(|handle| handle.0)
     };
-    let (submits, submitted) = input.building_placement_submits();
+    let (submits, submitted) = input.targeting.building_placement_submits();
     LocalInputs {
         camera_cell: battlefield_cell(state, centre.0, centre.1),
-        placement: input.armed_building_type().and_then(type_id),
+        placement: input.targeting.armed_building_type().and_then(type_id),
         placement_submits: (submits, submitted.and_then(type_id)),
     }
 }

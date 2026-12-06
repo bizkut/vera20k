@@ -1,215 +1,18 @@
-//! The local client's selected Super (`0x008809A0`, VERA's SuperWeapon
-//! targeting mode) as the player's Supers move it, and the ChronoPlacement
-//! anims the client hides.
+//! The ChronoPlacement anims the local client hides while its selected Super
+//! (`0x008809A0`) is not the Chrono Warp.
 //!
-//! The selection's writers are the sidebar (`SelectClass::Action`), building
-//! placement (`0x004FB8A9`), `SuperClass::Launch` and the revoke/suspend
-//! pass (the Ghidra xrefs to `0x008809A0`), and DisplayClass through its own
-//! field (`+0x11B8`): the constructor and `Init_Clear` (`0x004A87D6`,
-//! `0x004A88E5`) and the right-button release (`DisplayClass::RightUp`,
-//! `0x004AAE06`). The map click that fires a Super only queues its event
-//! (`DisplayClass::BandBox_LeftUp @ 0x004AB9B0`), so the selection stays
-//! until Launch's tail. None drops it because the selected Super is not
-//! charged or not granted, so the Chrono Warp case 3 selects stays selected
-//! although retail grants it to no house.
+//! The selection itself and its writers (the sidebar's `SelectClass::Action`,
+//! building placement `0x004FB8A9`, `SuperClass::Launch`'s tails, the
+//! revoke/suspend pass and DisplayClass's own field `+0x11B8`) are the seat
+//! interface's ([`crate::sim::seat_targeting::SeatTargeting`]). The map click
+//! that fires a Super only queues its event (`DisplayClass::BandBox_LeftUp @
+//! 0x004AB9B0`), so the selection stays until Launch's tail.
 
 use std::collections::BTreeSet;
 
-use crate::app::types::TargetingMode;
 use crate::audio::events::{GameSoundEvent, SoundEventQueue};
-use crate::rules::ruleset::RuleSet;
-use crate::rules::superweapon_type::SuperWeaponKind;
 use crate::sim::anim_class::AnimId;
-use crate::sim::world::{SimSoundEvent, Simulation};
-
-/// The `[SuperWeaponTypes]` entry Launch case 3 selects for the player's next
-/// click (`0x006CC46E`, the literal index 4: retail ChronoWarpSpecial).
-fn chrono_warp_selection(rules: &RuleSet) -> Option<&str> {
-    rules
-        .super_weapon_order
-        .get(crate::sim::superweapon::CHRONO_WARP_SELECTION_INDEX)
-        .map(String::as_str)
-}
-
-/// Whether the local selection is the Chrono Warp (`0x008809A0 == 4`). The
-/// Ares hook 6CBCDE (10035870), when the Rules were read the Ares way
-/// (`RuleSet::ares_form`), asks instead whether the selected type's `Type=`
-/// is ChronoWarp.
-pub(crate) fn chrono_warp_selected(targeting: Option<&TargetingMode>, rules: &RuleSet) -> bool {
-    let selected = targeting.and_then(TargetingMode::as_super_weapon);
-    if rules.ares_form() {
-        selected.is_some_and(|name| {
-            rules
-                .super_weapon(name)
-                .is_some_and(|sw| sw.kind == SuperWeaponKind::ChronoWarp)
-        })
-    } else {
-        selected.is_some_and(|name| {
-            chrono_warp_selection(rules).is_some_and(|warp| warp.eq_ignore_ascii_case(name))
-                || rules.super_weapon(name).is_some_and(|warp| {
-                    warp.kind == SuperWeaponKind::ChronoWarp
-                        && crate::sim::superweapon::paid_pair_source(rules, warp).is_some()
-                })
-        })
-    }
-}
-
-/// The selection writes of the local player's Supers: Launch case 3 selects
-/// the Chrono Warp (`0x006CC46E`), every other case clears the selection on
-/// its player's tail (`0x006CDE16`, `0x006CD04F`, `0x006CCD9A`, `0x006CCD1C`,
-/// `0x006CD50F` for both paradrops, `0x006CCE41`, `0x006CD6F8`,
-/// `0x006CDA53`, `0x006CD2CB`, `0x006CD7D3`), and the revoke/suspend pass
-/// clears it when the selected Super's hold changes or it is lost
-/// (`HouseClass @ 0x0050AF10`, `0x0050B181..0x0050B190`). Other houses'
-/// Supers leave it alone. The stock nuclear tail also runs without a silo.
-pub(super) fn follow_selection_writes(
-    targeting: &mut Option<TargetingMode>,
-    events: &[SimSoundEvent],
-    sim: &Simulation,
-    rules: &RuleSet,
-    local_owner_name: Option<&str>,
-) {
-    let ares = rules.ares_form();
-    for event in events {
-        let (SimSoundEvent::SuperWeaponLaunched { owner, sw_type, .. }
-        | SimSoundEvent::NuclearLaunchFinished { owner, sw_type }
-        | SimSoundEvent::SuperWeaponStatusChanged { owner, sw_type }) = event
-        else {
-            continue;
-        };
-        if !local_owner_name
-            .is_some_and(|local| local.eq_ignore_ascii_case(sim.interner().resolve(*owner)))
-        {
-            continue;
-        }
-        let selected = targeting.as_ref().and_then(TargetingMode::as_super_weapon);
-        // 6CDCC3 / 6CDE16 writes -1 for any selected Super. Ares can resume
-        // this stock tail after its nuclear handler refuses (100355FE).
-        if matches!(event, SimSoundEvent::NuclearLaunchFinished { .. }) {
-            if selected.is_some() {
-                *targeting = None;
-            }
-            continue;
-        }
-        if let SimSoundEvent::SuperWeaponStatusChanged { .. } = event {
-            // An old cancel/hold can precede a new Begin in one slow-frame
-            // batch. The saved current ticket wins over that transient event;
-            // do not clear the newly selected destination of the same type.
-            if sim
-                .paid_super_weapon_selection(*owner)
-                .is_some_and(|selection| selection.destination == *sw_type)
-            {
-                continue;
-            }
-            if selected
-                .is_some_and(|name| name.eq_ignore_ascii_case(sim.interner().resolve(*sw_type)))
-            {
-                *targeting = None;
-            }
-            continue;
-        }
-        if sim
-            .next_paid_super_weapon_selection(rules, *owner, *sw_type)
-            .is_some()
-        {
-            // Extension source selection is saved and may have been cancelled
-            // later in this same command batch. Never revive that old event.
-            if let Some(selection) = sim
-                .paid_super_weapon_selection(*owner)
-                .filter(|selection| selection.source == *sw_type)
-                && selected
-                    .is_some_and(|name| name.eq_ignore_ascii_case(sim.interner().resolve(*sw_type)))
-            {
-                *targeting = Some(TargetingMode::SuperWeapon(
-                    sim.interner().resolve(selection.destination).to_owned(),
-                ));
-            }
-            continue;
-        }
-        // When the Rules were read the Ares way (`RuleSet::ares_form`),
-        // Ares (SWTypeExt::Launch 10033201) clears a redirected Nuke's,
-        // Dominator's or Genetic Mutator's selection only when it is the
-        // fired type.
-        if ares
-            && rules
-                .super_weapon(sim.interner().resolve(*sw_type))
-                .is_some_and(|sw| {
-                    matches!(
-                        sw.kind,
-                        SuperWeaponKind::MultiMissile
-                            | SuperWeaponKind::PsychicDominator
-                            | SuperWeaponKind::GeneticConverter
-                    )
-                })
-        {
-            if selected
-                .is_some_and(|name| name.eq_ignore_ascii_case(sim.interner().resolve(*sw_type)))
-            {
-                *targeting = None;
-            }
-            continue;
-        }
-        match rules
-            .super_weapon(sim.interner().resolve(*sw_type))
-            .map(|sw| {
-                if ares {
-                    sw.kind.ares_handler_kind()
-                } else {
-                    sw.kind
-                }
-            }) {
-            Some(
-                SuperWeaponKind::GenericWarhead
-                | SuperWeaponKind::UnitDelivery
-                | SuperWeaponKind::HunterSeeker
-                | SuperWeaponKind::Protect
-                | SuperWeaponKind::Battery
-                | SuperWeaponKind::SonarPulse
-                | SuperWeaponKind::EMPulse
-                | SuperWeaponKind::Firestorm
-                | SuperWeaponKind::DropPod,
-            ) if ares => {
-                // Ares new-type cleanup only clears the fired selection:
-                // an automatic launch must not disarm a different SW.
-                if selected
-                    .is_some_and(|name| name.eq_ignore_ascii_case(sim.interner().resolve(*sw_type)))
-                {
-                    *targeting = None;
-                }
-            }
-            Some(SuperWeaponKind::ChronoSphere) => {
-                // SW_ChronoSphere::Activate (1006ED30) selects its own warp.
-                let warp = if ares {
-                    rules
-                        .super_weapon(sim.interner().resolve(*sw_type))
-                        .and_then(|sphere| {
-                            crate::sim::superweapon::ares_chrono_warp_for(rules, sphere)
-                        })
-                } else {
-                    chrono_warp_selection(rules)
-                };
-                *targeting = warp.map(|name| TargetingMode::SuperWeapon(name.to_string()));
-            }
-            Some(
-                SuperWeaponKind::IronCurtain
-                | SuperWeaponKind::LightningStorm
-                | SuperWeaponKind::ChronoWarp
-                | SuperWeaponKind::ParaDrop
-                | SuperWeaponKind::AmerParaDrop
-                | SuperWeaponKind::PsychicDominator
-                | SuperWeaponKind::SpyPlane
-                | SuperWeaponKind::GeneticConverter
-                | SuperWeaponKind::ForceShield
-                | SuperWeaponKind::PsychicReveal
-                // Firestorm 2.0 SuperClass::Place case 3 (0x60BE8D).
-                | SuperWeaponKind::IonCannon,
-            ) if selected.is_some() => {
-                *targeting = None;
-            }
-            _ => {}
-        }
-    }
-}
+use crate::sim::world::Simulation;
 
 /// The client's hiding of a Super's ChronoPlacement anim: case 3 hides
 /// another house's at once and hard-stops its sound (`0x006CC485..
@@ -251,9 +54,29 @@ pub(super) fn hide_placement_anims(
 #[cfg(all(test, tests_app_match))]
 mod tests {
     use super::*;
+    use crate::rules::ruleset::RuleSet;
+    use crate::sim::seat_targeting::{SeatTargeting, TargetingMode, chrono_warp_selected};
     use crate::sim::superweapon::chronosphere_tests::{
         SOURCE, charge_chronosphere, click, retail_world, step,
     };
+    use crate::sim::world::SimSoundEvent;
+
+    /// The selection writes of `local`'s Supers through the seat interface's
+    /// owner ([`SeatTargeting::follow_super_weapon_events`]).
+    fn follow_selection_writes(
+        targeting: &mut Option<TargetingMode>,
+        events: &[SimSoundEvent],
+        sim: &Simulation,
+        rules: &RuleSet,
+        local: Option<&str>,
+    ) {
+        let Some(house) = local.and_then(|name| sim.interner().get(name)) else {
+            return;
+        };
+        let mut owner = SeatTargeting::restored(targeting.take());
+        owner.follow_super_weapon_events(events, sim, rules, house);
+        *targeting = owner.mode().cloned();
+    }
 
     fn warp_selected() -> Option<TargetingMode> {
         Some(TargetingMode::SuperWeapon("ChronoWarpSpecial".to_string()))
@@ -312,12 +135,12 @@ mod tests {
         // A building placement is not a Super selection: case 4 keeps it.
         // Supplied input prior only; this test does not construct a factory.
         let mut input = crate::app::input::state::MatchInputState::new(Default::default());
-        assert!(input.begin_building_placement(
+        assert!(input.targeting.begin_building_placement(
             "GAPOWR",
             7,
             crate::sim::intern::InternedId::from_index(0)
         ));
-        let mut placing = input.targeting_mode;
+        let mut placing = input.targeting.mode().cloned();
         follow_selection_writes(
             &mut placing,
             &[launched(local, warp)],

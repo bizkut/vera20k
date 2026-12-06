@@ -109,8 +109,8 @@ impl MapBuildingPlacementObservation {
         input: &crate::app::input::state::MatchInputState,
         interner: &crate::sim::intern::StringInterner,
     ) -> Self {
-        let view = input.building_placement_view();
-        let target = |target: &crate::app::input::state::BuildingPlacementTarget| {
+        let view = input.targeting.building_placement_view();
+        let target = |target: &crate::sim::seat_targeting::BuildingPlacementTarget| {
             MapBuildingPlacementTargetObservation {
                 type_id: target.type_id().to_owned(),
                 product_id: target.product_id(),
@@ -120,7 +120,7 @@ impl MapBuildingPlacementObservation {
         Self {
             current: view.current.map(target),
             saved_retry: view.saved_retry.map(target),
-            current_preview: input.building_placement_preview.as_ref().map(|preview| {
+            current_preview: input.targeting.preview().map(|preview| {
                 MapPlacementPreviewObservation {
                     origin: [preview.rx, preview.ry],
                     foundation: [preview.width, preview.height],
@@ -216,7 +216,7 @@ impl MapLocalInputObservation {
         match_state: &MatchState,
         sim: &crate::sim::world::Simulation,
     ) -> Self {
-        use crate::app::types::TargetingMode;
+        use crate::sim::seat_targeting::TargetingMode;
         let input = &match_state.input;
         let gadgets = &match_state.match_presentation.sidebar_gadget_state;
         let main_rng = sim.rng_views().main;
@@ -226,7 +226,7 @@ impl MapLocalInputObservation {
             follow_target: input.follow_target,
             repair_mode: gadgets.repair_mode_on,
             sell_mode: gadgets.sell_mode_on,
-            targeting: input.targeting_mode.as_ref().map(|mode| {
+            targeting: input.targeting.mode().map(|mode| {
                 let (kind, type_id) = match mode {
                     TargetingMode::BuildingPlacement(target) => {
                         ("building_placement", target.type_id())

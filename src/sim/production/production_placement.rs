@@ -47,9 +47,14 @@ use crate::sim::world::gated::LifecycleTestEvents;
 use crate::sim::world::owner_is_human;
 use crate::sim::world::terrain_cell_level;
 
+/// The cursor's placement preview for `owner`'s `type_id` with its foundation's
+/// top left at (`rx`, `ry`), as `viewer` sees it: the per-cell shroud test
+/// (`0x0047ED33..0x0047ED79`) and the rectangle visibility (`0x004A9070`) are
+/// the viewer's own (native PlayerPtr's; a seat names its house).
 pub fn placement_preview_for_owner_with_overlays(
     sim: &Simulation,
     rules: &RuleSet,
+    viewer: Option<InternedId>,
     owner: &str,
     type_id: &str,
     rx: u16,
@@ -104,7 +109,7 @@ pub fn placement_preview_for_owner_with_overlays(
     let mut cells = Vec::with_capacity(usize::from(width) * usize::from(height));
     //4A9070 is a separate rectangle visibility query using declared width
     //and height. It cannot reuse just the sparse active marker cells.
-    let all_unshrouded = sim.session.current_house().is_none_or(|viewer| {
+    let all_unshrouded = viewer.is_none_or(|viewer| {
         native_cells.as_ref().is_none_or(|query| {
             (0..width).all(|dx| {
                 (0..height).all(|dy| {
@@ -128,7 +133,7 @@ pub fn placement_preview_for_owner_with_overlays(
             // vision owner handles odd levels and the retained Dummy.
             // A headless evaluation with no current viewer enrolls no
             // client visibility; active local gameplay always has one.
-            let unshrouded = sim.session.current_house().is_none_or(|viewer| {
+            let unshrouded = viewer.is_none_or(|viewer| {
                 !crate::sim::vision::cell_is_shrouded(&sim.fog, query, viewer, (cx, cy))
             });
             let upgrade = obj.building_upgrade().host().is_some();
@@ -192,8 +197,7 @@ pub fn placement_preview_for_owner_with_overlays(
     // Display4A9070/4A94DA publishes visibility independently of proximity;
     // local LeftUp4ABAB2 refuses a shrouded ordinary foundation. ToTile's
     // resolved pointer (+E58) alone bypasses that visibility refusal.
-    let local_owner =
-        sim.session.current_house().is_some() && sim.session.current_house() == owner_id;
+    let local_owner = viewer.is_some() && viewer == owner_id;
     let replaces_tile = sim
         .map
         .resolved_terrain

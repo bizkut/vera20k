@@ -126,7 +126,7 @@ fn frame(runtime: &mut SimRuntime, input: &mut MatchInputState, payloads: Vec<Co
         .unwrap();
     assert!(output.tick.frame_committed);
     for fact in &output.lifecycle_outputs {
-        input.apply_lifecycle_output(fact, Some(owner));
+        input.targeting.apply_lifecycle_output(fact, Some(owner));
     }
     reconcile_selection_order_for_sim(
         input,

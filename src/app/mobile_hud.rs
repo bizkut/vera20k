@@ -428,12 +428,12 @@ fn apply(state: &mut AppState, command: Command) {
         Command::Repair => sidebar(state, SidebarAction::ToggleRepairMode),
         Command::Sell => sidebar(state, SidebarAction::ToggleSellMode),
         Command::Confirm => {
-            if state.match_state.input.targeting_mode.is_some() {
+            if state.match_state.input.targeting.mode().is_some() {
                 click(state, winit::event::MouseButton::Left);
             }
         }
         Command::CancelAim => {
-            if state.match_state.input.targeting_mode.is_some() {
+            if state.match_state.input.targeting.mode().is_some() {
                 click(state, winit::event::MouseButton::Right);
             }
         }
@@ -664,7 +664,7 @@ fn keep_modes(state: &mut AppState) {
         Some(OrderLock::ForceFire) => input.touch_force_fire = true,
         None => {}
     }
-    let aiming = input.targeting_mode.is_some();
+    let aiming = input.targeting.mode().is_some();
     if aiming && !hud(|hud| hud.aiming) {
         let (x, y, w, h) = crate::app::input::camera::tactical_viewport_px(
             &state.platform,
@@ -691,7 +691,7 @@ pub(crate) fn aim_touch(
     } else {
         active()
     };
-    if accepts_touch && state.match_state.input.targeting_mode.is_some() {
+    if accepts_touch && state.match_state.input.targeting.mode().is_some() {
         for event in &mut output.events {
             if matches!(event, Some(winit::event::WindowEvent::MouseInput { .. })) {
                 *event = None;
@@ -775,7 +775,7 @@ fn poll_long_press(state: &mut AppState) {
 /// A long press: the object under it gets an info card (true); on empty
 /// ground the caller draws the select box (false). Aiming, it does nothing.
 pub(crate) fn long_press(state: &mut AppState) -> bool {
-    if state.match_state.input.targeting_mode.is_some() {
+    if state.match_state.input.targeting.mode().is_some() {
         return true;
     }
     match object_under_cursor(state) {
@@ -889,9 +889,9 @@ fn snapshot(state: &mut AppState) -> Value {
     let presentation = &match_state.match_presentation;
     let csf = state.process_assets.csf.as_ref();
 
-    let aim = input.targeting_mode.as_ref().map(|mode| match mode {
-        crate::app::types::TargetingMode::BuildingPlacement(_) => "building",
-        crate::app::types::TargetingMode::SuperWeapon(_) => "super",
+    let aim = input.targeting.mode().map(|mode| match mode {
+        crate::sim::seat_targeting::TargetingMode::BuildingPlacement(_) => "building",
+        crate::sim::seat_targeting::TargetingMode::SuperWeapon(_) => "super",
     });
     let lock = hud(|hud| hud.lock).map(|lock| match lock {
         OrderLock::AttackMove => "attackMove",
@@ -1079,20 +1079,14 @@ fn strip_items(state: &mut AppState) -> (Vec<Value>, Vec<Value>) {
     let Some(view) = presentation.sidebar_projection.view() else {
         return Default::default();
     };
-    let armed = match_state
-        .input
-        .targeting_mode
-        .as_ref()
-        .map(|mode| match mode {
-            crate::app::types::TargetingMode::BuildingPlacement(section) => {
-                crate::ui::sidebar::ArmedSidebarEntry::BuildingPlacement(
-                    section.type_id().to_string(),
-                )
-            }
-            crate::app::types::TargetingMode::SuperWeapon(section) => {
-                crate::ui::sidebar::ArmedSidebarEntry::SuperWeapon(section.clone())
-            }
-        });
+    let armed = match_state.input.targeting.mode().map(|mode| match mode {
+        crate::sim::seat_targeting::TargetingMode::BuildingPlacement(section) => {
+            crate::ui::sidebar::ArmedSidebarEntry::BuildingPlacement(section.type_id().to_string())
+        }
+        crate::sim::seat_targeting::TargetingMode::SuperWeapon(section) => {
+            crate::ui::sidebar::ArmedSidebarEntry::SuperWeapon(section.clone())
+        }
+    });
     let strips = presentation.sidebar_projection.model.cameo_strips();
     let mut scratch = view.clone();
     scratch.items = SidebarTab::all()

@@ -328,6 +328,11 @@ struct SeatBook {
     /// Factory links, prediction gates and ready buildings. Interface state,
     /// never the shared simulation's and never hashed.
     sidebar: vera20k_core::sim::seat_sidebar::SeatSidebar,
+    /// The seat's armed tactical pointer: a ready building waiting to be
+    /// placed or the selected superweapon, with the placement transaction
+    /// (`sim::seat_targeting`). Interface state, never hashed or exchanged,
+    /// cloned by a quick save.
+    targeting: vera20k_core::sim::seat_targeting::SeatTargeting,
     /// The seat's radar-event array (RFC 0002 section 10): the per-viewer
     /// `CreateRadarEvent` owner. Presentation state, never hashed, never
     /// exchanged, cloned by a quick save.
@@ -2106,6 +2111,7 @@ impl Session {
                 &mut book.planning,
                 &reservation,
                 &mut book.sidebar,
+                &mut book.targeting,
                 &mut book.camera,
                 &mut book.input_modes,
                 &mut book.formation_locks,
@@ -2161,6 +2167,7 @@ impl Session {
                 let seat = &mut game.seats[index];
                 seat.book.score.admitted(checked.len(), game_loop);
                 seat.book.ledger.stage(checked, game_loop, recording);
+                reconcile_paid_pointer(&game.scenario, seat);
             }
         } else {
             if let Some((position, code, details)) = refused {
@@ -3566,10 +3573,11 @@ impl Game {
             && let (Some(index), Reader::Seat(_)) = (view, reader)
         {
             let seat = &mut self.seats[index];
-            let armed = seat.book.sidebar.armed().and_then(|id| match id {
-                vera20k_core::sim::seat_sidebar::CameoId::Object(id) => Some(id),
-                vera20k_core::sim::seat_sidebar::CameoId::SuperWeapon(_) => None,
-            });
+            let armed = seat
+                .book
+                .targeting
+                .armed_building_type()
+                .and_then(|name| self.scenario.sim().interner().get(name));
             let (camera, cache) = (&seat.book.camera, &mut seat.book.spatial_cache);
             let setup = seat.book.spatial;
             let gate = raw::seat_view(&self.scenario, reader);
@@ -3964,6 +3972,7 @@ fn sidebar_ui(scenario: &HeadlessScenario, seat: &Seat) -> Option<proto::Observa
         rules,
         seat.house,
         vera20k_core::sim::seat_sidebar::DEFAULT_VISIBLE_ROWS,
+        &seat.book.targeting,
     )?;
     let active = observed.active_tab.tab_index();
     let strips = observed
@@ -3999,6 +4008,20 @@ fn sidebar_ui(scenario: &HeadlessScenario, seat: &Seat) -> Option<proto::Observa
             scroll_row: observed.scroll_rows[active] as u32,
             max_scroll_rows: observed.max_scroll_rows[active] as u32,
             strips,
+        }),
+        targeting: Some(proto::TargetingPanel {
+            placement_type: seat
+                .book
+                .targeting
+                .armed_building_type()
+                .unwrap_or_default()
+                .to_owned(),
+            super_weapon_type: seat
+                .book
+                .targeting
+                .armed_super_weapon_type()
+                .unwrap_or_default()
+                .to_owned(),
         }),
     })
 }
@@ -4046,6 +4069,25 @@ fn pending_control_groups(commands: &[CommandEnvelope]) -> Vec<(usize, Vec<u64>)
         .collect()
 }
 
+/// The windowed client's `reconcile_paid_super_weapon_cursor` for an API
+/// seat, after a batch is staged and after each frame its own Super pointer
+/// followed: a paid two-click ticket the seat's pointer no longer holds is
+/// cancelled by the seat's own command (the ticket is its house's), projected
+/// past the commands the seat issued that the game has not executed, so a
+/// batch's own Begin counts and a sent cancellation is not repeated. Replay
+/// playback issues nothing.
+fn reconcile_paid_pointer(scenario: &HeadlessScenario, seat: &mut Seat) {
+    let staged = seat.book.ledger.unexecuted_paid_super_weapon_commands();
+    if let Some(cancel) = seat.book.targeting.paid_cursor_cancellation(
+        scenario.sim(),
+        &scenario.runtime.resources.rules,
+        seat.house,
+        &staged,
+    ) {
+        seat.book.ledger.stage_interface_command(cancel);
+    }
+}
+
 /// Keep one frame's events, alerts and score for `seat`, from the outbox the
 /// frame produced once for every seat.
 fn keep_seat_frame(
@@ -4070,10 +4112,27 @@ fn keep_seat_frame(
     let events = raw::events::frame_events(&mut book.events, scenario, player_id, outbox, reached);
     // The seat's own sidebar follows the frame's House and Sidebar facts.
     let sidebar_house = seat.house;
-    let ares = scenario.runtime.resources.rules.ares();
+    let rules = &scenario.runtime.resources.rules;
+    let ares = rules.ares();
+    // The seat's selected Super follows its launches' tails, then its
+    // placement follows the receiver's facts, in the windowed client's order
+    // (`app::match_runtime::sim_tick`).
+    book.targeting.follow_super_weapon_events(
+        &output.sound_events,
+        scenario.sim(),
+        rules,
+        sidebar_house,
+    );
     for fact in &output.lifecycle_outputs {
-        book.sidebar
-            .apply_lifecycle_output(fact, Some(sidebar_house), ares);
+        if let Some(cursor_clear) =
+            book.sidebar
+                .apply_lifecycle_output(fact, Some(sidebar_house), ares)
+        {
+            book.targeting
+                .apply_lifecycle_output(&cursor_clear, Some(sidebar_house));
+        }
+        book.targeting
+            .apply_lifecycle_output(fact, Some(sidebar_house));
     }
     // One Sidebar Action per simulation frame moves one queued scroll row,
     // exactly as the windowed client's strip AI does.
@@ -4240,6 +4299,7 @@ fn advance_offline(game: &mut Game, frames: u64) -> Result<u64, String> {
             errors,
             reached,
         );
+        reconcile_paid_pointer(&game.scenario, seat);
         game.end = game.ended();
         for type_id in cleared.drain(..) {
             game.seats[0].book.sidebar.clear_production_request(type_id);
@@ -4357,6 +4417,11 @@ fn advance_lockstep(game: &mut Game, frames: u64) -> Result<u64, String> {
                 errors,
                 reached,
             );
+            // A detached seat sends nothing, as a disconnected client: its
+            // ticket is reconciled once it rejoins and steps again.
+            if !seat.detached {
+                reconcile_paid_pointer(&game.scenario, seat);
+            }
         }
         game.end = game.ended();
     }
@@ -6601,6 +6666,198 @@ mod tests {
         });
     }
 
+    /// RFC 0002 section 11, `PlaceBuilding` and the right button: a ready
+    /// cameo arms the seat's placement; a release outside the build area is
+    /// the client's CannotDeployHere (CANNOT_PLACE, still armed); the right
+    /// button disarms; the release where the seat may build sends PLACE, and
+    /// the building stands.
+    #[test]
+    #[ignore = "requires the retail install: builds a power plant on a stock map"]
+    fn a_seat_places_its_ready_building_with_a_screen_click() {
+        use proto::debug_command::Command;
+        use vera20k_core::sim::seat_spatial::SpatialProjection;
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            let seat = start(&mut session, 3);
+            step(&mut session, 1);
+            let mcv = mcv(&mut session);
+            deploy(&mut session, mcv);
+            step(&mut session, 120);
+            let instant = request::Request::Debug(proto::RequestDebug {
+                debug: vec![proto::DebugCommand {
+                    command: Some(Command::InstantBuild(proto::DebugHouseSwitch {
+                        player_id: seat,
+                        on: true,
+                    })),
+                }],
+            });
+            send(&mut session, true, instant);
+            let act = |session: &mut Session, action: proto::action::Action| {
+                let request = request::Request::Action(proto::RequestAction {
+                    actions: vec![proto::Action {
+                        action_id: 1,
+                        camera_revision: 0,
+                        action: Some(action),
+                    }],
+                });
+                match send(session, false, request).response {
+                    Some(response::Response::Action(answer)) => answer.result[0].code(),
+                    other => panic!("action was answered with {other:?}"),
+                }
+            };
+            let queued = ["GAPOWR", "NAPOWR"].into_iter().find(|kind| {
+                act(
+                    &mut session,
+                    proto::action::Action::Order(proto::ActionRawOrder {
+                        command: 9,
+                        value: Some(proto::action_raw_order::Value::Type((*kind).into())),
+                        ..Default::default()
+                    }),
+                ) == proto::ActionResultCode::ActionResultSuccess
+            });
+            let kind = queued.expect("the seat builds a power plant").to_owned();
+            let ui = |session: &mut Session| {
+                observe(session)
+                    .observation
+                    .and_then(|observation| observation.ui)
+                    .expect("the seat's panels")
+            };
+            let mut cameo = None;
+            for _ in 0..60 {
+                step(&mut session, 5);
+                let panel = ui(&mut session).sidebar.expect("the sidebar");
+                cameo = panel.strips.iter().find_map(|strip| {
+                    strip
+                        .cameos
+                        .iter()
+                        .position(|cameo| cameo.r#type == kind && cameo.ready)
+                        .map(|index| (strip.tab, index as u32))
+                });
+                if cameo.is_some() {
+                    break;
+                }
+            }
+            let (tab, index) = cameo.expect("the power plant becomes ready");
+            let arm = proto::action::Action::CameoClick(proto::ActionCameoClick {
+                tab,
+                index,
+                button: proto::CameoButton::Left as i32,
+            });
+            let armed_type = |session: &mut Session| {
+                ui(session)
+                    .targeting
+                    .expect("the targeting panel")
+                    .placement_type
+            };
+            assert_eq!(
+                act(&mut session, arm.clone()),
+                proto::ActionResultCode::ActionResultSuccess
+            );
+            assert_eq!(armed_type(&mut session), kind);
+
+            // The seat's screen bins: the first whose foundation the seat may
+            // place, and the first outside its build area.
+            let (inside, outside) = {
+                let game = session.game.as_ref().expect("a match");
+                let book = &game.seats[0].book;
+                let sim = game.scenario.sim();
+                let rules = &game.scenario.runtime.resources.rules;
+                let house = game.seats[0].house;
+                let object = rules.object(&kind).expect("the power plant's type");
+                let projection = SpatialProjection::new(book.spatial, &book.camera);
+                let (width, height) = book.spatial.screen();
+                let mut inside = None;
+                let mut outside = None;
+                for y in 0..height {
+                    for x in 0..width {
+                        let Some(world) = projection.screen_bin_world_sample(y, x) else {
+                            continue;
+                        };
+                        let cell = vera20k_core::sim::seat_pick::world_point_to_cell(
+                            world.0,
+                            world.1,
+                            sim.resolved_terrain().map(|terrain| {
+                                terrain as &dyn vera20k_core::map::terrain::TacticalCellLookup
+                            }),
+                        );
+                        let origin = object.foundation.placement_origin_at_cursor(cell);
+                        let preview = vera20k_core::sim::production::placement_preview_for_owner_with_overlays(
+                            sim,
+                            rules,
+                            Some(house),
+                            sim.interner().resolve(house),
+                            &kind,
+                            origin.0,
+                            origin.1,
+                            Some(rules.overlay_registry()),
+                        )
+                        .expect("a preview");
+                        let point = proto::SpatialPoint { x, y };
+                        if preview.valid && preview.in_build_area && preview.foundation_visible {
+                            inside.get_or_insert(point);
+                        } else if !preview.in_build_area && preview.foundation_visible {
+                            outside.get_or_insert(point);
+                        }
+                    }
+                }
+                (
+                    inside.expect("a bin where the seat may build"),
+                    outside.expect("an explored bin outside the build area"),
+                )
+            };
+            assert_eq!(
+                act(
+                    &mut session,
+                    proto::action::Action::PlaceBuilding(proto::ActionPlaceBuilding {
+                        point: Some(outside),
+                    })
+                ),
+                proto::ActionResultCode::ActionResultCannotPlace
+            );
+            assert_eq!(
+                armed_type(&mut session),
+                kind,
+                "a refused click stays armed"
+            );
+            assert_eq!(
+                act(
+                    &mut session,
+                    proto::action::Action::RightClick(proto::ActionRightClick {})
+                ),
+                proto::ActionResultCode::ActionResultSuccess
+            );
+            assert_eq!(armed_type(&mut session), "", "the right button disarms");
+            assert_eq!(
+                act(&mut session, arm),
+                proto::ActionResultCode::ActionResultSuccess
+            );
+            // The release the seat would send for any click: `Order` routes it
+            // to the armed placement whatever the selection.
+            assert_eq!(
+                act(
+                    &mut session,
+                    proto::action::Action::SpatialOrder(proto::ActionSpatialOrder {
+                        point: Some(inside),
+                        ..Default::default()
+                    })
+                ),
+                proto::ActionResultCode::ActionResultSuccess
+            );
+            assert_eq!(armed_type(&mut session), "", "the click disarms");
+            step(&mut session, 5);
+            let raw = observe(&mut session).observation.unwrap().raw_data.unwrap();
+            assert!(
+                raw.units.iter().any(|unit| unit.unit_type == kind),
+                "the power plant stands"
+            );
+            assert_eq!(
+                armed_type(&mut session),
+                "",
+                "a placed building stays disarmed"
+            );
+        });
+    }
+
     // --- lockstep seats (RFC 0002 E2 and the decision barrier) -------------
 
     const SEAT_A: ConnId = 2;
@@ -7376,6 +7633,119 @@ mod tests {
             assert!(
                 gapowr.building || gapowr.held || gapowr.ready || gapowr.progress > 0.0,
                 "the seat's Factory link feeds the cameo's live state"
+            );
+        });
+    }
+
+    /// The retail Chronosphere pair as a paid two-click ticket for `house`.
+    fn paid_chrono_ticket(
+        scenario: &HeadlessScenario,
+    ) -> vera20k_core::sim::superweapon::PaidSuperWeaponSelection {
+        let interner = scenario.sim().interner();
+        vera20k_core::sim::superweapon::PaidSuperWeaponSelection {
+            source: interner
+                .get("ChronoSphereSpecial")
+                .expect("retail's Chronosphere"),
+            destination: interner
+                .get("ChronoWarpSpecial")
+                .expect("retail's Chrono Warp"),
+            sequence: 1,
+        }
+    }
+
+    /// The client reconciles its paid Super pointer after every frame
+    /// (`reconcile_paid_super_weapon_cursor` in `sim_tick`), not only after
+    /// its own input: a ticket the seat's pointer no longer holds after a
+    /// frame (`follow_super_weapon_events` dropped it, a NuclearLaunchFinished
+    /// say) is cancelled by the seat's own command, once.
+    #[test]
+    #[ignore = "requires the retail install: a stock map"]
+    fn a_frame_cancels_the_paid_ticket_the_seats_pointer_dropped() {
+        use vera20k_core::sim::command::Command;
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            start(&mut session, 3);
+            step(&mut session, 1);
+            let ticket = {
+                let game = session.game.as_mut().expect("a match");
+                let ticket = paid_chrono_ticket(&game.scenario);
+                let house = game.seats[0].house;
+                let mut instance = vera20k_core::sim::superweapon::SuperWeaponInstance::new(
+                    ticket.source,
+                    house,
+                    0,
+                );
+                instance.set_paid_selection_for_test(Some(ticket));
+                game.scenario
+                    .runtime
+                    .simulation
+                    .super_weapons_mut_for_test()
+                    .entry(house)
+                    .or_default()
+                    .insert(ticket.source, instance);
+                assert_eq!(game.seats[0].book.targeting.armed_super_weapon_type(), None);
+                ticket
+            };
+            step(&mut session, 1);
+            let ledger = &session.game.as_ref().expect("a match").seats[0].book.ledger;
+            assert_eq!(
+                ledger.unexecuted_paid_super_weapon_commands(),
+                vec![Command::CancelPaidSuperWeapon { selection: ticket }],
+                "the frame's reconcile stages the seat's cancellation"
+            );
+        });
+    }
+
+    /// A batch's own Begin counts: the reconcile after a batch projects past
+    /// the commands the seat issued but the game has not executed, so a
+    /// Begin followed by a right click in one batch is cancelled, and a
+    /// staged cancellation is not repeated.
+    #[test]
+    #[ignore = "requires the retail install: a stock map"]
+    fn a_batch_cancels_its_own_begin_its_pointer_dropped() {
+        use vera20k_core::sim::command::Command;
+        on_game_stack(|| {
+            let scenario = crate::raw::fixture::alamo();
+            let house = *scenario.sim().houses().order().first().expect("a house");
+            let ticket = paid_chrono_ticket(&scenario);
+            let mut seat = Seat {
+                token: String::new(),
+                house,
+                player_id: 0,
+                connection: None,
+                detached: false,
+                pledge: None,
+                step_answer: None,
+                book: SeatBook::default(),
+            };
+            let begin = Command::BeginPaidSuperWeapon {
+                selection: ticket,
+                target_rx: 40,
+                target_ry: 40,
+            };
+            seat.book.ledger.stage(
+                vec![raw::act::CheckedAction {
+                    action: proto::Action::default(),
+                    units: Vec::new(),
+                    commands: vec![begin.clone()],
+                    no_commands_ok: false,
+                    selection_command: None,
+                }],
+                0,
+                false,
+            );
+            // The batch's right click dropped the pointer: it holds nothing.
+            reconcile_paid_pointer(&scenario, &mut seat);
+            let cancel = Command::CancelPaidSuperWeapon { selection: ticket };
+            assert_eq!(
+                seat.book.ledger.unexecuted_paid_super_weapon_commands(),
+                vec![begin.clone(), cancel.clone()]
+            );
+            reconcile_paid_pointer(&scenario, &mut seat);
+            assert_eq!(
+                seat.book.ledger.unexecuted_paid_super_weapon_commands(),
+                vec![begin, cancel],
+                "a staged cancellation is not repeated"
             );
         });
     }

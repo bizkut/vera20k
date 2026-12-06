@@ -233,7 +233,7 @@ def test_queue_production_executes(seat_match):
     assert executed.game_loop > 0
 
 
-def test_a_refused_placement_is_reported_at_execution(seat_match):
+def test_a_placement_outside_the_build_area_is_refused_at_issue(seat_match):
     controller, seat = seat_match
     observation = controller.observe().observation
     mcv = _own_type(observation, seat, 'AMCV')
@@ -242,24 +242,13 @@ def test_a_refused_placement_is_reported_at_execution(seat_match):
     response = controller.act([remote_controller.raw_order(
         'PlaceReadyBuilding', type='GAPOWR', cell=cell)])
     entry = response.result[0]
-    # Nothing is ready, so the order is admitted and the receiver refuses it.
-    assert entry.code == raw_pb2.ACTION_RESULT_SUCCESS, entry
-
-    refused = None
-    for _ in range(4):
-        controller.step(2)
-        reply = controller.observe()
-        refused = next((error for error in reply.action_errors
-                        if error.action_id == entry.action_id), None)
-        if refused is not None:
-            break
-    assert refused is not None
-    assert refused.command == (
-        remote_controller.RAW_COMMANDS['PlaceReadyBuilding'])
-    assert refused.result in (raw_pb2.ACTION_RESULT_NOT_READY,
-                              raw_pb2.ACTION_RESULT_CANNOT_PLACE,
-                              raw_pb2.ACTION_RESULT_GONE,
-                              raw_pb2.ACTION_RESULT_OTHER)
+    # With no construction yard the seat may build nowhere: the client's own
+    # local refusal answers at issue and nothing is sent (protocol 0.21).
+    assert entry.code == raw_pb2.ACTION_RESULT_CANNOT_PLACE, entry
+    controller.step(2)
+    reply = controller.observe()
+    assert not any(error.action_id == entry.action_id
+                   for error in reply.action_errors)
 
 
 def _slow_enabled() -> bool:

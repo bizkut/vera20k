@@ -195,7 +195,8 @@ pub struct SidebarGadgetState {
 pub(crate) use crate::sim::seat_order_modes::SelectionMode;
 
 impl SidebarGadgetState {
-    fn order_modes(&self) -> crate::sim::seat_order_modes::SeatOrderModes {
+    /// The Display bytes as the core seat interface's order modes.
+    pub(crate) fn order_modes(&self) -> crate::sim::seat_order_modes::SeatOrderModes {
         crate::sim::seat_order_modes::SeatOrderModes::from_bytes(
             self.repair_mode_on,
             self.sell_mode_on,
@@ -209,6 +210,19 @@ impl SidebarGadgetState {
         self.sell_mode_on = modes.sell();
         self.power_mode_on = modes.power();
         self.place_beacon_mode_on = modes.beacon();
+    }
+
+    /// `Display::Cancel 0x004AAD30`'s rungs over these bytes and the local
+    /// player's armed pointer (`sim::seat_targeting`). Returns whether a rung
+    /// was consumed; the caller handles the beacon rung and Unselect_All.
+    pub(crate) fn cancel_pointer_mode(
+        &mut self,
+        targeting: &mut crate::sim::seat_targeting::SeatTargeting,
+    ) -> bool {
+        let mut modes = self.order_modes();
+        let rung = targeting.cancel_pointer_mode(&mut modes);
+        self.store_order_modes(modes);
+        rung.is_some()
     }
 
     /// `DisplayClass::SetPlaceBeaconMode @ 0x004AC960`, the transition in
@@ -225,6 +239,19 @@ impl SidebarGadgetState {
         self.store_order_modes(modes);
         entered
     }
+
+    /// The Recall, Center and AddTeam keys' mode clears over these bytes and
+    /// the local player's pointer (`SeatTargeting::team_key_clear_modes`).
+    pub(crate) fn team_key_clear_modes(
+        &mut self,
+        targeting: &mut crate::sim::seat_targeting::SeatTargeting,
+        npatch_fixes: bool,
+    ) {
+        let mut modes = self.order_modes();
+        targeting.team_key_clear_modes(&mut modes, npatch_fixes);
+        self.store_order_modes(modes);
+    }
+
     /// MPlayer_Defeated's local branch closes an open command bar without a
     /// sound and remembers it (`0x004FC1CB..0x004FC1E7`, CloseCommandBar
     /// 0x006D1660).

@@ -325,6 +325,7 @@ fn retail_paid_owned_wall_replacement_clears_the_old_cell_attack_target() {
             let preview = crate::sim::production::placement_preview_for_owner_with_overlays(
                 sim,
                 &scene.runtime.resources.rules,
+                sim.session().current_house(),
                 &owner_name,
                 "GAWALL",
                 source.0,

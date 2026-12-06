@@ -440,6 +440,7 @@ fn placement_answer(
         let Some(preview) = production::placement_preview_for_owner_with_overlays(
             sim,
             rules,
+            Some(house),
             owner,
             &query.r#type,
             rx,

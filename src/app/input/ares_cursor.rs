@@ -336,7 +336,7 @@ pub(crate) fn super_weapon_cursor(rules: &RuleSet, section: &str, allowed: bool)
 /// allowed launch stays the stock index map's answer (`vanilla`) when that
 /// draws the same frames and its action is the armed type's `Action=`, so
 /// SPECIAL_PLACE launches the armed type from it too (hook `0x4AC20C`,
-/// `commands::special_place_type`). `None` for a type without Ares cursors,
+/// `seat_targeting::special_place_type`). `None` for a type without Ares cursors,
 /// and without the Ares superweapons.
 pub(crate) fn radar_super_weapon(
     query: &ActionQuery<'_>,

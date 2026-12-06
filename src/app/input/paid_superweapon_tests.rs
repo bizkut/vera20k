@@ -1,8 +1,24 @@
 use super::*;
 use crate::rules::{ini_parser::IniFile, ruleset::RuleSet};
 use crate::sim::house_state::HouseState;
+use crate::sim::seat_targeting::{SeatTargeting, launch_command};
 use crate::sim::superweapon::SuperWeaponInstance;
 use crate::sim::world::Simulation;
+
+/// The cancellation a seat's pointer holding `selected` submits
+/// ([`SeatTargeting::paid_cursor_cancellation`]).
+fn paid_super_weapon_cursor_cancellation(
+    sim: &Simulation,
+    rules: &RuleSet,
+    owner: InternedId,
+    selected: Option<&str>,
+) -> Option<Command> {
+    let mut targeting = SeatTargeting::default();
+    if let Some(name) = selected {
+        targeting.select_super_weapon(name.to_owned());
+    }
+    targeting.paid_cursor_cancellation(sim, rules, owner, &[])
+}
 
 fn fixture(paid: bool) -> (RuleSet, Simulation, InternedId, InternedId, InternedId) {
     let ini = crate::sim::arena_fixture::clear_ground_ini(&format!(
@@ -57,7 +73,7 @@ fn drain(sim: &mut Simulation, rules: &RuleSet) {
 fn paid_superweapon_input_final_and_mode_switch_use_the_saved_ticket() {
     let _ares = crate::rules::ares_switch::read_ares_way(true);
     let (rules, mut sim, owner, source, destination) = fixture(true);
-    let source_click = super_weapon_click_command(&sim, &rules, owner, source, (10, 10)).unwrap();
+    let source_click = launch_command(&sim, &rules, owner, source, (10, 10)).unwrap();
     schedule_command_in_sim(&mut sim, "Americans", source_click);
     drain(&mut sim, &rules);
     let ticket = sim.paid_super_weapon_selection(owner).unwrap();
@@ -68,8 +84,7 @@ fn paid_superweapon_input_final_and_mode_switch_use_the_saved_ticket() {
             Some(Command::CancelPaidSuperWeapon { selection: ticket })
         );
     }
-    let final_click =
-        super_weapon_click_command(&sim, &rules, owner, destination, (15, 15)).unwrap();
+    let final_click = launch_command(&sim, &rules, owner, destination, (15, 15)).unwrap();
     assert!(
         matches!(final_click, Command::CompletePaidSuperWeapon { selection, .. } if selection == ticket)
     );
@@ -85,7 +100,7 @@ fn paid_superweapon_input_free_pair_keeps_native_command_shape() {
     let (rules, sim, owner, source, destination) = fixture(false);
     for sw_type_id in [source, destination] {
         assert_eq!(
-            super_weapon_click_command(&sim, &rules, owner, sw_type_id, (10, 10)),
+            launch_command(&sim, &rules, owner, sw_type_id, (10, 10)),
             Some(Command::LaunchSuperWeapon {
                 sw_type_id,
                 target_rx: 10,

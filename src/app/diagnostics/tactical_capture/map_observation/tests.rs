@@ -619,9 +619,19 @@ fn building_placement_projection_reads_actual_issuer_and_independent_saved_targe
     assert_eq!(observed.sample_count(), 1);
     assert_eq!(serde_json::to_value(observed).unwrap(), empty);
 
-    assert!(input.begin_building_placement("GAPOWR", 20, issuer));
-    input.submit_building_placement(&mut crate::sim::seat_sidebar::SeatSidebar::default());
-    assert!(input.begin_building_placement("GAPILL", 40, issuer));
+    assert!(
+        input
+            .targeting
+            .begin_building_placement("GAPOWR", 20, issuer)
+    );
+    input
+        .targeting
+        .submit_building_placement(&mut crate::sim::seat_sidebar::SeatSidebar::default());
+    assert!(
+        input
+            .targeting
+            .begin_building_placement("GAPILL", 40, issuer)
+    );
     let observed = MapBuildingPlacementObservation::capture(&input, &interner);
     assert_eq!(observed.sample_count(), 3);
     let expected = json!({
@@ -636,23 +646,25 @@ fn building_placement_projection_reads_actual_issuer_and_independent_saved_targe
         "observing does not consume the saved retry"
     );
 
-    input.building_placement_preview = Some(crate::sim::production::BuildingPlacementPreview {
-        rx: 106,
-        ry: 34,
-        width: 1,
-        height: 1,
-        valid: false,
-        in_build_area: true,
-        foundation_visible: true,
-        reason: Some(crate::sim::production::BuildingPlacementError::BlockedTerrain),
-        cells: vec![crate::sim::production::BuildingPlacementCell {
-            coord: (106, 34),
+    input
+        .targeting
+        .set_preview(Some(crate::sim::production::BuildingPlacementPreview {
+            rx: 106,
+            ry: 34,
+            width: 1,
+            height: 1,
             valid: false,
-            level: -128,
-            slope: 1,
-        }],
-        wall_autofill_cells: vec![],
-    });
+            in_build_area: true,
+            foundation_visible: true,
+            reason: Some(crate::sim::production::BuildingPlacementError::BlockedTerrain),
+            cells: vec![crate::sim::production::BuildingPlacementCell {
+                coord: (106, 34),
+                valid: false,
+                level: -128,
+                slope: 1,
+            }],
+            wall_autofill_cells: vec![],
+        }));
     let observed = MapBuildingPlacementObservation::capture(&input, &interner);
     assert_eq!(
         observed.sample_count(),
@@ -667,12 +679,12 @@ fn building_placement_projection_reads_actual_issuer_and_independent_saved_targe
     assert_eq!(value["current_preview"]["in_build_area"], true);
     assert_eq!(value["current_preview"]["foundation_visible"], true);
     assert!(
-        input.building_placement_preview.is_some(),
+        input.targeting.preview().is_some(),
         "observation retains the actual preview"
     );
-    input.building_placement_preview = None;
+    input.targeting.set_preview(None);
 
-    input.building_placement_pointer_expired(40);
+    input.targeting.building_placement_pointer_expired(40);
     let orphan = MapBuildingPlacementObservation::capture(&input, &interner);
     assert_eq!(orphan.current.as_ref().unwrap().product_id, None);
     assert_eq!(orphan.current.as_ref().unwrap().type_id, "GAPILL");

@@ -810,11 +810,13 @@ pub(crate) fn render_game(
     let armed_super_weapon = state
         .match_state
         .input
+        .targeting
         .armed_super_weapon_type()
         .map(str::to_owned);
     let armed_building = state
         .match_state
         .input
+        .targeting
         .armed_building_type()
         .map(str::to_owned);
     let cursor_cell = (armed_super_weapon.is_some() || armed_building.is_some()).then(|| {

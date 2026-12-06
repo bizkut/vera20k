@@ -3216,13 +3216,16 @@ fn finish_simulation_frame(
             // match without a minimap renderer has no such client, so nothing
             // is admitted and the radar-gated EVA lines stay silent.
             let radar_frame = sim.session().tick();
-            super::super_selection::follow_selection_writes(
-                &mut state.match_state.input.targeting_mode,
-                &frame_sound_events,
-                sim,
-                &resources.rules,
-                local_owner_name.as_deref(),
-            );
+            if let Some(local) = local_owner_name
+                .as_deref()
+                .and_then(|name| sim.interner().get(name))
+            {
+                state
+                    .match_state
+                    .input
+                    .targeting
+                    .follow_super_weapon_events(&frame_sound_events, sim, &resources.rules, local);
+            }
             assert!(
                 sound_events_delivered <= frame_sound_events.len(),
                 "frame delivered more sound facts than it produced"
@@ -3266,10 +3269,11 @@ fn finish_simulation_frame(
             super::super_selection::hide_placement_anims(
                 &mut state.match_state.match_presentation.hidden_super_anims,
                 sim,
-                super::super_selection::chrono_warp_selected(
-                    state.match_state.input.targeting_mode.as_ref(),
-                    &resources.rules,
-                ),
+                state
+                    .match_state
+                    .input
+                    .targeting
+                    .chrono_warp_selected(&resources.rules),
                 local_owner_name.as_deref(),
                 &mut state.match_state.match_audio.sound_events,
             );
@@ -3341,7 +3345,12 @@ fn finish_simulation_frame(
                 .get(&owner)
         });
         // House4F8B08..4F8B2B: this frame's House rung is the native caller.
-        let placement_armed = state.match_state.input.armed_building_type().is_some();
+        let placement_armed = state
+            .match_state
+            .input
+            .targeting
+            .armed_building_type()
+            .is_some();
         if let Some(rt) = state.match_state.sim_runtime.runtime() {
             crate::app::presentation::sidebar_gadgets::exit_sell_mode_without_buildings(
                 &mut state.match_state.match_presentation.sidebar_gadget_state,
@@ -3363,11 +3372,13 @@ fn finish_simulation_frame(
                 state
                     .match_state
                     .input
+                    .targeting
                     .apply_lifecycle_output(&cursor_clear, local_house);
             }
             if state
                 .match_state
                 .input
+                .targeting
                 .apply_lifecycle_output(&output, local_house)
             {
                 update_building_placement_preview(
@@ -4035,8 +4046,8 @@ pub(crate) fn update_building_placement_preview(
             match_state.input.cursor_y,
         )
     };
-    let Some(type_id) = match_state.input.armed_building_type() else {
-        match_state.input.building_placement_preview = None;
+    let Some(type_id) = match_state.input.targeting.armed_building_type() else {
+        match_state.input.targeting.set_preview(None);
         // The world copy beside a lent tick has no Cell heights to pick with.
         if !match_state.sim_runtime.is_lent()
             && let Some(cell) = centre.cell(
@@ -4055,7 +4066,12 @@ pub(crate) fn update_building_placement_preview(
         }
         return;
     };
-    if match_state.input.building_placement_issuer().is_none() {
+    if match_state
+        .input
+        .targeting
+        .building_placement_issuer()
+        .is_none()
+    {
         // Product-only pointer expiry retains the current type/foundation;
         // it is neither an abandon nor a permission to emit another PLACE.
         // RESIDUAL: `0x004A91B0` reads only the foundation (+0x117C), not the
@@ -4075,7 +4091,7 @@ pub(crate) fn update_building_placement_preview(
         match_state.sim_runtime.runtime().map(|rt| &rt.simulation),
         crate::app::state::active_rules(frontend, match_state),
     ) else {
-        match_state.input.building_placement_preview = None;
+        match_state.input.targeting.set_preview(None);
         return;
     };
     let (fw, fh, foundation_str) = rules
@@ -4124,11 +4140,18 @@ pub(crate) fn update_building_placement_preview(
     let overlays = crate::app::state::active_overlay_registry(frontend, match_state);
     let preview = latch.place(origin, |(rx, ry)| {
         production::placement_preview_for_owner_with_overlays(
-            sim, rules, &owner, type_id, rx, ry, overlays,
+            sim,
+            rules,
+            sim.session().current_house(),
+            &owner,
+            type_id,
+            rx,
+            ry,
+            overlays,
         )
     });
     match_state.input.foundation_latch = latch;
-    match_state.input.building_placement_preview = preview;
+    match_state.input.targeting.set_preview(preview);
 }
 
 /// Admit the voxel models and grow the SHP atlas when the atlas check finds a

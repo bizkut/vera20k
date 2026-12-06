@@ -443,7 +443,7 @@ pub(super) fn apply_selection_mutation(
         crate::app::state::active_rules(frontend, match_state),
         current,
         match_state.input.follow_target,
-        match_state.input.armed_building_type().is_some(),
+        match_state.input.targeting.armed_building_type().is_some(),
         match_state.input.planning.active(),
         &mutation,
     );

@@ -352,8 +352,17 @@ fn preview_at(
     cell: (u16, u16),
     overlays: Option<&OverlayTypeRegistry>,
 ) -> super::BuildingPlacementPreview {
-    placement_preview_for_owner_with_overlays(sim, rules, owner, type_id, cell.0, cell.1, overlays)
-        .expect("a known building type has a preview")
+    placement_preview_for_owner_with_overlays(
+        sim,
+        rules,
+        sim.session().current_house(),
+        owner,
+        type_id,
+        cell.0,
+        cell.1,
+        overlays,
+    )
+    .expect("a known building type has a preview")
 }
 
 /// A PLACE event for `owner`'s ready `type_id` at `cell`, executing on `tick`.

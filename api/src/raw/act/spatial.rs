@@ -1,6 +1,7 @@
-//! The screen spatial actions (RFC 0002 section 11, phase 6 chain 4a):
-//! `SelectPoint`, `SelectRect`, `Order` (`ActionSpatialOrder`), `UnitCommand`
-//! and the two point forms of `CameraMove`.
+//! The screen spatial actions (RFC 0002 section 11, phase 6 chains 4a and
+//! 4b): `SelectPoint`, `SelectRect`, `Order` (`ActionSpatialOrder`),
+//! `UnitCommand`, `PlaceBuilding`, `SuperWeaponTarget` and the two point forms
+//! of `CameraMove`.
 //!
 //! Each is the windowed game's own input for the seat. A point names a bin of
 //! the seat's `SpatialCameraSetup` grid; the game sees the bin's sample point
@@ -23,6 +24,7 @@ use vera20k_core::sim::seat_cursor::{HoverObject, OrderMode};
 use vera20k_core::sim::seat_pick::{self, SeatWorld};
 use vera20k_core::sim::seat_radar::geometry::NativeRadarSurfaceGeometry;
 use vera20k_core::sim::seat_spatial::{self, SpatialProjection};
+use vera20k_core::sim::seat_targeting::{self, PlaceAction, PlacementClick, SeatTargeting};
 use vera20k_core::sim::world::ControlProjection;
 
 use super::{
@@ -42,7 +44,9 @@ pub(super) fn is_spatial(action: &proto::action::Action) -> bool {
         Action::SelectPoint(_)
         | Action::SelectRect(_)
         | Action::SpatialOrder(_)
-        | Action::UnitCommand(_) => true,
+        | Action::UnitCommand(_)
+        | Action::PlaceBuilding(_)
+        | Action::SuperWeaponTarget(_) => true,
         Action::CameraMove(move_) => matches!(
             move_.target,
             Some(Target::MinimapPoint(_) | Target::ScreenPoint(_))
@@ -319,7 +323,8 @@ pub(super) struct OrderInterface<'a> {
     pub selection: &'a mut SeatSelection,
     pub camera: &'a SeatCamera,
     pub order_modes: &'a SeatOrderModes,
-    pub sidebar: &'a SeatSidebar,
+    pub sidebar: &'a mut SeatSidebar,
+    pub targeting: &'a mut SeatTargeting,
     pub input_modes: &'a SeatInputModes,
     pub planning: &'a SeatPlanningMode,
     pub plan_reservation: &'a mut PlanReservation,
@@ -328,9 +333,11 @@ pub(super) struct OrderInterface<'a> {
 
 /// `ActionSpatialOrder`: the tactical left release at a screen point
 /// (`DisplayClass::BandBox_LeftUp @ 0x004AB9B0`, the windowed client's
-/// `tactical_left_up`): the context dispatch for the seat's selection, and,
-/// where DetermineAction answers Select or leaves the click to selection,
-/// the release's click selection.
+/// `left_up_branches` and `tactical_left_up`): an armed building's placement
+/// whatever the selection (`0x004ABA16`), the selected Super's SPECIAL_PLACE
+/// with nothing selected (`0x00692610..0x00692673`), else the context
+/// dispatch for the seat's selection and, where DetermineAction answers Select
+/// or leaves the click to selection, the release's click selection.
 pub(super) fn check_spatial_order(
     context: &Context<'_>,
     action: &proto::Action,
@@ -340,17 +347,40 @@ pub(super) fn check_spatial_order(
     if order.on_minimap {
         return Err(minimap_order_refusal());
     }
-    // The release's earlier arms take the click before the context order:
-    // a pending placement (`0x004ABA16`), a superweapon, repair, sell or
-    // on-line mode, VERA's ferry and guard-zone clicks, a Planning Mode node
-    // and an empty selection's beacon. They are later spatial actions, so
-    // the click is refused rather than resolved as an ordinary one.
+    // A pending placement takes the clicked Cell, whatever the action
+    // (`0x004ABA16..0x004ABC67`).
+    if seat.targeting.armed_building_type().is_some() {
+        return check_place_building(
+            context,
+            action,
+            order.point.as_ref(),
+            seat.camera,
+            seat.targeting,
+            seat.sidebar,
+        );
+    }
     let control = seat_control(context)?;
     let sim = context.sim;
     let current = seat.selection.members(sim, context.house, &control);
-    let armed = if seat.sidebar.armed().is_some() {
-        Some("a building or superweapon is armed: its placement is a later spatial action")
-    } else if seat.order_modes.repair() || seat.order_modes.sell() || seat.order_modes.power() {
+    // DetermineAction answers the selected Super only with nothing selected;
+    // with a selection the click is the selection's own.
+    if current.is_empty() && seat.targeting.armed_super_weapon_type().is_some() {
+        return check_super_weapon_target(
+            context,
+            action,
+            order.point.as_ref(),
+            seat.camera,
+            seat.selection,
+            seat.targeting,
+        );
+    }
+    // The release's remaining earlier arms take the click before the context
+    // order: a repair, sell or on-line mode, VERA's ferry and guard-zone
+    // clicks, a Planning Mode node and an empty selection's beacon. They are
+    // later spatial actions, so the click is refused rather than resolved as
+    // an ordinary one.
+    let armed = if seat.order_modes.repair() || seat.order_modes.sell() || seat.order_modes.power()
+    {
         Some("the repair, sell or on-line mode click is a later spatial action")
     } else if seat.input_modes.ferry() || seat.input_modes.guard_zone() {
         Some("the ferry and guard-zone clicks are a later spatial action")
@@ -534,6 +564,123 @@ pub(super) fn check_unit_command(
             unit_tags: units,
         },
     )
+}
+
+/// `ActionPlaceBuilding`: `BandBox_LeftUp`'s placement branch
+/// (`0x004ABA16..0x004ABC67`) at the clicked cell
+/// ([`SeatTargeting::click_placement`]). The visibility byte (+0x1181) is the
+/// seat's own: its shroud over the foundation at the clicked origin, which a
+/// player's cursor resting at the point latches (`UpdateFoundationCenter
+/// 0x004A94DA`). A local refusal is the client's CannotDeployHere
+/// (`0x004ABC76`): the placement stays armed and the action answers
+/// `CANNOT_PLACE`.
+pub(super) fn check_place_building(
+    context: &Context<'_>,
+    action: &proto::Action,
+    point: Option<&proto::SpatialPoint>,
+    camera: &SeatCamera,
+    targeting: &mut SeatTargeting,
+    sidebar: &mut SeatSidebar,
+) -> Result<CheckedAction, Failure> {
+    let world = screen_world_point(context, camera, point)?;
+    let cell = clicked_cell(context, world);
+    let (sim, rules, seat) = (context.sim, context.rules, context.house);
+    let click = targeting
+        .click_placement(
+            sim,
+            rules,
+            cell,
+            |owner, type_id, origin| {
+                seat_targeting::foundation_visible(sim, rules, seat, owner, type_id, origin)
+            },
+            sidebar,
+        )
+        .ok_or_else(|| {
+            failure(
+                proto::ActionResultCode::ActionResultInvalidArgument,
+                "no building is armed for placement",
+            )
+        })?;
+    match click {
+        // `0x004ABA16`: an expired product leaves the type armed and the
+        // click does nothing.
+        PlacementClick::NoProduct => Ok(no_change(action)),
+        PlacementClick::Refused {
+            type_id, origin, ..
+        } => Err(failure(
+            proto::ActionResultCode::ActionResultCannotPlace,
+            format!(
+                "{type_id} cannot be placed at ({}, {}): outside the build area or not wholly explored",
+                origin.0, origin.1
+            ),
+        )),
+        PlacementClick::Placed { command, .. } => Ok(CheckedAction {
+            action: action.clone(),
+            units: Vec::new(),
+            commands: vec![command],
+            no_commands_ok: false,
+            selection_command: None,
+        }),
+    }
+}
+
+/// `ActionSuperWeaponTarget`: the tactical release's SPECIAL_PLACE
+/// (`BandBox_LeftUp 0x004AC20C`) with nothing selected, at the clicked cell,
+/// as the windowed client's `launch_super_weapon_at_cursor`: the pointer gate
+/// over the seat's pick (`SuperWeaponType::GetAction 0x006CEF80`), then the
+/// type the armed `Action=` names and its launch command. The Super stays
+/// selected until its launch's tail drops it.
+pub(super) fn check_super_weapon_target(
+    context: &Context<'_>,
+    action: &proto::Action,
+    point: Option<&proto::SpatialPoint>,
+    camera: &SeatCamera,
+    selection: &SeatSelection,
+    targeting: &SeatTargeting,
+) -> Result<CheckedAction, Failure> {
+    let armed = targeting.armed_super_weapon_type().ok_or_else(|| {
+        failure(
+            proto::ActionResultCode::ActionResultInvalidArgument,
+            "no superweapon is selected",
+        )
+    })?;
+    let control = seat_control(context)?;
+    let (sim, rules, seat) = (context.sim, context.rules, context.house);
+    if !selection.members(sim, seat, &control).is_empty() {
+        return Err(failure(
+            proto::ActionResultCode::ActionResultInvalidArgument,
+            "the seat has a selection: its release is the selection's Order",
+        ));
+    }
+    let world = screen_world_point(context, camera, point)?;
+    let Some(super_weapon) = rules.super_weapon(armed) else {
+        return Ok(no_change(action));
+    };
+    let picked = picked_object(context, world)
+        .and_then(HoverObject::techno)
+        .map(|target| target.stable_id);
+    if !seat_targeting::super_weapon_pointer_target_is_valid(sim, seat, super_weapon.kind, picked) {
+        return Ok(no_change(action));
+    }
+    let type_action = super_weapon.action.as_deref().unwrap_or("None");
+    let Some((_, command)) = seat_targeting::special_place_command(
+        sim,
+        rules,
+        seat,
+        armed,
+        PlaceAction::Stock(type_action),
+        clicked_cell(context, world),
+    ) else {
+        // `0x004AC294`: an action that names no type queues nothing.
+        return Ok(no_change(action));
+    };
+    Ok(CheckedAction {
+        action: action.clone(),
+        units: Vec::new(),
+        commands: vec![command],
+        no_commands_ok: false,
+        selection_command: None,
+    })
 }
 
 /// `CameraMove{screen_point}` (VERA): centre the view on the screen bin's
@@ -805,6 +952,129 @@ mod tests {
                 checked[0].commands.is_empty() && empty.ordered().is_empty(),
                 "an unseen object is not picked: {:?}",
                 checked[0].commands
+            );
+        });
+    }
+
+    /// RFC 0002 section 11, `SuperWeaponTarget`: with nothing selected the
+    /// release fires the selected Super at the clicked cell (SPECIAL_PLACE
+    /// `0x004AC20C`), and `Order` routes the same release there; with a
+    /// selection the release is the selection's own click and the Super stays
+    /// selected.
+    #[test]
+    #[ignore = "requires the retail install: set RA2_DIR to the game folder"]
+    fn a_selected_superweapon_takes_an_empty_selections_release() {
+        fixture::on_game_stack(|| {
+            let scenario = fixture::alamo();
+            let (house, mcv) = seat_mcv(&scenario);
+            let mut camera = opening_camera(&scenario, house);
+            let storm = scenario
+                .sim()
+                .interner()
+                .get("LightningStormSpecial")
+                .expect("retail's Weather Storm");
+            let at_mcv = bin_of(&scenario, &camera, mcv);
+            let world = SpatialProjection::new(SpatialCameraSetup::stock(), &camera)
+                .screen_bin_world_sample(at_mcv.y, at_mcv.x)
+                .expect("the bin is on screen");
+            let cell = seat_pick::world_point_to_cell(
+                world.0,
+                world.1,
+                scenario
+                    .sim()
+                    .resolved_terrain()
+                    .map(|terrain| terrain as &dyn vera20k_core::map::terrain::TacticalCellLookup),
+            );
+            let launch = Command::LaunchSuperWeapon {
+                sw_type_id: storm,
+                target_rx: cell.0,
+                target_ry: cell.1,
+            };
+            let mut targeting = SeatTargeting::default();
+            targeting.select_super_weapon("LightningStormSpecial".into());
+            let check = |actions: &[proto::Action],
+                         selection: &mut SeatSelection,
+                         camera: &mut SeatCamera,
+                         targeting: &mut SeatTargeting| {
+                super::super::check_actions_with_interface(
+                    &scenario,
+                    0,
+                    actions,
+                    0,
+                    false,
+                    selection,
+                    &mut SeatControlGroups::default(),
+                    &mut SeatOrderModes::default(),
+                    &mut SeatPlanningMode::default(),
+                    &PlanReservation::default(),
+                    &mut SeatSidebar::default(),
+                    targeting,
+                    camera,
+                    &mut SeatInputModes::default(),
+                    &mut FormationLocks::default(),
+                    &mut vera20k_core::sim::seat_radar::events::RadarEvents::default(),
+                    SpatialCameraSetup::stock(),
+                )
+            };
+            let target = spatial(
+                1,
+                0,
+                proto::action::Action::SuperWeaponTarget(proto::ActionSuperWeaponTarget {
+                    point: Some(at_mcv.clone()),
+                }),
+            );
+            let order = spatial(
+                2,
+                0,
+                proto::action::Action::SpatialOrder(proto::ActionSpatialOrder {
+                    point: Some(at_mcv.clone()),
+                    ..Default::default()
+                }),
+            );
+            let mut empty = SeatSelection::default();
+            let checked = check(
+                &[target.clone(), order.clone()],
+                &mut empty,
+                &mut camera,
+                &mut targeting,
+            )
+            .expect("the release fires the selected Super");
+            assert_eq!(checked[0].commands, vec![launch.clone()]);
+            assert_eq!(checked[1].commands, vec![launch]);
+            assert_eq!(
+                targeting.armed_super_weapon_type(),
+                Some("LightningStormSpecial"),
+                "the launch's tail, not the click, drops the selection"
+            );
+
+            // With the MCV selected the release is the selection's.
+            let mut selected = SeatSelection::default();
+            check(
+                &[select_point(
+                    3,
+                    at_mcv.clone(),
+                    proto::action_select_point::Mode::Select,
+                )],
+                &mut selected,
+                &mut camera,
+                &mut targeting,
+            )
+            .expect("the MCV is selected");
+            let checked = check(&[order], &mut selected, &mut camera, &mut targeting)
+                .expect("the selection's click is admitted");
+            assert!(
+                !checked[0]
+                    .commands
+                    .iter()
+                    .any(|command| matches!(command, Command::LaunchSuperWeapon { .. })),
+                "a selection takes the click: {:?}",
+                checked[0].commands
+            );
+            let refused = check(&[target], &mut selected, &mut camera, &mut targeting)
+                .expect_err("a selection's release is not the Super's");
+            assert_eq!(
+                refused[0].code,
+                proto::ActionResultCode::ActionResultInvalidArgument as i32
             );
         });
     }
