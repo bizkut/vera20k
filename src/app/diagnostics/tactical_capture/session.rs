@@ -1211,8 +1211,8 @@ impl TacticalCaptureSession {
             && !diag.debug_show_pathgrid
             && !diag.debug_show_cell_grid
             && !diag.debug_show_heightmap
-            && match_state.input.targeting_mode.is_none()
-            && match_state.input.building_placement_preview.is_none()
+            && match_state.input.targeting.mode().is_none()
+            && match_state.input.targeting.preview().is_none()
             && match_state
                 .input
                 .keys_held

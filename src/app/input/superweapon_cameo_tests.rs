@@ -1,6 +1,8 @@
 use crate::sim::seat_sidebar::SidebarTab;
 use super::*;
 use crate::rules::{ini_parser::IniFile, ruleset::RuleSet};
+use crate::sim::intern::InternedId;
+use crate::sim::seat_targeting::TargetingMode;
 use crate::sim::superweapon::{SuperWeaponInstance, superweapon_views_for_owner};
 use crate::sim::world::Simulation;
 use crate::ui::sidebar::{self, SidebarAction, SidebarChromeLayoutSpec, SidebarItem};
@@ -119,11 +121,13 @@ fn native_superweapon_cameo_controls_match_modes_and_requests() {
             let mut input = MatchInputState::new(Default::default());
             let prior = supplied["selected"].as_i64().unwrap_or(-1);
             if prior == -1 {
-                input.begin_building_placement("BUILDING", 7, owner);
+                input
+                    .targeting
+                    .begin_building_placement("BUILDING", 7, owner);
             } else {
-                input.targeting_mode = Some(TargetingMode::SuperWeapon(
-                    if prior == 0 { "SUPER" } else { "OTHER" }.to_owned(),
-                ));
+                input
+                    .targeting
+                    .select_super_weapon(if prior == 0 { "SUPER" } else { "OTHER" }.to_owned());
             }
             let mut gadgets = SidebarGadgetState::default();
             gadgets.repair_mode_on = supplied["repair"].as_bool().unwrap_or(true);
@@ -137,8 +141,8 @@ fn native_superweapon_cameo_controls_match_modes_and_requests() {
                 right,
             );
             let selected = input
-                .targeting_mode
-                .as_ref()
+                .targeting
+                .mode()
                 .and_then(TargetingMode::as_super_weapon)
                 .map_or(-1, |section| if section == "SUPER" { 0 } else { 5 });
             let expected = &row["expected"];
@@ -160,8 +164,8 @@ fn native_superweapon_cameo_controls_match_modes_and_requests() {
             if prior == -1 {
                 assert_eq!(
                     input
-                        .targeting_mode
-                        .as_ref()
+                        .targeting
+                        .mode()
                         .and_then(TargetingMode::as_building_placement)
                         .is_some(),
                     expected["placement"][0] != 0,

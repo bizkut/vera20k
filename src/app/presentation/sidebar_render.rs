@@ -616,18 +616,14 @@ fn refresh_projection(
     // lifecycle facts. A missing Ready row alone is not pointer expiry:
     // Dispatch7258D0 can clear product while retaining type/foundation.
     // App targeting state -> the sidebar-owned armed projection (F06 seam).
-    let armed_entry = match_state
-        .input
-        .targeting_mode
-        .as_ref()
-        .map(|mode| match mode {
-            crate::app::types::TargetingMode::BuildingPlacement(section) => {
-                sidebar::ArmedSidebarEntry::BuildingPlacement(section.type_id().to_string())
-            }
-            crate::app::types::TargetingMode::SuperWeapon(section) => {
-                sidebar::ArmedSidebarEntry::SuperWeapon(section.clone())
-            }
-        });
+    let armed_entry = match_state.input.targeting.mode().map(|mode| match mode {
+        crate::sim::seat_targeting::TargetingMode::BuildingPlacement(section) => {
+            sidebar::ArmedSidebarEntry::BuildingPlacement(section.type_id().to_string())
+        }
+        crate::sim::seat_targeting::TargetingMode::SuperWeapon(section) => {
+            sidebar::ArmedSidebarEntry::SuperWeapon(section.clone())
+        }
+    });
     let view_inputs = SidebarViewInputs {
         spec: match_state.match_presentation.sidebar_layout_spec,
         frame: sidebar_frame,
@@ -868,9 +864,9 @@ pub(crate) fn refresh_sidebar_cameo_draw_state(match_state: &mut MatchState) {
     let owner = sim.interner().get(&owner_name).unwrap_or_default();
     let armed_building = match_state
         .input
-        .targeting_mode
-        .as_ref()
-        .and_then(crate::app::types::TargetingMode::as_building_placement)
+        .targeting
+        .mode()
+        .and_then(crate::sim::seat_targeting::TargetingMode::as_building_placement)
         .and_then(|name| sim.interner().get(name));
     match_state
         .match_presentation

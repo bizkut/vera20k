@@ -73,7 +73,14 @@ fn paid_place(
     );
     let owner_name = sim.interner.resolve(owner);
     let preview = crate::sim::production::placement_preview_for_owner_with_overlays(
-        sim, rules, owner_name, name, rx, ry, None,
+        sim,
+        rules,
+        sim.session().current_house(),
+        owner_name,
+        name,
+        rx,
+        ry,
+        None,
     )
     .unwrap();
     assert_eq!(preview.reason, None, "{name} placement site");

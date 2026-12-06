@@ -34,8 +34,6 @@
 use crate::app::PlatformState;
 use crate::app::diagnostics::state::DiagnosticsState;
 use crate::app::frontend::state::FrontendState;
-use crate::app::input::commands::PlaceAction;
-use crate::sim::seat_cursor::ActionQuery;
 use crate::app::input::dispatch::LeftUp;
 use crate::sim::seat_cursor::HoverObject;
 use crate::app::match_runtime::state::MatchState;
@@ -45,6 +43,8 @@ use crate::app::renderer_state::RendererState;
 use crate::app::types::{CursorFeedbackKind, CursorId};
 use crate::audio::sfx::SfxPlayer;
 use crate::render::radar::NativeRadarInputTarget;
+use crate::sim::seat_cursor::ActionQuery;
+use crate::sim::seat_targeting::PlaceAction;
 use winit::event::MouseButton;
 
 /// An action `RadarClass::Action` keeps. Its keep table (`0x00653F04`,
@@ -418,6 +418,7 @@ fn hover(
     let query = crate::app::input::cursor::action_query(frontend, match_state, sim, &selected, false);
     let armed = match_state
         .input
+        .targeting
         .armed_super_weapon_type()
         .and_then(|section| {
             crate::app::state::active_rules(frontend, match_state)?.super_weapon_index(section)
@@ -427,7 +428,11 @@ fn hover(
         persistence.options_profile.minimap_beacons,
         crate::app::input::beacon::mode_active(&match_state.match_presentation),
         selected.is_empty(),
-        match_state.input.armed_super_weapon_type().is_some(),
+        match_state
+            .input
+            .targeting
+            .armed_super_weapon_type()
+            .is_some(),
     );
     Some(Hover {
         target,
@@ -553,7 +558,7 @@ pub(crate) fn begin_context_press(
 /// For a superweapon action its SPECIAL_PLACE names the first type whose
 /// `Action=` is the listed index's action, not the armed type; with the Ares
 /// superweapons on, the armed type for an Ares action or its own `Action=`,
-/// else none ([`crate::app::input::commands::special_place_type`]).
+/// else none ([`crate::sim::seat_targeting::special_place_type`]).
 pub(crate) fn finish_order_press(
     platform: &PlatformState,
     renderer: &RendererState,

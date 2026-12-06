@@ -42,7 +42,7 @@ pub(crate) fn execute_command(
         .sim_runtime
         .runtime()
         .is_some_and(|runtime| super::dispatch::local_has_manageable_building(&runtime.simulation));
-    let placement_armed = match_state.input.armed_building_type().is_some();
+    let placement_armed = match_state.input.targeting.armed_building_type().is_some();
     if match_state
         .match_presentation
         .sidebar_gadget_state
@@ -65,7 +65,7 @@ pub(crate) fn execute_command(
 /// (`0x007311D3`, `0x007313AC`, `0x007314CB`) and Next/Previous Object
 /// (`0x00536617`, `0x00536A87`) call before their other mode clears.
 pub(crate) fn disable(match_state: &mut MatchState) {
-    let placement_armed = match_state.input.armed_building_type().is_some();
+    let placement_armed = match_state.input.targeting.armed_building_type().is_some();
     match_state
         .match_presentation
         .sidebar_gadget_state

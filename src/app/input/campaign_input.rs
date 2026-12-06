@@ -35,7 +35,7 @@ pub(crate) fn cancel_placement_modes(
     input: &mut crate::app::input::state::MatchInputState,
     gadgets: &mut crate::ui::sidebar::gadget_flash::SidebarGadgetState,
 ) {
-    input.clear_building_placement();
+    input.targeting.clear_building_placement();
     gadgets.disable_cursor_modes();
 }
 
@@ -91,7 +91,6 @@ fn lock_input(
 mod tests {
     use crate::app::input::cursor::CursorVisibility;
     use crate::app::input::state::MatchInputState;
-    use crate::app::types::TargetingMode;
     use crate::sim::seat_cursor::OrderMode;
     use winit::keyboard::KeyCode;
 
@@ -104,12 +103,19 @@ mod tests {
                 crate::app::input::hotkeys::HotkeyBindings::from_ini_bytes(None),
             );
             if building {
-                assert!(input.begin_building_placement("FixtureBuilding", 23, owner,));
+                assert!(
+                    input
+                        .targeting
+                        .begin_building_placement("FixtureBuilding", 23, owner,)
+                );
             } else {
-                input.targeting_mode = Some(TargetingMode::SuperWeapon("FixtureSuper".to_owned()));
+                input
+                    .targeting
+                    .select_super_weapon("FixtureSuper".to_owned());
             }
-            input.building_placement_preview =
-                Some(crate::sim::production::BuildingPlacementPreview {
+            input
+                .targeting
+                .set_preview(Some(crate::sim::production::BuildingPlacementPreview {
                     rx: 10,
                     ry: 11,
                     width: 1,
@@ -125,7 +131,7 @@ mod tests {
                         slope: 0,
                     }],
                     wall_autofill_cells: vec![],
-                });
+                }));
             assert!(input.begin_minimap_press(winit::event::MouseButton::Left));
             input.selection_state.begin_drag(10.0, 20.0);
             input.selection_state.update_drag(40.0, 50.0);
@@ -144,8 +150,8 @@ mod tests {
 
             super::lock_input(&mut input, true, false);
 
-            assert!(input.targeting_mode.is_some());
-            assert!(input.building_placement_preview.is_some());
+            assert!(input.targeting.mode().is_some());
+            assert!(input.targeting.preview().is_some());
             assert!(!input.minimap_press_active());
             assert!(!input.selection_state.is_dragging());
             assert!(!input.tactical_mouse.captured);
@@ -175,12 +181,19 @@ mod tests {
                 crate::app::input::hotkeys::HotkeyBindings::from_ini_bytes(None),
             );
             if building {
-                assert!(input.begin_building_placement("FixtureBuilding", 23, owner,));
+                assert!(
+                    input
+                        .targeting
+                        .begin_building_placement("FixtureBuilding", 23, owner,)
+                );
             } else {
-                input.targeting_mode = Some(TargetingMode::SuperWeapon("FixtureSuper".to_owned()));
+                input
+                    .targeting
+                    .select_super_weapon("FixtureSuper".to_owned());
             }
-            input.building_placement_preview =
-                Some(crate::sim::production::BuildingPlacementPreview {
+            input
+                .targeting
+                .set_preview(Some(crate::sim::production::BuildingPlacementPreview {
                     rx: 10,
                     ry: 11,
                     width: 1,
@@ -196,7 +209,7 @@ mod tests {
                         slope: 0,
                     }],
                     wall_autofill_cells: vec![],
-                });
+                }));
             // All three latches the swallowed release used to strand.
             assert!(input.begin_minimap_press(winit::event::MouseButton::Left));
             input.selection_state.begin_drag(10.0, 20.0);
@@ -213,10 +226,10 @@ mod tests {
                 "physical button state survives — the OS still holds it",
             );
             assert!(
-                input.targeting_mode.is_some(),
+                input.targeting.mode().is_some(),
                 "the armed cursor mode must survive the pause teardown",
             );
-            assert!(input.building_placement_preview.is_some());
+            assert!(input.targeting.preview().is_some());
         }
     }
 
@@ -292,9 +305,15 @@ mod tests {
                 crate::app::input::hotkeys::HotkeyBindings::from_ini_bytes(None),
             );
             if building {
-                assert!(input.begin_building_placement("FixtureBuilding", 23, owner));
+                assert!(
+                    input
+                        .targeting
+                        .begin_building_placement("FixtureBuilding", 23, owner)
+                );
             } else {
-                input.targeting_mode = Some(TargetingMode::SuperWeapon("FixtureSuper".to_owned()));
+                input
+                    .targeting
+                    .select_super_weapon("FixtureSuper".to_owned());
             }
             let mut gadgets = crate::ui::sidebar::gadget_flash::SidebarGadgetState::new();
             gadgets.repair_mode_on = true;
@@ -302,7 +321,7 @@ mod tests {
 
             super::cancel_placement_modes(&mut input, &mut gadgets);
 
-            assert_eq!(input.targeting_mode.is_some(), !building);
+            assert_eq!(input.targeting.mode().is_some(), !building);
             assert!(!gadgets.repair_mode_on && !gadgets.place_beacon_mode_on);
         }
     }

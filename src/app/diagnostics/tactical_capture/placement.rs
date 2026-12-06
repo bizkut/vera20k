@@ -173,6 +173,7 @@ pub(crate) fn first_valid_placement(
         let preview = production::placement_preview_for_owner_with_overlays(
             sim,
             rules,
+            sim.session().current_house(),
             owner,
             type_id,
             candidate.cell.0,
@@ -302,6 +303,7 @@ Buildable=yes
                 production::placement_preview_for_owner_with_overlays(
                     &sim,
                     &rules,
+                    sim.session().current_house(),
                     "Russians",
                     "NAPOWR",
                     candidate.cell.0,

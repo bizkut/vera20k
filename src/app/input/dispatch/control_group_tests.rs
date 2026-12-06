@@ -108,7 +108,7 @@ fn retail_bunker_docking_forgets_control_group_through_release_and_saved_view() 
             .unwrap();
         let sim = &runtime.simulation;
         for output in &frame.lifecycle_outputs {
-            input.apply_lifecycle_output(output, Some(owner));
+            input.targeting.apply_lifecycle_output(output, Some(owner));
         }
         if sim.entities().get(tank).unwrap().bunker.link() == BunkerLink::Installed(bunker) {
             break;
@@ -158,7 +158,9 @@ fn retail_bunker_docking_forgets_control_group_through_release_and_saved_view() 
             .unwrap();
         let sim = &runtime.simulation;
         for output in &frame.lifecycle_outputs {
-            restored.apply_lifecycle_output(output, Some(owner));
+            restored
+                .targeting
+                .apply_lifecycle_output(output, Some(owner));
         }
         if sim.entities().get(tank).unwrap().bunker.link() == BunkerLink::None {
             break;

@@ -15,6 +15,18 @@ use vera20k_core::sim::replay::ReplayInterfaceEntry;
 use super::act::{CheckedAction, command_unit, refusal_code};
 use crate::proto;
 
+/// A paid two-click Super command: what the seat's pointer reconcile and its
+/// source clicks' ticket sequences project past the game's queue.
+pub(crate) fn is_paid_super_weapon_command(command: &vera20k_core::sim::command::Command) -> bool {
+    use vera20k_core::sim::command::Command;
+    matches!(
+        command,
+        Command::BeginPaidSuperWeapon { .. }
+            | Command::CancelPaidSuperWeapon { .. }
+            | Command::CompletePaidSuperWeapon { .. }
+    )
+}
+
 /// One sealed action whose commands are not all executed yet.
 #[derive(Clone)]
 struct InFlight {
@@ -42,6 +54,9 @@ struct SentCommand {
 #[derive(Default, Clone)]
 pub(crate) struct ActionLedger {
     staged: Vec<(CheckedAction, Option<usize>)>,
+    /// Commands the seat's interface issues beside its actions (a dropped
+    /// paid Super pointer's cancellation), sent after the staged actions'.
+    staged_interface: Vec<vera20k_core::sim::command::Command>,
     in_flight: Vec<Option<InFlight>>,
     sent: Vec<SentCommand>,
     pending_clicks: Vec<(u64, proto::Action, Option<usize>)>,
@@ -53,14 +68,41 @@ pub(crate) struct ActionLedger {
 impl ActionLedger {
     /// Whether actions wait for the seat's next step.
     pub(crate) fn has_staged(&self) -> bool {
-        !self.staged.is_empty()
+        !self.staged.is_empty() || !self.staged_interface.is_empty()
     }
     /// Native records already reserved by batches staged for the next step.
     pub(crate) fn staged_command_count(&self) -> usize {
         self.staged
             .iter()
             .map(|(action, _)| action.native_records())
-            .sum()
+            .sum::<usize>()
+            + self.staged_interface.len()
+    }
+
+    /// Stage a command the seat's interface issues on its own, untracked
+    /// like an action's selection command: its verdict decides no action.
+    pub(crate) fn stage_interface_command(&mut self, command: vera20k_core::sim::command::Command) {
+        self.staged_interface.push(command);
+    }
+
+    /// The paid two-click Super commands this seat issued that the game has
+    /// not executed yet, in issue order: what `SeatTargeting::
+    /// paid_cursor_cancellation` projects past the game's own queue.
+    pub(crate) fn unexecuted_paid_super_weapon_commands(
+        &self,
+    ) -> Vec<vera20k_core::sim::command::Command> {
+        self.sent
+            .iter()
+            .map(|sent| &sent.envelope.payload)
+            .chain(
+                self.staged
+                    .iter()
+                    .flat_map(|(action, _)| action.commands.iter()),
+            )
+            .chain(&self.staged_interface)
+            .filter(|command| is_paid_super_weapon_command(command))
+            .cloned()
+            .collect()
     }
 
     /// Keep a batch checked at issue until the seat's next step.
@@ -192,6 +234,14 @@ impl ActionLedger {
                     action: None,
                 });
             }
+        }
+        for command in self.staged_interface.drain(..) {
+            let envelope = CommandEnvelope::new(house, execute_tick, command);
+            envelopes.push(envelope.clone());
+            self.sent.push(SentCommand {
+                envelope,
+                action: None,
+            });
         }
         envelopes
     }

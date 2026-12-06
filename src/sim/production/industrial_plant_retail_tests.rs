@@ -189,6 +189,7 @@ fn stock_plant_gain_and_sale_preserve_tank_debt_and_settle_current_price() {
                 let preview = placement_preview_for_owner_with_overlays(
                     sim,
                     rules,
+                    sim.session().current_house(),
                     OWNER,
                     "NAINDP",
                     33,

@@ -575,10 +575,20 @@ message Observation {
   SpatialObservation spatial = 7;
 }
 
-// The player's panels. Only the sidebar is built so far; the other section 12
-// panels follow.
+// The player's panels. The sidebar and the armed pointer are built so far;
+// the other section 12 panels follow.
 message ObservationUI {
   SidebarPanel sidebar = 1;
+  // The seat's armed tactical pointer (protocol 0.21).
+  TargetingPanel targeting = 2;
+}
+
+// What the seat's next tactical left release places or fires: the armed
+// ready building's type, or the selected superweapon's section (also the
+// Chrono Warp a Chronosphere launch selects). At most one is set.
+message TargetingPanel {
+  string placement_type = 1;
+  string super_weapon_type = 2;
 }
 
 // The seat's sidebar: four strips in the game's cameo order.

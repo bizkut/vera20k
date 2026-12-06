@@ -153,10 +153,6 @@ pub struct SeatSidebar {
     /// The strip the player is looking at (`ActiveTab +0x539C`). Interface
     /// state, never the simulation's.
     active_tab: SidebarTab,
-    /// The cameo a left press armed (building placement or superweapon
-    /// targeting). The client keeps its own richer aiming state; an API seat
-    /// keeps it here for the phase 6 spatial click and the observation.
-    armed: Option<CameoId>,
     displayed_credits: HashMap<String, i32>,
     /// Retained native strip order, keyed to the local house. `None` is the
     /// scenario-init window (`[0xA8E7AC] != 0`), where insertions are silent.
@@ -385,7 +381,6 @@ pub struct CameoClickOutcome {
 /// Why a press could not be resolved to a cameo.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CameoPressRefusal {
-    NoCameo,
     UnknownType,
 }
 
@@ -525,12 +520,14 @@ pub struct SidebarObservation {
 impl SeatSidebar {
     /// Read the seat's sidebar as section 12's panel: the retained cameo
     /// order and every cameo's live state, with no drawing information.
+    /// `targeting` is the seat's armed pointer, which a cameo reports as armed.
     pub fn observe(
         &self,
         sim: &Simulation,
         rules: &RuleSet,
         owner: InternedId,
         visible_rows: usize,
+        targeting: &crate::sim::seat_targeting::SeatTargeting,
     ) -> Option<SidebarObservation> {
         let (house, strips) = self.cameos.as_ref()?;
         if *house != owner {
@@ -542,10 +539,9 @@ impl SeatSidebar {
             sim,
             rules,
             owner,
-            self.armed.and_then(|id| match id {
-                CameoId::Object(type_id) => Some(type_id),
-                CameoId::SuperWeapon(_) => None,
-            }),
+            targeting
+                .armed_building_type()
+                .and_then(|name| sim.interner().get(name)),
             |type_id| {
                 sim.interner()
                     .try_resolve(type_id)
@@ -608,7 +604,11 @@ impl SeatSidebar {
                             building: sw.is_some_and(|sw| !sw.is_ready && sw.is_online && sw.progress > 0.0),
                             held: sw.is_some_and(|sw| !sw.is_online),
                             ready: sw.is_some_and(|sw| sw.is_ready),
-                            armed: self.armed == Some(entry.id),
+                            armed: targeting.armed_super_weapon_type().is_some_and(|name| {
+                                sim.interner()
+                                    .try_resolve(type_id)
+                                    .is_some_and(|section| section.eq_ignore_ascii_case(name))
+                            }),
                         }
                     }
                 })
@@ -712,40 +712,23 @@ impl SeatSidebar {
         self.active_tab = tab;
     }
 
-    pub fn armed(&self) -> Option<CameoId> {
-        self.armed
-    }
-
-    pub fn clear_armed(&mut self) {
-        self.armed = None;
-    }
-
-    /// One cameo press, the game's own `SelectClass::Action @ 0x006AAD00`,
-    /// against this seat's retained strip. Returns the native decision, the
-    /// commands the windowed client's dispatch would have queued, and the
-    /// placement the press armed. The commands are the client's encoded
-    /// records, so the raw order table and the API send the same bytes.
-    pub fn press_cameo(
-        &mut self,
-        sim: &Simulation,
-        rules: &RuleSet,
-        owner: InternedId,
-        tab: SidebarTab,
-        index: usize,
-        press: CameoPress,
-        options: CameoClickOptions,
-    ) -> Result<CameoClickOutcome, CameoPressRefusal> {
-        let id = self
-            .cameos
+    /// The retained cameo at `index` of `owner`'s `tab` strip: the whole strip,
+    /// since an API seat has no scrolled window.
+    pub fn cameo_at(&self, owner: InternedId, tab: SidebarTab, index: usize) -> Option<CameoId> {
+        self.cameos
             .as_ref()
             .filter(|(house, _)| *house == owner)
             .and_then(|(_, strips)| strips.items(tab).get(index).map(|cameo| cameo.id))
-            .ok_or(CameoPressRefusal::NoCameo)?;
-        self.press_cameo_id(sim, rules, owner, id, press, options)
     }
 
-    /// [`Self::press_cameo`] by retained cameo identity; the windowed client
-    /// knows the clicked type, not the strip slot.
+    /// One object cameo press, the game's own `SelectClass::Action @
+    /// 0x006AAD00`, by retained cameo identity. Returns the native decision,
+    /// the commands the windowed client's dispatch queues, and the placement
+    /// the press armed, which the caller enters into its armed pointer
+    /// (`sim::seat_targeting`). The commands are the client's encoded records,
+    /// so the raw order table and the API send the same bytes. A Super
+    /// cameo's press is the armed pointer's own
+    /// ([`crate::sim::seat_targeting::SeatTargeting::press_super_weapon`]).
     pub fn press_cameo_type(
         &mut self,
         sim: &Simulation,
@@ -755,29 +738,6 @@ impl SeatSidebar {
         press: CameoPress,
         options: CameoClickOptions,
     ) -> Result<CameoClickOutcome, CameoPressRefusal> {
-        self.press_cameo_id(sim, rules, owner, CameoId::Object(type_id), press, options)
-    }
-
-    fn press_cameo_id(
-        &mut self,
-        sim: &Simulation,
-        rules: &RuleSet,
-        owner: InternedId,
-        id: CameoId,
-        press: CameoPress,
-        options: CameoClickOptions,
-    ) -> Result<CameoClickOutcome, CameoPressRefusal> {
-        let CameoId::Object(type_id) = id else {
-            // A superweapon cameo arms the live targeting owner; the target
-            // click is the phase 6 spatial action.
-            self.armed = matches!(press, CameoPress::Left).then_some(id);
-            return Ok(CameoClickOutcome {
-                click: CameoClick::default(),
-                commands: Vec::new(),
-                place_building: None,
-                place_refused: false,
-            });
-        };
         let object = sim
             .interner()
             .try_resolve(type_id)
@@ -802,9 +762,6 @@ impl SeatSidebar {
         );
         if options.shift_queue {
             click = click::shift_right_cancels_running(click, press);
-        }
-        if click.clear_building_placement {
-            self.armed = None;
         }
         self.record_cameo_click(sim, rules, owner, type_id, click);
         let mut commands = Vec::new();
@@ -904,7 +861,6 @@ impl SeatSidebar {
                             place_refused = true;
                         }
                         Some(Some(builder)) => {
-                            self.armed = Some(CameoId::Object(held_type));
                             place_building = Some(BuildingPlacementArm {
                                 type_id: held_type,
                                 held,

@@ -44,7 +44,7 @@ pub(super) fn execute_object_navigation(
     // SetTogglePowerMode(0) (0x00536617/0x00536A87), then SetWaypointMode,
     // SetRepairMode(0) and SetSellMode(0).
     crate::app::input::power_mode::disable(match_state);
-    let placement = match_state.input.armed_building_type().is_some();
+    let placement = match_state.input.targeting.armed_building_type().is_some();
     match_state
         .match_presentation
         .sidebar_gadget_state

@@ -376,6 +376,7 @@ pub(crate) fn place_ready_building_for_tab(
     };
     if match_state
         .input
+        .targeting
         .begin_building_placement(&held_type, held, owner_id)
     {
         centre_placement_on_factory(
@@ -1174,17 +1175,16 @@ pub(super) fn press_super_weapon(
 ) {
     let ares = crate::app::state::active_rules(frontend, match_state)
         .is_some_and(crate::rules::ruleset::RuleSet::ares_form);
-    let selection = (|| {
-        let runtime = match_state.sim_runtime.runtime()?;
+    let selection = match_state.sim_runtime.runtime().and_then(|runtime| {
         let sim = &runtime.simulation;
-        let rules = &runtime.resources.rules;
         let owner = sim.control_projection().local_command_house()?;
-        let type_id = sim.interner().get(section)?;
-        let view = crate::sim::superweapon::superweapon_views_for_owner(sim, rules, &owner)
-            .into_iter()
-            .find(|view| view.type_id == type_id)?;
-        Some((view, rules.super_weapon(section)?.action.clone()))
-    })();
+        crate::sim::seat_targeting::super_weapon_press_inputs(
+            sim,
+            &runtime.resources.rules,
+            owner,
+            section,
+        )
+    });
     let click = super::superweapon_cameo::press(
         &mut match_state.input,
         &mut match_state.match_presentation.sidebar_gadget_state,
@@ -1202,7 +1202,7 @@ pub(super) fn press_super_weapon(
         );
     }
     match click {
-        super::superweapon_cameo::SuperWeaponClick::Refused
+        crate::sim::seat_targeting::SuperWeaponClick::Refused
             if selection.as_ref().is_some_and(|(view, _)| {
                 if ares {
                     view.ares_refusal
@@ -1223,7 +1223,7 @@ pub(super) fn press_super_weapon(
                 push_local_eva(&mut match_state.match_audio, &cue);
             }
         }
-        super::superweapon_cameo::SuperWeaponClick::Target => {
+        crate::sim::seat_targeting::SuperWeaponClick::Target => {
             queue_selection_snapshot_command(
                 platform,
                 renderer,
@@ -1250,7 +1250,7 @@ pub(super) fn press_super_weapon(
                 push_local_eva(&mut match_state.match_audio, &cue);
             }
         }
-        super::superweapon_cameo::SuperWeaponClick::Launch(sw_type_id) => {
+        crate::sim::seat_targeting::SuperWeaponClick::Launch(sw_type_id) => {
             if let Some(owner) = preferred_command_owner(&match_state.sim_runtime) {
                 crate::app::input::commands::queue_super_weapon_click(
                     match_state,
@@ -1263,7 +1263,7 @@ pub(super) fn press_super_weapon(
         _ => {}
     }
     if ares
-        && click == super::superweapon_cameo::SuperWeaponClick::Refused
+        && click == crate::sim::seat_targeting::SuperWeaponClick::Refused
         && let Some(refusal) = selection.as_ref().and_then(|(view, _)| view.ares_refusal)
     {
         // 10034DA0: CanFire's refusal plays EVA.Impatient (default -1).

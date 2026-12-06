@@ -6,6 +6,7 @@
 use super::*;
 use crate::map::entities::EntityCategory;
 use crate::rules::superweapon_type::SuperWeaponKind;
+use crate::sim::seat_targeting::{launch_command, super_weapon_pointer_target_is_valid};
 use crate::sim::{
     combat::Health, game_entity::GameEntity, house_state::HouseState, world::Simulation,
 };
@@ -161,7 +162,7 @@ fn stock_command_target_check_remains_separate_from_pointer_gate() {
         Ok(())
     );
     assert_eq!(
-        super_weapon_click_command(&sim, &rules, viewer, shield, (12, 12)),
+        launch_command(&sim, &rules, viewer, shield, (12, 12), &[]),
         Some(Command::LaunchSuperWeapon {
             sw_type_id: shield,
             target_rx: 12,

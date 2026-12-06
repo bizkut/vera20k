@@ -5,7 +5,7 @@
 //! shells that reuse the same cursor/key plumbing). Sim-authoritative input —
 //! queued commands — lives in the simulation, never here.
 
-use crate::sim::intern::InternedId;
+use crate::sim::seat_targeting::{BuildingPlacementTarget, SeatTargeting, TargetingMode};
 use crate::sim::snapshot::saved_local_view::{
     SavedCursorModes, SavedLocalView, SavedLocalViewError, SavedTargeting,
 };
@@ -14,64 +14,12 @@ use std::collections::HashSet;
 use winit::event::MouseButton;
 use winit::keyboard::{KeyCode, ModifiersState};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TacticalPointerMode<'a> {
-    Ordinary,
-    SuperWeapon(&'a str),
-    RepairSell,
-    /// Display `+0x11B2` ([`crate::app::input::power_mode`]).
-    Power,
-}
-
-/// Client-side handles installed by ManualPlace4FB840. The House factory
-/// remains the owner of the completed object; these are cursor references,
-/// not a second ready-object registry. Type is independent of product pointer
-/// lifetime in DispatchPointerExpired7258D0.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct BuildingPlacementTarget {
-    type_id: String,
-    product_id: Option<u64>,
-    /// House+30 at4FB8C4 is captured as the existing command House identity.
-    owner: InternedId,
-}
-
-impl BuildingPlacementTarget {
-    pub(crate) fn type_id(&self) -> &str {
-        &self.type_id
-    }
-
-    pub(crate) fn product_id(&self) -> Option<u64> {
-        self.product_id
-    }
-
-    pub(crate) fn owner(&self) -> InternedId {
-        self.owner
-    }
-}
-
-/// Read-only current and deferred placement references at an input boundary.
-/// Diagnostics borrow the existing owner; they keep no second transaction.
-pub(crate) struct BuildingPlacementInputView<'a> {
-    pub(crate) current: Option<&'a BuildingPlacementTarget>,
-    pub(crate) saved_retry: Option<&'a BuildingPlacementTarget>,
-    pub(crate) current_preview_present: bool,
-    pub(crate) saved_preview_present: bool,
-}
-
-/// BandBoxLeftUp4ABBF5 saves current placement independently of its active
-/// cursor. A later HousePlace4FB35F failure restores this transaction, rather
-/// than inferring the target from the failing event's type.
-struct SavedBuildingPlacement {
-    target: BuildingPlacementTarget,
-    preview: Option<crate::sim::production::BuildingPlacementPreview>,
-}
-
 /// A saved view whose identities and selection timeline were checked against
 /// the prepared world. Commit performs no further admission or command work.
 #[derive(Debug)]
 pub(crate) struct PreparedSavedLocalView {
     saved: SavedLocalView,
-    targeting: Option<crate::app::types::TargetingMode>,
+    targeting: Option<TargetingMode>,
 }
 
 impl PreparedSavedLocalView {
@@ -114,7 +62,7 @@ impl PreparedSavedLocalView {
                 rules
                     .super_weapon(name)
                     .ok_or_else(|| unknown("superweapon", name))?;
-                Some(crate::app::types::TargetingMode::SuperWeapon(name.clone()))
+                Some(TargetingMode::SuperWeapon(name.clone()))
             }
             Some(SavedTargeting::BuildingPlacement {
                 type_id,
@@ -136,12 +84,8 @@ impl PreparedSavedLocalView {
                     .interner()
                     .get(owner)
                     .ok_or_else(|| unknown("placement House", owner))?;
-                Some(crate::app::types::TargetingMode::BuildingPlacement(
-                    BuildingPlacementTarget {
-                        type_id: type_id.clone(),
-                        product_id: *product_id,
-                        owner,
-                    },
+                Some(TargetingMode::BuildingPlacement(
+                    BuildingPlacementTarget::restored(type_id.clone(), *product_id, owner),
                 ))
             }
         };
@@ -171,14 +115,12 @@ impl PreparedSavedLocalView {
         // the outgoing world's mode ends here.
         sidebar.power_mode_on = false;
         sidebar.command_bar_closed = modes.command_bar_closed;
-        input.targeting_mode = self.targeting;
-        input.skirmish_spawn = None;
         // The preview is derived from the cursor; the next tactical frame
         // recomputes it. RESIDUAL: the BandBoxLeftUp retry copy (+1190..+1198)
         // loads raw and MouseLoad 0x005BDF70 never swizzles it, so natively it
         // keeps stale pointers after a load; VERA drops it, so no retry survives.
-        input.building_placement_preview = None;
-        input.saved_building_placement = None;
+        input.targeting.restore(self.targeting);
+        input.skirmish_spawn = None;
         // The foundation latch (+0x1174/+0x1181) is in the same Display body.
         input.foundation_latch = FoundationLatch::from_saved(modes.foundation);
         let (order, pending, follow) = self.saved.into_local_input();
@@ -344,21 +286,14 @@ pub(crate) struct MatchInputState {
     /// The object the camera is following, i.e. `DisplayClass +0x11A0` behind
     /// its valid byte `+0x119C`. `None` is the cleared pair.
     pub(crate) follow_target: Option<u64>,
-    /// Mutually-exclusive cursor-on-tactical-map targeting mode (building
-    /// placement OR superweapon). Right-click clears; Options preserves it. Arming one
-    /// kind clears the other.
-    pub(crate) targeting_mode: Option<crate::app::types::TargetingMode>,
+    /// The local player's armed pointer: building placement OR the selected
+    /// Super, with the placement transaction (`sim::seat_targeting`).
+    /// Right-click clears; Options preserves it.
+    pub(crate) targeting: SeatTargeting,
     /// An unconfirmed offline chat order temporarily owns the mouse without
     /// disturbing selected units or a ready sidebar product.
     pub(crate) skirmish_spawn: Option<super::chat::SpawnOrder>,
-    /// Current placement preview for the armed building, if any.
-    pub(crate) building_placement_preview: Option<crate::sim::production::BuildingPlacementPreview>,
     pub(crate) foundation_latch: FoundationLatch,
-    saved_building_placement: Option<SavedBuildingPlacement>,
-    /// How many placements a click handed to the simulation, and the last
-    /// one's type: what a client module's `PlacementEnded` reports
-    /// (`ui_modules`), however many render frames it missed.
-    building_placement_submits: (u32, Option<String>),
 }
 
 /// `DisplayClass +0x1174`, kept here as the foundation's top-left Cell, and `+0x1181`,
@@ -424,76 +359,6 @@ impl FoundationLatch {
 mod ready_building_placement_tests;
 
 impl MatchInputState {
-    /// DetermineAction692610 returns the selected object's action early.
-    /// With no selection, its armed targeted Super overrides Repair/Sell
-    /// and Power at692B06..692B24. Those three bytes are never on together
-    /// (their setters clear each other), so their arms' order is moot.
-    /// Cursor feedback and release share this decision; the existing Super
-    /// producer still owns target admission and launch.
-    /// Source: original gamemd.exe instructions.
-    pub(crate) fn tactical_pointer_mode(
-        &self,
-        sidebar: &crate::ui::sidebar::gadget_flash::SidebarGadgetState,
-        selection_empty: bool,
-    ) -> TacticalPointerMode<'_> {
-        if !selection_empty {
-            return TacticalPointerMode::Ordinary;
-        }
-        if let Some(section) = self
-            .targeting_mode
-            .as_ref()
-            .and_then(crate::app::types::TargetingMode::as_super_weapon)
-        {
-            return TacticalPointerMode::SuperWeapon(section);
-        }
-        if sidebar.repair_mode_on || sidebar.sell_mode_on {
-            return TacticalPointerMode::RepairSell;
-        }
-        if sidebar.power_mode_on {
-            return TacticalPointerMode::Power;
-        }
-        TacticalPointerMode::Ordinary
-    }
-
-    /// Display Cancel4AAD30 consumes one represented cursor rung: current
-    /// placement product, Repair/Sell, Power (4AADD0), then Super. The mode
-    /// setters still refuse a retained placement TYPE after its product
-    /// expires. The caller handles the beacon rung (4AAE47) and the final
-    /// UnselectAll rung. Waypoint remains an unrepresented Display flag.
-    /// Source: original gamemd.exe4AAD34..4AAE84.
-    pub(crate) fn cancel_pointer_mode(
-        &mut self,
-        sidebar: &mut crate::ui::sidebar::gadget_flash::SidebarGadgetState,
-    ) -> bool {
-        if self.cancel_building_placement() {
-            return true;
-        }
-        let placement_armed = self
-            .targeting_mode
-            .as_ref()
-            .and_then(crate::app::types::TargetingMode::as_building_placement)
-            .is_some();
-        if sidebar.repair_mode_on || sidebar.sell_mode_on {
-            sidebar.disable_selection_modes(placement_armed);
-            return true;
-        }
-        if sidebar.power_mode_on {
-            sidebar.set_power_mode(false, placement_armed, 0);
-            return true;
-        }
-        if self
-            .targeting_mode
-            .as_ref()
-            .and_then(crate::app::types::TargetingMode::as_super_weapon)
-            .is_some()
-        {
-            self.targeting_mode = None;
-            self.building_placement_preview = None;
-            return true;
-        }
-        false
-    }
-
     /// Record physical window input in the current screen's coordinate space.
     pub(crate) fn set_cursor_from_window(
         &mut self,
@@ -533,27 +398,6 @@ impl MatchInputState {
         zoom.map_or((self.cursor_x, self.cursor_y), |zoom| {
             zoom.source_to_window(self.cursor_x, self.cursor_y)
         })
-    }
-
-    /// The building-placement section name while targeting places one.
-    /// How many building placements a click handed to the simulation, and
-    /// the last one's type.
-    pub(crate) fn building_placement_submits(&self) -> (u32, Option<&str>) {
-        let (count, kind) = &self.building_placement_submits;
-        (*count, kind.as_deref())
-    }
-
-    pub(crate) fn armed_building_type(&self) -> Option<&str> {
-        self.targeting_mode
-            .as_ref()
-            .and_then(crate::app::types::TargetingMode::as_building_placement)
-    }
-
-    /// The super weapon section name while targeting fires one.
-    pub(crate) fn armed_super_weapon_type(&self) -> Option<&str> {
-        self.targeting_mode
-            .as_ref()
-            .and_then(crate::app::types::TargetingMode::as_super_weapon)
     }
 
     /// The OS pointer's last position in window pixels, while one is known.
@@ -712,12 +556,9 @@ impl MatchInputState {
             last_selection_click: None,
             build_repeat: Default::default(),
             follow_target: None,
-            targeting_mode: None,
+            targeting: SeatTargeting::default(),
             skirmish_spawn: None,
-            building_placement_preview: None,
             foundation_latch: FoundationLatch::default(),
-            saved_building_placement: None,
-            building_placement_submits: (0, None),
             camera_x: 0.0,
             camera_y: 0.0,
             pending_camera_scroll: Default::default(),
@@ -789,189 +630,6 @@ impl MatchInputState {
         (self.cursor_x.round() as i32, self.cursor_y.round() as i32)
     }
 
-    /// HouseClass::Manual_Place4FB852..4FB859 refuses every new entry while
-    /// a building placement is pending. SelectClass has already played the
-    /// click sound and queried the actual held object's builder.
-    /// Source: tools/sidebar_oracle/cameo_order.md, ready-building histories.
-    /// The caller clears selection and repair/sell only on first entry.
-    pub(crate) fn begin_building_placement(
-        &mut self,
-        type_id: &str,
-        product_id: u64,
-        owner: InternedId,
-    ) -> bool {
-        let armed = self
-            .targeting_mode
-            .as_ref()
-            .and_then(crate::app::types::TargetingMode::as_building_placement)
-            .is_some();
-        if armed {
-            false
-        } else {
-            self.targeting_mode = Some(crate::app::types::TargetingMode::BuildingPlacement(
-                BuildingPlacementTarget {
-                    type_id: type_id.to_string(),
-                    product_id: Some(product_id),
-                    owner,
-                },
-            ));
-            self.building_placement_preview = None;
-            true
-        }
-    }
-
-    /// Display4AAD30's building rung and Select6AADC9's own-factory prefix.
-    /// Neither consumes the House factory's completed object. A selected
-    /// superweapon has its own input owner and is outside this building rung.
-    pub(crate) fn cancel_building_placement(&mut self) -> bool {
-        // Both native client rungs require current product, not current type.
-        // An expired product can leave an orphan type/foundation pending.
-        if self.building_placement_issuer().is_none() {
-            return false;
-        }
-        self.clear_building_placement()
-    }
-
-    /// Explicit House placement/abandon tails clear the type/foundation even
-    /// when pointer expiry has already cleared the current product.
-    pub(crate) fn clear_building_placement(&mut self) -> bool {
-        if self
-            .targeting_mode
-            .as_ref()
-            .and_then(crate::app::types::TargetingMode::as_building_placement)
-            .is_none()
-        {
-            return false;
-        }
-        self.targeting_mode = None;
-        self.building_placement_preview = None;
-        true
-    }
-
-    /// BandBoxLeftUp4AB9B0 requires the current product, independently of
-    /// current type/foundation. Product-only expiry leaves those two intact.
-    pub(crate) fn building_placement_issuer(&self) -> Option<InternedId> {
-        let Some(crate::app::types::TargetingMode::BuildingPlacement(target)) =
-            &self.targeting_mode
-        else {
-            return None;
-        };
-        target.product_id.map(|_| target.owner)
-    }
-
-    /// DispatchPointerExpired7258D0 clears a matching current product
-    /// without dropping its type or active foundation. Alive/Health is not
-    /// this notification. Source: cameo_order.md product-only expiry history.
-    pub(crate) fn building_placement_pointer_expired(&mut self, stable_id: u64) {
-        if let Some(crate::app::types::TargetingMode::BuildingPlacement(target)) =
-            &mut self.targeting_mode
-            && target.product_id == Some(stable_id)
-        {
-            target.product_id = None;
-        }
-        // TacticalPointerExpired6DA57D..6DA5A5 drops the complete saved
-        // transaction when its product matches, independently of current.
-        if self
-            .saved_building_placement
-            .as_ref()
-            .is_some_and(|saved| saved.target.product_id == Some(stable_id))
-        {
-            self.saved_building_placement = None;
-        }
-    }
-
-    /// BandBoxLeftUp4ABBD7 clears the tab reference before4ABBF5..4ABC5D
-    /// transfers current placement to the one saved transaction and drops
-    /// the active cursor, even if OutList is full.
-    pub(crate) fn submit_building_placement(
-        &mut self,
-        sidebar: &mut crate::sim::seat_sidebar::SeatSidebar,
-    ) {
-        if let Some(crate::app::types::TargetingMode::BuildingPlacement(target)) =
-            &self.targeting_mode
-        {
-            sidebar.clear_ready_building(target.product_id);
-        }
-        let mode = self.targeting_mode.take();
-        match mode {
-            Some(crate::app::types::TargetingMode::BuildingPlacement(target)) => {
-                self.building_placement_submits = (
-                    self.building_placement_submits.0.wrapping_add(1),
-                    Some(target.type_id.clone()),
-                );
-                self.saved_building_placement = Some(SavedBuildingPlacement {
-                    target,
-                    preview: self.building_placement_preview.take(),
-                });
-            }
-            other => self.targeting_mode = other,
-        }
-    }
-
-    /// The pending grid's foundation: `SetPendingFoundation @ 0x004A8D50`
-    /// marks the saved transaction's cells (flag 4) at the click, and
-    /// HousePlace (`0x004FB328`, `0x004FB48F`) and PointerExpired
-    /// (`0x006DA58C`) unmark them as they drop it.
-    pub(crate) fn pending_building_placement_preview(
-        &self,
-    ) -> Option<&crate::sim::production::BuildingPlacementPreview> {
-        self.saved_building_placement
-            .as_ref()
-            .and_then(|saved| saved.preview.as_ref())
-    }
-
-    /// HousePlace4FB395..4FB49A restores the saved transaction, including an
-    /// empty one left by an earlier success, and consumes the old backup.
-    /// The caller recomputes the active preview from the actual cursor through
-    /// the existing placement-preview owner after a nonempty restoration.
-    pub(crate) fn retry_building_placement(&mut self) -> bool {
-        self.clear_building_placement();
-        let Some(saved) = self.saved_building_placement.take() else {
-            return false;
-        };
-        self.targeting_mode = Some(crate::app::types::TargetingMode::BuildingPlacement(
-            saved.target,
-        ));
-        self.building_placement_preview = saved.preview;
-        true
-    }
-
-    /// HousePlace4FB328..4FB33F clears both current and saved building
-    /// placement after successful Unlimbo and BuildingSlam.
-    pub(crate) fn finish_building_placement(&mut self) {
-        self.clear_building_placement();
-        self.saved_building_placement = None;
-    }
-
-    /// Consume the ordered native lifecycle facts through this input owner.
-    /// Returning true requests an actual-cursor preview refresh after retry.
-    pub(crate) fn apply_lifecycle_output(
-        &mut self,
-        output: &crate::sim::world::LifecycleOutput,
-        local_house: Option<InternedId>,
-    ) -> bool {
-        use crate::sim::world::LifecycleOutput;
-        match *output {
-            LifecycleOutput::BuildingPlacementRetry { owner } if local_house == Some(owner) => {
-                return self.retry_building_placement();
-            }
-            LifecycleOutput::BuildingPlacementSucceeded { owner } if local_house == Some(owner) => {
-                self.finish_building_placement();
-            }
-            LifecycleOutput::BuildingProductionAbandoned { owner }
-            | LifecycleOutput::ConstructionYardCaptured { owner }
-                if local_house == Some(owner) =>
-            {
-                self.clear_building_placement();
-            }
-            LifecycleOutput::ObjectPointerExpired { stable_id } => {
-                self.building_placement_pointer_expired(stable_id);
-            }
-            _ => {}
-        }
-        false
-    }
-
     /// New-scenario installation discards references into the outgoing world.
     pub(crate) fn reset_targeting_for_new_world(&mut self) {
         self.reset_cheer_clock();
@@ -990,27 +648,7 @@ impl MatchInputState {
         self.skirmish_spawn = None;
         // The double-click chain belongs to the outgoing tactical view.
         self.last_selection_click = None;
-        self.targeting_mode = None;
-        self.building_placement_preview = None;
-        self.saved_building_placement = None;
-    }
-
-    pub(crate) fn building_placement_view(&self) -> BuildingPlacementInputView<'_> {
-        BuildingPlacementInputView {
-            current: self.targeting_mode.as_ref().and_then(|mode| match mode {
-                crate::app::types::TargetingMode::BuildingPlacement(target) => Some(target),
-                _ => None,
-            }),
-            saved_retry: self
-                .saved_building_placement
-                .as_ref()
-                .map(|saved| &saved.target),
-            current_preview_present: self.building_placement_preview.is_some(),
-            saved_preview_present: self
-                .saved_building_placement
-                .as_ref()
-                .is_some_and(|saved| saved.preview.is_some()),
-        }
+        self.targeting.reset();
     }
 
     pub(crate) fn minimap_press_active(&self) -> bool {
@@ -1140,17 +778,13 @@ impl MatchInputState {
             &[],
         );
         let alive = |id: &u64| simulation.entities().get(*id).is_some();
-        let targeting = self.targeting_mode.as_ref().map(|mode| match mode {
-            crate::app::types::TargetingMode::BuildingPlacement(target) => {
-                SavedTargeting::BuildingPlacement {
-                    type_id: target.type_id.clone(),
-                    product_id: target.product_id.filter(alive),
-                    owner: simulation.interner().resolve(target.owner).to_owned(),
-                }
-            }
-            crate::app::types::TargetingMode::SuperWeapon(name) => {
-                SavedTargeting::SuperWeapon(name.clone())
-            }
+        let targeting = self.targeting.mode().map(|mode| match mode {
+            TargetingMode::BuildingPlacement(target) => SavedTargeting::BuildingPlacement {
+                type_id: target.type_id().to_owned(),
+                product_id: target.product_id().filter(alive),
+                owner: simulation.interner().resolve(target.owner()).to_owned(),
+            },
+            TargetingMode::SuperWeapon(name) => SavedTargeting::SuperWeapon(name.clone()),
         });
         SavedLocalView::new(
             self.view_bookmarks.saved_cells(),

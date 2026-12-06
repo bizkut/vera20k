@@ -61,7 +61,7 @@ pub(crate) fn set_place_beacon_mode(
         .sidebar_gadget_state
         .set_beacon_mode(
             request,
-            match_state.input.armed_building_type().is_some(),
+            match_state.input.targeting.armed_building_type().is_some(),
             can_place,
         );
     if entered == Some(true) {

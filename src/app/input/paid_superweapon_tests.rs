@@ -1,8 +1,24 @@
 use super::*;
 use crate::rules::{ini_parser::IniFile, ruleset::RuleSet};
 use crate::sim::house_state::HouseState;
+use crate::sim::seat_targeting::{SeatTargeting, launch_command};
 use crate::sim::superweapon::SuperWeaponInstance;
 use crate::sim::world::Simulation;
+
+/// The cancellation a seat's pointer holding `selected` submits
+/// ([`SeatTargeting::paid_cursor_cancellation`]).
+fn paid_super_weapon_cursor_cancellation(
+    sim: &Simulation,
+    rules: &RuleSet,
+    owner: InternedId,
+    selected: Option<&str>,
+) -> Option<Command> {
+    let mut targeting = SeatTargeting::default();
+    if let Some(name) = selected {
+        targeting.select_super_weapon(name.to_owned());
+    }
+    targeting.paid_cursor_cancellation(sim, rules, owner, &[])
+}
 
 fn fixture(paid: bool) -> (RuleSet, Simulation, InternedId, InternedId, InternedId) {
     let ini = crate::sim::arena_fixture::clear_ground_ini(&format!(
@@ -57,7 +73,7 @@ fn drain(sim: &mut Simulation, rules: &RuleSet) {
 fn paid_superweapon_input_final_and_mode_switch_use_the_saved_ticket() {
     let _ares = crate::rules::ares_switch::read_ares_way(true);
     let (rules, mut sim, owner, source, destination) = fixture(true);
-    let source_click = super_weapon_click_command(&sim, &rules, owner, source, (10, 10)).unwrap();
+    let source_click = launch_command(&sim, &rules, owner, source, (10, 10), &[]).unwrap();
     schedule_command_in_sim(&mut sim, "Americans", source_click);
     drain(&mut sim, &rules);
     let ticket = sim.paid_super_weapon_selection(owner).unwrap();
@@ -68,8 +84,7 @@ fn paid_superweapon_input_final_and_mode_switch_use_the_saved_ticket() {
             Some(Command::CancelPaidSuperWeapon { selection: ticket })
         );
     }
-    let final_click =
-        super_weapon_click_command(&sim, &rules, owner, destination, (15, 15)).unwrap();
+    let final_click = launch_command(&sim, &rules, owner, destination, (15, 15), &[]).unwrap();
     assert!(
         matches!(final_click, Command::CompletePaidSuperWeapon { selection, .. } if selection == ticket)
     );
@@ -85,7 +100,7 @@ fn paid_superweapon_input_free_pair_keeps_native_command_shape() {
     let (rules, sim, owner, source, destination) = fixture(false);
     for sw_type_id in [source, destination] {
         assert_eq!(
-            super_weapon_click_command(&sim, &rules, owner, sw_type_id, (10, 10)),
+            launch_command(&sim, &rules, owner, sw_type_id, (10, 10), &[]),
             Some(Command::LaunchSuperWeapon {
                 sw_type_id,
                 target_rx: 10,
@@ -94,4 +109,35 @@ fn paid_superweapon_input_free_pair_keeps_native_command_shape() {
         );
     }
     assert!(paid_super_weapon_cursor_cancellation(&sim, &rules, owner, None).is_none());
+}
+
+/// A headless seat's source click, cancel and second source click can all
+/// wait unqueued (its ledger, its batch): the second click's ticket takes a
+/// sequence past the first, so the receiver admits it after the cancel
+/// instead of refusing it as the first one's stale twin.
+#[test]
+fn a_reselected_source_click_takes_a_sequence_past_the_staged_one() {
+    let _ares = crate::rules::ares_switch::read_ares_way(true);
+    let (rules, mut sim, owner, source, _) = fixture(true);
+    let first = launch_command(&sim, &rules, owner, source, (10, 10), &[]).unwrap();
+    let Command::BeginPaidSuperWeapon { selection, .. } = first else {
+        panic!("a paid source click begins a ticket: {first:?}");
+    };
+    let staged = [first.clone(), Command::CancelPaidSuperWeapon { selection }];
+    let second = launch_command(&sim, &rules, owner, source, (12, 12), &staged).unwrap();
+    let Command::BeginPaidSuperWeapon {
+        selection: reselected,
+        ..
+    } = second
+    else {
+        panic!("the second source click begins a ticket: {second:?}");
+    };
+    for command in staged.iter().chain([&second]) {
+        sim.apply_command("Americans", command, Some(&rules));
+    }
+    assert_eq!(
+        sim.paid_super_weapon_selection(owner),
+        Some(reselected),
+        "the re-armed source keeps its ticket (first was {selection:?})"
+    );
 }

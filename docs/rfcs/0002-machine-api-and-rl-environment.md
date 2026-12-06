@@ -2,7 +2,7 @@
 
 | | |
 | --- | --- |
-| RFC version | 0.13.0 |
+| RFC version | 0.25.0 |
 | Status | Draft. Phases 1 to 3 are implemented as protocol 0.3 (one seat against computers, raw interface, the `pyvera` environment and the mini-games: [protocol](../api/protocol.md), [environment](../api/environment.md), [mini-games](../api/mini_games.md)); each phase's residuals are listed below its as-built section ([2](#phase-2-as-built), [3](#phase-3-as-built)). Phase 4's replay, exchange, observers, chat, interface track and mod launches are built ([as built so far](#phase-4-as-built-so-far)); the LAN comparison is recorded below. The phase 0 budget targets remain to be measured when asked for. |
 | Created | 2026-11-30 |
 | APIs | `vera:api@0.16` (preview) |
@@ -1696,10 +1696,11 @@ radar event, follow, held scroll), `ActionUiMode` (Formation Line, Formation
 Lock, Ferry, Guard Zone), `ActionDeleteMarked`, `ActionAutoLoad`,
 `ActionTaunt` relayed as `ResponseObservation.taunt`, and
 `ActionToggleMode.MODE_BEACON`; the point each armed mode completes stays
-phase 6. `ActionFireTacticalSw` is the one refused row: the key presses the
-windowed client's superweapon sidebar, whose ordering, filters and expanded
-state are the phase 6 spatial work, so it answers `NOT_SUPPORTED` while the
-catalog test still classifies the key as that action. `abilities{unit}` (`QueryAbilities`, `QueryResult.abilities`) answers
+phase 6. `ActionFireTacticalSw` is the one refused row: the key presses Phobos'
+superweapon sidebar, which is unported Phobos code (`cfg(feature = "phobos")`,
+which no build compiles, [Phobos](../phobos.md)), so no VERA build has the key
+and the action answers `NOT_SUPPORTED`. Porting that sidebar into every build
+behind the Phobos switch is a Phobos chain of its own, not a phase 6 one. `abilities{unit}` (`QueryAbilities`, `QueryResult.abilities`) answers
 one seat-owned unit's command rows from the click-resolution predicates with
 `needs_point`, and `Observation.abilities` is the union over the current
 selection. The windowed game was measured unchanged: a fresh paired LAN
@@ -1708,8 +1709,7 @@ checksum arrays and identical 15-frame simulation hashes for both peers and
 both rounds, each binary replayed the other's streams to the same state, and
 all old and new LAN replays verified to every recorded hash. Residuals:
 beacon placement and deletion (the PlaceBeacon key itself is a network match
-only, as in the client), building/superweapon placement, the FireTacticalSW
-sidebar, ferry and guard-zone clicks, formation-line drags and a UseAI
+only, as in the client), building/superweapon placement, ferry and guard-zone clicks, formation-line drags and a UseAI
 superweapon's shared-selector launch are the phase 6 spatial actions;
 `AutoLoad` and taunts keep the client's network/single-player gates; the `abilities` rows
 that need private type gates (PlantC4, Ares archive) and wall/ready-building
@@ -1920,6 +1920,64 @@ clicks in time is the caller's choice of `MODE_ALL_TYPE_SCREEN`; the headless sc
 phase 5's simulation anchors instead of the client's painted anchors and does not leave out a
 deploying unit (`0x0073CF46`), as `KIND_TYPE` already does.
 
+### Phase 6, chain 4b as built (protocol 0.21)
+
+Building placement and superweapon targeting. The armed tactical pointer moved to one core
+owner, `sim::seat_targeting::SeatTargeting`: the ready building waiting to be placed and the
+selected Super (`0x008809A0`), with the placement transaction the windowed client kept in its
+input state — `HouseClass::Manual_Place 0x004FB840` and its refusal while a placement is pending
+(`0x004FB852..0x004FB859`), the submit to the one retry copy (`BandBox_LeftUp
+0x004ABBD7..0x004ABC5D`), the receiver's retry, success and abandon facts (`HouseClass::Place
+0x004FB0E0`, `0x004FB328`, `0x004FB395..0x004FB49A`), product expiry (`0x007258D0`,
+`0x006DA57D`), the cancel rungs (`Display::Cancel 0x004AAD30`) and DetermineAction's
+empty-selection Super arm (`0x00692610..0x00692673`, `0x00692B06..0x00692B24`). The Super click
+(`SelectClass::Action 0x006AAE6D..0x006AAFB8`: CanFire, the cost, Ares' constraint and AutoFire
+refusals, the immediate launch of an action-less or UseAI type at (0,0)), SPECIAL_PLACE's type
+(`0x004AC20C..0x004AC21A`, Ares hook `0x4AC20C`), the Force Shield pointer gate
+(`SuperWeaponType::GetAction 0x006CEF80`), the paid two-click tickets and the launch tails'
+selection writes (Chrono Warp `0x006CC46E`, the clears, revoke `0x0050AF10`) moved with it, out of
+`app/input/{state, commands, superweapon_cameo}.rs` and `app/match_runtime/super_selection.rs`.
+The placement branch's decision (`0x004ABA16..0x004ABC67`: the type's offset, the fresh
+proximity +0x1180, the visibility +0x1181, CannotDeployHere `0x004ABC76`) is
+`SeatTargeting::click_placement`; the client passes its latched visibility, an API seat its own
+shroud at the clicked origin. The windowed client holds one owner and keeps the cursor preview,
+art, EVA, sounds and messages; each API seat holds one in its book, follows its own launches'
+tails and placement facts every frame, and `SeatSidebar` no longer keeps an armed cameo of its
+own. Finding 12, here: the placement preview read the session's current house as the shroud
+viewer and "local owner"; it now takes the viewer (`placement_preview_for_owner_with_overlays`),
+so a lockstep seat's preview, query and click are its own.
+
+Protocol 0.21 adds `ActionPlaceBuilding`, `ActionSuperWeaponTarget`, `ActionRightClick` and
+`ObservationUI.targeting`. `ActionSpatialOrder` is now the release's full order: an armed
+building takes the click whatever the selection, a selected Super takes it with nothing selected,
+and with a selection the Super stays selected and the click is the selection's. A local placement
+refusal answers `CANNOT_PLACE` and stays armed. `ActionCameoClick` on a ready building arms the
+placement and clears the cursor modes and selection (offline the client's empty `Select`), and on
+a Super runs the Super click, refusing `NOT_READY`. `ActionRightClick` is `DisplayClass::RightUp
+0x004AAE47` with native defaults. Raw row 12 is held to the client's local refusal, so a seat can
+neither build outside its area nor probe its shroud with placements. The toggle modes read the
+seat's pending placement. NPatch's Super drop (NPExt item 89) on the Repair/Sell turn-on and the
+Recall, AddTeam and Center keys, with those keys' map-mode clears, is one core decision
+(`SeatTargeting::npatch_drop_super_weapon`, `team_key_clear_modes`) for the client and every seat.
+The client's paid-pointer reconcile (`reconcile_paid_super_weapon_cursor`, after every input and
+frame) runs for an API seat after each admitted batch and each frame: a ticket its pointer no
+longer holds is cancelled by the seat's own command, projected past the commands the seat issued
+that the game has not executed (`projected_paid_super_weapon_selection_after`). A paid source
+click allocates its ticket sequence past the same unexecuted commands and the batch's earlier
+ones, so a source re-targeted before the seat steps is never the stale twin of its cancelled
+first click.
+
+Ambiguities resolved here: a refused local placement is an issue-time `CANNOT_PLACE` (the player
+hears CannotDeployHere); an API seat's +0x1181 is its shroud at the clicked origin, which a cursor
+resting at the point latches; an API seat's paid-ticket cancellation rides beside its actions,
+untracked like an interface `Select`, and is sealed at its next step. Residuals: the minimap's placement and
+superweapon releases wait for the radar's keep table and pick (the radar placement's visibility
+is the last tactical latch, which a headless seat lacks); beacons (store, routing, observation,
+alert, the Delete key's beacon arm) are the next chain; the repair, sell and on-line clicks,
+ferry, guard-zone and formation-line clicks remain chain 4c; FireTacticalSW is a Phobos residual
+(above). The PowersUpBuilding proximity arm (`0x004ABA64..0x004ABA9D`) stays dormant as in the
+client.
+
 ## Risks
 
 | Risk | Effect | Answer |
@@ -1963,6 +2021,7 @@ deploying unit (`0x0073CF46`), as `KIND_TYPE` already does.
 
 | Version | Date | Change |
 | --- | --- | --- |
+| 0.25.0 | 2026-12-06 | Phase 6, chain 4b: building placement and superweapon targeting (protocol 0.21). The armed pointer and placement transaction moved to `sim::seat_targeting` for the client and every seat; `PlaceBuilding`, `SuperWeaponTarget`, `RightClick`, `ObservationUI.targeting`; `Order` routes to the armed mode; raw row 12 takes the client's local refusal; the placement preview takes its viewer (finding 12). FireTacticalSW recorded as a Phobos residual: the Phobos superweapon sidebar is in no build. Residuals: minimap forms, beacons (next chain), chain 4c clicks. |
 | 0.24.0 | 2026-12-06 | Phase 6, chain 4a: the screen spatial actions (protocol 0.20). `SelectPoint`, `SelectRect`, `Order` and `UnitCommand` at a `SpatialPoint` through the seat's pick and the client's own release owners, `CameraMove{minimap_point, screen_point}`, and `ACTION_RESULT_STALE_CAMERA` for a stale stamp. The click-cell resolution has one owner (`seat_pick::world_point_to_cell`) and the headless band preflight registers live buildings in bulk. Residuals: the minimap order forms (radar object pick and keep table), and the mode clicks of chains 4b and 4c. |
 | 0.23.0 | 2026-12-06 | Phase 6, chain 3: the screen object layers (protocol 0.19). `SpatialScreenLayers` gains ground, bridge-deck and air `SpatialObjectBundle`s drawn from exactly the seat's raw units by their display layer (`Simulation::entity_display_layer`), anchored where the pick tests them (`SpatialProjection::screen_world_point_bin`), nearest by the pick's integer score (`seat_pick::pick_distance`) with ties to the lower tag, and building foundations in the bins no anchor won. Residuals: `cargo_ratio`, `storage_ratio`, `placeholder` and enemy cloaked objects. |
 | 0.22.0 | 2026-12-03 | Phase 6, chain 2: the screen terrain layers (protocol 0.18). `ScreenSampler` caches the bin → cell map per camera, setup and terrain revision; `RequestObservation.spatial_layers` fills `Observation.spatial.screen`, and `SpatialCameraSetup.speed_type` chooses the `pathable` row. Every value follows the read gate; `placement` reads the armed building through `Placeable`, and the `effects` area uses each sim owner's shape. Minimap layers and spatial actions remain later chains. |

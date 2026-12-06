@@ -35,12 +35,13 @@ use vera20k_core::sim::seat_selection::{
     self, CategoryNavigation, CategoryNavigationKind, ObjectDirection, SeatSelection,
     SelectionMutation,
 };
-use vera20k_core::sim::seat_sidebar::{CameoPress, SeatSidebar};
+use vera20k_core::sim::seat_sidebar::{CameoId, CameoPress, SeatSidebar};
 use vera20k_core::sim::seat_spatial::SpatialCameraSetup;
+use vera20k_core::sim::seat_targeting::{self, SeatTargeting, SuperWeaponClick};
 use vera20k_core::sim::world::Simulation;
 use vera20k_wasm_ext::{NAME_SUPER_WEAPON, NAME_TECHNO_TYPE, Order, Status};
 
-use super::{Reader, click, seat_view};
+use super::{Reader, click, ledger, seat_view};
 use crate::proto;
 
 mod spatial;
@@ -146,6 +147,7 @@ pub(crate) fn check_actions_with_options(
         seat,
         actions,
         staged_commands,
+        &[],
         raw_affects_selection,
         selection,
         control_groups,
@@ -153,6 +155,7 @@ pub(crate) fn check_actions_with_options(
         planning,
         plan_reservation,
         sidebar,
+        &mut SeatTargeting::default(),
         camera,
         &mut input_modes,
         &mut formation_locks,
@@ -171,6 +174,7 @@ pub(crate) fn check_actions_with_interface(
     seat: u32,
     actions: &[proto::Action],
     staged_commands: usize,
+    staged_paid: &[Command],
     raw_affects_selection: bool,
     selection: &mut SeatSelection,
     control_groups: &mut SeatControlGroups,
@@ -178,6 +182,7 @@ pub(crate) fn check_actions_with_interface(
     planning: &mut SeatPlanningMode,
     plan_reservation: &PlanReservation,
     sidebar: &mut SeatSidebar,
+    targeting: &mut SeatTargeting,
     camera: &mut SeatCamera,
     input_modes: &mut SeatInputModes,
     formation_locks: &mut FormationLocks,
@@ -211,7 +216,9 @@ pub(crate) fn check_actions_with_interface(
         house,
         bounds: scenario.runtime.view().playfield_authority().0,
         spatial,
+        paid: &[],
     };
+    let mut paid = staged_paid.to_vec();
     // Checking never mutates the seat's selection: a refused or rate-limited
     // batch leaves it exactly as it was. Only a fully admitted batch commits
     // the draft.
@@ -221,6 +228,7 @@ pub(crate) fn check_actions_with_interface(
     let mut draft_planning = planning.clone();
     let mut draft_reservation = plan_reservation.clone();
     let mut draft_sidebar = sidebar.clone();
+    let mut draft_targeting = targeting.clone();
     let mut draft_camera = camera.clone();
     let mut draft_input_modes = *input_modes;
     let mut draft_locks = formation_locks.clone();
@@ -263,7 +271,10 @@ pub(crate) fn check_actions_with_interface(
             ))
         } else {
             check_action(
-                &context,
+                &Context {
+                    paid: &paid,
+                    ..context
+                },
                 action,
                 &mut draft,
                 &mut draft_groups,
@@ -271,6 +282,7 @@ pub(crate) fn check_actions_with_interface(
                 &mut draft_planning,
                 &mut draft_reservation,
                 &mut draft_sidebar,
+                &mut draft_targeting,
                 &mut draft_camera,
                 &mut draft_input_modes,
                 &mut draft_locks,
@@ -301,6 +313,15 @@ pub(crate) fn check_actions_with_interface(
                     additive: false,
                 });
             }
+        }
+        if let Ok(checked) = &checked {
+            paid.extend(
+                checked
+                    .commands
+                    .iter()
+                    .filter(|command| ledger::is_paid_super_weapon_command(command))
+                    .cloned(),
+            );
         }
         outcomes.push(checked);
     }
@@ -342,6 +363,7 @@ pub(crate) fn check_actions_with_interface(
     *order_modes = draft_modes;
     *planning = draft_planning;
     *sidebar = draft_sidebar;
+    *targeting = draft_targeting;
     *camera = draft_camera;
     *input_modes = draft_input_modes;
     *formation_locks = draft_locks;
@@ -406,6 +428,7 @@ pub(crate) fn command_unit(command: &Command) -> Option<u64> {
 }
 
 /// The one check for an action: the house actions, then the command table.
+#[derive(Clone, Copy)]
 struct Context<'a> {
     view: ClientView<'a>,
     sim: &'a Simulation,
@@ -417,6 +440,10 @@ struct Context<'a> {
     /// The seat's spatial grid (RFC 0002 section 11): where a screen or
     /// minimap point of a spatial action lies.
     spatial: SpatialCameraSetup,
+    /// The seat's paid two-click Super commands the game has not queued yet:
+    /// its ledger's, then this batch's earlier actions', in issue order. A
+    /// source click allocates its ticket sequence past them.
+    paid: &'a [Command],
 }
 
 fn check_action(
@@ -428,6 +455,7 @@ fn check_action(
     planning: &mut SeatPlanningMode,
     plan_reservation: &mut PlanReservation,
     sidebar: &mut SeatSidebar,
+    targeting: &mut SeatTargeting,
     camera: &mut SeatCamera,
     input_modes: &mut SeatInputModes,
     formation_locks: &mut FormationLocks,
@@ -476,20 +504,34 @@ fn check_action(
             choice,
             selection,
             control_groups,
+            order_modes,
+            targeting,
             planning.active(),
             camera,
         ),
         proto::action::Action::Plan(plan) => check_plan(context, action, plan, plan_reservation),
-        proto::action::Action::Mode(mode) => {
-            check_toggle_mode(context, action, mode, selection, order_modes, planning)
-        }
+        proto::action::Action::Mode(mode) => check_toggle_mode(
+            context,
+            action,
+            mode,
+            selection,
+            order_modes,
+            planning,
+            targeting,
+        ),
         proto::action::Action::SidebarTab(tab) => check_sidebar_tab(context, action, tab, sidebar),
         proto::action::Action::SidebarScroll(scroll) => {
             check_sidebar_scroll(context, action, scroll, sidebar)
         }
-        proto::action::Action::CameoClick(click) => {
-            check_cameo_click(context, action, click, sidebar)
-        }
+        proto::action::Action::CameoClick(click) => check_cameo_click(
+            context,
+            action,
+            click,
+            sidebar,
+            targeting,
+            order_modes,
+            selection,
+        ),
         proto::action::Action::CameraMove(move_) => {
             check_camera_move(context, action, move_, camera)
         }
@@ -508,6 +550,7 @@ fn check_action(
                 camera,
                 order_modes,
                 sidebar,
+                targeting,
                 input_modes,
                 planning,
                 plan_reservation,
@@ -517,6 +560,30 @@ fn check_action(
         proto::action::Action::UnitCommand(command) => {
             spatial::check_unit_command(context, action, command, selection, camera)
         }
+        proto::action::Action::PlaceBuilding(place) => spatial::check_place_building(
+            context,
+            action,
+            place.point.as_ref(),
+            camera,
+            targeting,
+            sidebar,
+        ),
+        proto::action::Action::SuperWeaponTarget(target) => spatial::check_super_weapon_target(
+            context,
+            action,
+            target.point.as_ref(),
+            camera,
+            selection,
+            targeting,
+        ),
+        proto::action::Action::RightClick(_) => check_right_click(
+            context,
+            action,
+            selection,
+            order_modes,
+            input_modes,
+            targeting,
+        ),
         proto::action::Action::Camera(camera_action) => {
             check_camera_action(context, action, camera_action, selection, camera, radar)
         }
@@ -794,8 +861,8 @@ fn check_ui_mode(
 }
 
 /// `ActionDeleteMarked` (`DeleteCommand731A10`): the retained Planning Mode
-/// highlight's node. The API seat has no beacon store, so a beacon half is
-/// the phase 6 spatial action. A key with no live highlight does nothing.
+/// highlight's node. The API seat has no beacon store yet, so the beacon half
+/// comes with the beacon chain. A key with no live highlight does nothing.
 fn check_delete_marked(
     context: &Context<'_>,
     action: &proto::Action,
@@ -819,11 +886,10 @@ fn check_delete_marked(
 }
 
 /// `ActionFireTacticalSw` (Phobos `FireTacticalSW1..10`): the key presses a
-/// row of the superweapon sidebar, whose ordering, filters and expanded state
-/// the windowed client owns (`app/presentation/sw_sidebar.rs`). That list is
-/// the phase 6 spatial work, so the action is refused explicitly rather than
-/// guessed from the Defense strip; the catalog test classifies the key as
-/// this action, not presentation only.
+/// row of Phobos' superweapon sidebar. That sidebar, its keys and its
+/// toggle are unported Phobos code (`cfg(feature = "phobos")`, which no build
+/// compiles: docs/phobos.md), so no VERA build has the key and the action is
+/// refused rather than guessed from the Defense strip.
 fn check_fire_tactical_sw(
     context: &Context<'_>,
     action: &proto::Action,
@@ -833,7 +899,7 @@ fn check_fire_tactical_sw(
     let _ = (context, action, press, sidebar);
     Err(failure(
         proto::ActionResultCode::ActionResultNotSupported,
-        "FireTacticalSW needs the seat's superweapon sidebar: a phase 6 spatial action",
+        "FireTacticalSW presses Phobos' superweapon sidebar, which no VERA build has yet",
     ))
 }
 
@@ -1082,6 +1148,8 @@ fn check_selection(
     selection: &proto::ActionSelection,
     owner: &mut SeatSelection,
     control_groups: &mut SeatControlGroups,
+    order_modes: &mut SeatOrderModes,
+    targeting: &mut SeatTargeting,
     planning_active: bool,
     camera: &mut SeatCamera,
 ) -> Result<CheckedAction, Failure> {
@@ -1235,6 +1303,15 @@ fn check_selection(
         | Kind::GroupRecall
         | Kind::GroupRecallAdditive
         | Kind::GroupCenter => {
+            // Recall, AddTeam and Center start by turning the armed map modes
+            // off (NPatch: and the Super pointer); Assign and VERA's add keep
+            // them, as the client's team keys do.
+            if matches!(
+                kind,
+                Kind::GroupRecall | Kind::GroupRecallAdditive | Kind::GroupCenter
+            ) {
+                targeting.team_key_clear_modes(order_modes, context.rules.npatch_fixes());
+            }
             return check_control_group(
                 context,
                 action,
@@ -1951,8 +2028,11 @@ fn check_toggle_mode(
     selection: &mut SeatSelection,
     order_modes: &mut SeatOrderModes,
     planning: &mut SeatPlanningMode,
+    targeting: &mut SeatTargeting,
 ) -> Result<CheckedAction, Failure> {
     use proto::action_toggle_mode::Mode;
+    // The setters refuse while a placement TYPE is pending (`+0x11A8`).
+    let placement_armed = targeting.armed_building_type().is_some();
 
     let sim = context.sim;
     let house = context.house;
@@ -1978,9 +2058,12 @@ fn check_toggle_mode(
             } else {
                 seat_order_modes::SelectionMode::Sell
             };
-            // The API has no pending placement (the placement action is
-            // phase 6), so nothing refuses the transition but the gate.
-            unselect = order_modes.toggle_selection_mode(mode, false, i32::from(owned));
+            unselect = order_modes.toggle_selection_mode(mode, placement_armed, i32::from(owned));
+            // NPatch (NPExt item 89, #2940): turning either mode on also
+            // drops the bare Super pointer, as the client's toggle does.
+            if unselect {
+                targeting.npatch_drop_super_weapon(context.rules.npatch_fixes());
+            }
         }
         Mode::Online => {
             if !context.rules.ares() || !context.rules.ares_toggle_power_allowed() {
@@ -1990,7 +2073,7 @@ fn check_toggle_mode(
                 ));
             }
             let owned = seat_order_modes::house_has_manageable_building(sim, house);
-            unselect = order_modes.set_power_mode(true, false, i32::from(owned));
+            unselect = order_modes.set_power_mode(true, placement_armed, i32::from(owned));
         }
         Mode::Planning => {
             if planning.active() {
@@ -2042,7 +2125,7 @@ fn check_toggle_mode(
             }
             unselect = order_modes.set_beacon_mode(
                 seat_order_modes::BeaconModeRequest::Toggle,
-                false,
+                placement_armed,
                 true,
             ) == Some(true);
         }
@@ -2140,13 +2223,21 @@ fn check_sidebar_scroll(
     })
 }
 
-/// `ActionCameoClick`: the game's own cameo press, producing the client's
-/// native PRODUCE/SUSPEND/ABANDON/PLACE records.
+/// `ActionCameoClick`: the game's own cameo press (`SelectClass::Action @
+/// 0x006AAD00`), producing the client's native PRODUCE/SUSPEND/ABANDON/PLACE
+/// records. A ready building's left press arms the seat's placement
+/// (`HouseClass::Manual_Place 0x004FB840`); a Super cameo's press is the
+/// armed pointer's own decision. Entering either clears the cursor-mode bytes
+/// and the selection (`0x004FB883..0x004FB8A2`, `0x006AAF46..0x006AAF9D`),
+/// as the windowed client's `dispatch::sidebar` and `press_super_weapon` do.
 fn check_cameo_click(
     context: &Context<'_>,
     action: &proto::Action,
     click: &proto::ActionCameoClick,
     sidebar: &mut SeatSidebar,
+    targeting: &mut SeatTargeting,
+    order_modes: &mut SeatOrderModes,
+    selection: &mut SeatSelection,
 ) -> Result<CheckedAction, Failure> {
     let Some(tab) = sidebar_tab(click.tab) else {
         return Err(failure(
@@ -2165,36 +2256,146 @@ fn check_cameo_click(
             ));
         }
     };
-    let options = vera20k_core::sim::seat_sidebar::CameoClickOptions {
-        building_production_queue: context.rules.general.building_production_queue,
-        shift_queue: false,
-        shift_queue_count: 1,
-        ares: context.rules.ares(),
-        shift: false,
-        front: false,
-    };
-    let index = usize::try_from(click.index).unwrap_or(usize::MAX);
-    match sidebar.press_cameo(
-        context.sim,
-        context.rules,
-        context.house,
-        tab,
-        index,
-        press,
-        options,
-    ) {
-        Ok(outcome) => Ok(CheckedAction {
-            action: action.clone(),
-            units: Vec::new(),
-            commands: outcome.commands,
-            no_commands_ok: true,
-            selection_command: None,
-        }),
-        Err(_) => Err(failure(
+    let no_cameo = || {
+        failure(
             proto::ActionResultCode::ActionResultInvalidTarget,
             "no cameo at that index in the seat's strip",
-        )),
+        )
+    };
+    let index = usize::try_from(click.index).unwrap_or(usize::MAX);
+    let sim = context.sim;
+    let rules = context.rules;
+    let house = context.house;
+    let mut commands = Vec::new();
+    let mut unselect = false;
+    match sidebar.cameo_at(house, tab, index).ok_or_else(no_cameo)? {
+        CameoId::Object(type_id) => {
+            let options = vera20k_core::sim::seat_sidebar::CameoClickOptions {
+                building_production_queue: rules.general.building_production_queue,
+                shift_queue: false,
+                shift_queue_count: 1,
+                ares: rules.ares(),
+                shift: false,
+                front: false,
+            };
+            let outcome = sidebar
+                .press_cameo_type(sim, rules, house, type_id, press, options)
+                .map_err(|_| no_cameo())?;
+            // Select6AADC9..6AADF8 drops a placement with a current product.
+            if outcome.click.clear_building_placement {
+                targeting.cancel_building_placement();
+            }
+            commands = outcome.commands;
+            if let Some(arm) = outcome.place_building
+                && let Some(type_name) = sim.interner().try_resolve(arm.type_id)
+                && targeting.begin_building_placement(type_name, arm.held, house)
+            {
+                order_modes.disable_cursor_modes();
+                unselect = true;
+            }
+        }
+        CameoId::SuperWeapon(type_id) => {
+            let section = sim.interner().try_resolve(type_id).ok_or_else(no_cameo)?;
+            let inputs = seat_targeting::super_weapon_press_inputs(sim, rules, house, section);
+            let (view, sw_action) = inputs.as_ref().map(|(view, action)| (view, action)).unzip();
+            match targeting.press_super_weapon(
+                view,
+                sw_action.and_then(|action| action.as_deref()),
+                matches!(press, CameoPress::Right { .. }),
+            ) {
+                SuperWeaponClick::None => {}
+                SuperWeaponClick::Refused => {
+                    return Err(failure(
+                        proto::ActionResultCode::ActionResultNotReady,
+                        format!(
+                            "{section} cannot fire now: not charged, not affordable, or its targeting refuses it"
+                        ),
+                    ));
+                }
+                SuperWeaponClick::Target => {
+                    order_modes.disable_cursor_modes();
+                    unselect = true;
+                }
+                // `0x006AAF10`: the press fires at (0,0) at once.
+                SuperWeaponClick::Launch(sw_type) => {
+                    commands.extend(seat_targeting::launch_command(
+                        sim,
+                        rules,
+                        house,
+                        sw_type,
+                        (0, 0),
+                        context.paid,
+                    ));
+                }
+            }
+        }
     }
+    if unselect {
+        selection.clear();
+        // OFFLINE the seat is the windowed client, which sends its own empty
+        // `Command::Select`; a LOCKSTEP seat's selection is its own state.
+        if !sim.session().execution_topology().is_lockstep() {
+            commands.push(Command::Select {
+                entity_ids: Vec::new(),
+                additive: false,
+            });
+        }
+    }
+    Ok(CheckedAction {
+        action: action.clone(),
+        units: Vec::new(),
+        commands,
+        no_commands_ok: true,
+        selection_command: None,
+    })
+}
+
+/// `ActionRightClick`: the right button's release on the tactical view
+/// (`DisplayClass::RightUp 0x004AAE47`) with the native defaults: one armed
+/// rung (`Display::Cancel 0x004AAD30`: placement, Repair/Sell, Power, the
+/// Super), then the beacon mode, VERA's ferry and guard-zone clicks, else
+/// `Unselect_All_With_Mode_Reset 0x0048DC90`, as the windowed client's
+/// `cancel_armed_pointer_mode` and right release.
+fn check_right_click(
+    context: &Context<'_>,
+    action: &proto::Action,
+    selection: &mut SeatSelection,
+    order_modes: &mut SeatOrderModes,
+    input_modes: &mut SeatInputModes,
+    targeting: &mut SeatTargeting,
+) -> Result<CheckedAction, Failure> {
+    let mut commands = Vec::new();
+    if targeting.cancel_pointer_mode(order_modes).is_none() {
+        // RightUp 0x004AAE47: the beacon mode is the last rung before
+        // Unselect_All; a pending placement type refuses its setter, and the
+        // rung is still consumed.
+        if order_modes.beacon() {
+            order_modes.set_beacon_mode(
+                seat_order_modes::BeaconModeRequest::Off,
+                targeting.armed_building_type().is_some(),
+                true,
+            );
+        } else if input_modes.ferry() {
+            input_modes.set_ferry(false);
+        } else if input_modes.guard_zone() {
+            input_modes.set_guard_zone(false);
+        } else {
+            selection.clear();
+            if !context.sim.session().execution_topology().is_lockstep() {
+                commands.push(Command::Select {
+                    entity_ids: Vec::new(),
+                    additive: false,
+                });
+            }
+        }
+    }
+    Ok(CheckedAction {
+        action: action.clone(),
+        units: Vec::new(),
+        no_commands_ok: commands.is_empty(),
+        commands,
+        selection_command: None,
+    })
 }
 
 fn check_raw_order(
@@ -2281,6 +2482,34 @@ fn check_raw_order(
             "the order names a type this match does not have",
         ));
     };
+
+    // Row 12 is the placement click's PLACE: an API seat is held to the
+    // client's own local refusal before it sends one (`BandBox_LeftUp`
+    // `0x004ABAA4`/`0x004ABAB2`), so it can neither build outside its area nor
+    // probe what its shroud hides. The cell is the foundation's top left.
+    if let [Command::PlaceReadyBuilding { type_id, rx, ry }] = commands.as_slice() {
+        let sim = context.sim;
+        let name = sim.interner().resolve(*type_id);
+        let admitted = context.rules.object(name).is_some_and(|object| {
+            seat_targeting::admits_placement(sim, context.rules, context.house, object, (*rx, *ry))
+                && seat_targeting::foundation_visible(
+                    sim,
+                    context.rules,
+                    context.house,
+                    context.house,
+                    name,
+                    (*rx, *ry),
+                )
+        });
+        if !admitted {
+            return Err(failure(
+                proto::ActionResultCode::ActionResultCannotPlace,
+                format!(
+                    "{name} cannot be placed at ({rx}, {ry}): outside the house's build area or not wholly explored"
+                ),
+            ));
+        }
+    }
 
     // Every admitted action must have something for the receiver to run: the
     // ledger counts an action's commands and would otherwise wait for ever.
@@ -2879,6 +3108,7 @@ mod tests {
                 0,
                 &actions,
                 0,
+                &[],
                 false,
                 &mut selection,
                 &mut groups,
@@ -2886,6 +3116,7 @@ mod tests {
                 &mut planning,
                 &PlanReservation::default(),
                 &mut sidebar,
+                &mut SeatTargeting::default(),
                 &mut camera,
                 &mut input_modes,
                 &mut locks,
@@ -2924,6 +3155,7 @@ mod tests {
                 0,
                 &[beacon],
                 0,
+                &[],
                 false,
                 &mut selection,
                 &mut groups,
@@ -2931,6 +3163,7 @@ mod tests {
                 &mut planning,
                 &PlanReservation::default(),
                 &mut sidebar,
+                &mut SeatTargeting::default(),
                 &mut camera,
                 &mut input_modes,
                 &mut locks,
@@ -2956,6 +3189,7 @@ mod tests {
                 0,
                 &[fire],
                 0,
+                &[],
                 false,
                 &mut selection,
                 &mut groups,
@@ -2963,6 +3197,7 @@ mod tests {
                 &mut planning,
                 &PlanReservation::default(),
                 &mut sidebar,
+                &mut SeatTargeting::default(),
                 &mut camera,
                 &mut input_modes,
                 &mut locks,
@@ -3649,7 +3884,14 @@ mod tests {
                 let x = cx.saturating_sub(16).saturating_add(dx);
                 let y = cy.saturating_sub(16).saturating_add(dy);
                 let Some(preview) = placement_preview_for_owner_with_overlays(
-                    sim, rules, &owner, "GAPOWR", x, y, overlays,
+                    sim,
+                    rules,
+                    sim.session().current_house(),
+                    &owner,
+                    "GAPOWR",
+                    x,
+                    y,
+                    overlays,
                 ) else {
                     continue;
                 };
@@ -3774,13 +4016,198 @@ mod tests {
             // EventClass type 14 is PRODUCE.
             assert_eq!(record.bytes().first(), Some(&14));
             let observed = sidebar
-                .observe(sim, rules, house, DEFAULT_VISIBLE_ROWS)
+                .observe(
+                    sim,
+                    rules,
+                    house,
+                    DEFAULT_VISIBLE_ROWS,
+                    &SeatTargeting::default(),
+                )
                 .expect("the seat's strip is observable");
             assert!(
                 observed.strips[tab.tab_index()]
                     .iter()
                     .any(|cameo| matches!(cameo.id, CameoId::Object(_)))
             );
+        });
+    }
+
+    /// A superweapon cameo's left press is the game's own Super click
+    /// (`SelectClass::Action 0x006AAE6D..0x006AAFB8`): an uncharged
+    /// superweapon is refused NOT_READY and selects nothing.
+    #[test]
+    #[ignore = "requires the retail install: set RA2_DIR to the game folder"]
+    fn an_uncharged_superweapon_cameo_selects_nothing() {
+        fixture::on_game_stack(|| {
+            use vera20k_core::sim::seat_sidebar::{DEFAULT_VISIBLE_ROWS, SidebarTab as Tab};
+            let mut scenario = fixture::alamo();
+            let house = scenario.sim().houses().order()[0];
+            let storm = scenario
+                .sim()
+                .interner()
+                .get("LightningStormSpecial")
+                .expect("retail's Weather Storm");
+            let mut instance =
+                vera20k_core::sim::superweapon::SuperWeaponInstance::new(storm, house, 0);
+            instance.set_is_active_for_test(true);
+            instance.set_is_ready_for_test(false);
+            scenario
+                .runtime
+                .simulation
+                .super_weapons_mut_for_test()
+                .entry(house)
+                .or_default()
+                .insert(storm, instance);
+            let sim = scenario.sim();
+            let rules = &scenario.runtime.resources.rules;
+            let supers =
+                vera20k_core::sim::superweapon::superweapon_views_for_owner(sim, rules, &house);
+            let candidates = vera20k_core::sim::seat_sidebar::cameo_candidates(
+                sim,
+                rules,
+                None,
+                house,
+                &[],
+                &supers,
+            );
+            let mut sidebar = SeatSidebar::default();
+            sidebar.reconcile_cameos(house, &candidates, DEFAULT_VISIBLE_ROWS, &[], rules.ares());
+            let index = sidebar
+                .cameo_strips()
+                .items(Tab::Defense)
+                .iter()
+                .position(|cameo| cameo.id == CameoId::SuperWeapon(storm))
+                .expect("the storm's cameo");
+            let press = proto::Action {
+                action_id: 1,
+                camera_revision: 0,
+                action: Some(proto::action::Action::CameoClick(proto::ActionCameoClick {
+                    tab: crate::session::sidebar_tab_proto(Tab::Defense) as i32,
+                    index: index as u32,
+                    button: proto::CameoButton::Left as i32,
+                })),
+            };
+            let mut targeting = SeatTargeting::default();
+            let refused = check_actions_with_interface(
+                &scenario,
+                0,
+                &[press],
+                0,
+                &[],
+                false,
+                &mut SeatSelection::default(),
+                &mut SeatControlGroups::default(),
+                &mut SeatOrderModes::default(),
+                &mut SeatPlanningMode::default(),
+                &PlanReservation::default(),
+                &mut sidebar,
+                &mut targeting,
+                &mut SeatCamera::default(),
+                &mut SeatInputModes::default(),
+                &mut FormationLocks::default(),
+                &mut RadarEvents::default(),
+                SpatialCameraSetup::stock(),
+            )
+            .expect_err("an uncharged superweapon cannot be selected");
+            assert_eq!(
+                refused[0].code,
+                proto::ActionResultCode::ActionResultNotReady as i32
+            );
+            assert_eq!(targeting.armed_super_weapon_type(), None);
+        });
+    }
+
+    /// NPatch (NPExt item 89): an API seat's Repair turn-on and its team
+    /// recall, AddTeam and Center drop the selected superweapon as the
+    /// windowed client's do, so it cannot fire on the next empty-selection
+    /// release; a stock match keeps it, and Assign keeps it in both.
+    #[test]
+    #[ignore = "requires the retail install: set RA2_DIR to the game folder"]
+    fn npatch_mode_and_team_keys_drop_the_selected_superweapon() {
+        fixture::on_game_stack(|| {
+            use proto::action_selection::Kind;
+            let mut scenario = fixture::alamo();
+            let (house, _, (mx, my)) = seat_state(&scenario);
+            let owner = scenario.sim().interner().resolve(house).to_owned();
+            let rules = &scenario.runtime.resources.rules;
+            [(2i16, 0i16), (0, 3), (4, 0), (0, -4), (5, 5)]
+                .into_iter()
+                .find_map(|(dx, dy)| {
+                    let x = mx.checked_add_signed(dx)?;
+                    let y = my.checked_add_signed(dy)?;
+                    scenario
+                        .runtime
+                        .simulation
+                        .spawn_object("GAPOWR", &owner, x, y, 0, rules)
+                })
+                .expect("a power plant");
+            fixture::run(&mut scenario, 1);
+            assert!(seat_order_modes::house_has_manageable_building(
+                scenario.sim(),
+                house
+            ));
+            let superweapon = scenario
+                .runtime
+                .resources
+                .rules
+                .super_weapon_order
+                .first()
+                .cloned()
+                .expect("retail superweapons");
+            let repair = proto::Action {
+                action_id: 1,
+                camera_revision: 0,
+                action: Some(proto::action::Action::Mode(proto::ActionToggleMode {
+                    mode: proto::action_toggle_mode::Mode::Repair as i32,
+                })),
+            };
+            let cases = [
+                (repair, true),
+                (selection_action(1, Kind::GroupRecall, &[], false), true),
+                (
+                    selection_action(1, Kind::GroupRecallAdditive, &[], false),
+                    true,
+                ),
+                (selection_action(1, Kind::GroupCenter, &[], false), true),
+                (selection_action(1, Kind::GroupAssign, &[], false), false),
+            ];
+            for npatch in [false, true] {
+                scenario
+                    .runtime
+                    .resources_mut()
+                    .rules
+                    .set_npatch_fixes_for_test(npatch);
+                for (action, drops) in &cases {
+                    let mut targeting = SeatTargeting::default();
+                    targeting.select_super_weapon(superweapon.clone());
+                    check_actions_with_interface(
+                        &scenario,
+                        0,
+                        std::slice::from_ref(action),
+                        0,
+                        &[],
+                        false,
+                        &mut SeatSelection::default(),
+                        &mut SeatControlGroups::default(),
+                        &mut SeatOrderModes::default(),
+                        &mut SeatPlanningMode::default(),
+                        &PlanReservation::default(),
+                        &mut SeatSidebar::default(),
+                        &mut targeting,
+                        &mut SeatCamera::default(),
+                        &mut SeatInputModes::default(),
+                        &mut FormationLocks::default(),
+                        &mut RadarEvents::default(),
+                        SpatialCameraSetup::stock(),
+                    )
+                    .expect("the key is admitted");
+                    assert_eq!(
+                        targeting.armed_super_weapon_type().is_none(),
+                        npatch && *drops,
+                        "npatch {npatch}: {action:?}"
+                    );
+                }
+            }
         });
     }
 
@@ -3804,7 +4231,8 @@ mod tests {
                 .cloned()
                 .expect("retail superweapons");
 
-            // Rows 0 to 31, 15 excepted (it is not supported).
+            // Rows 0 to 31, 15 excepted (it is not supported) and 12 checked
+            // below: with no construction yard the seat may build nowhere.
             let rows = vec![
                 OrderAction::new(0, 0).cell(mx, my).units(&[mcv]),
                 OrderAction::new(1, 1).tag(mcv).units(&[mcv]),
@@ -3818,7 +4246,6 @@ mod tests {
                 OrderAction::new(9, 9).kind("GAPOWR"),
                 OrderAction::new(10, 10).kind("GAPOWR"),
                 OrderAction::new(11, 11).kind("GAPOWR"),
-                OrderAction::new(12, 12).cell(mx, my).kind("GAPOWR"),
                 OrderAction::new(13, 13).units(&[mcv]),
                 OrderAction::new(14, 14).units(&[mcv]),
                 OrderAction::new(16, 16).units(&[mcv]),
@@ -3891,14 +4318,55 @@ mod tests {
                 commands(9),
                 vec![Command::QueueProduction { type_id: gapowr }]
             );
+            // Row 12 holds the seat to the client's own local refusal
+            // (`BandBox_LeftUp 0x004ABAA4`): outside its build area the
+            // placement is CANNOT_PLACE at issue, never sent.
+            let refused = check_actions(
+                &scenario,
+                0,
+                &[OrderAction::new(12, 12).cell(mx, my).kind("GAPOWR").proto()],
+            )
+            .expect_err("a placement outside the build area is refused");
             assert_eq!(
-                commands(12),
-                vec![Command::PlaceReadyBuilding {
-                    type_id: gapowr,
-                    rx: mx,
-                    ry: my,
-                }]
+                refused[0].code,
+                proto::ActionResultCode::ActionResultCannotPlace as i32
             );
+            // The placement owner reads the seat's own shroud: with another
+            // house standing as the session's current house, the seat still
+            // may not place where its own map is unexplored.
+            {
+                let view = seat_view(&scenario, Reader::Seat(0));
+                let (at, other) = scenario
+                    .sim()
+                    .entities()
+                    .values_sorted()
+                    .filter(|entity| entity.owner() != house)
+                    .map(|entity| ((entity.position.rx(), entity.position.ry()), entity.owner()))
+                    .find(|&((rx, ry), _)| {
+                        super::super::observe::read(&view, client_cell_ref(rx, ry), "Revealed")
+                            == Some(0)
+                    })
+                    .expect("another house stands under the seat's shroud");
+                scenario
+                    .runtime
+                    .simulation
+                    .session_mut_for_test()
+                    .set_current_house_for_test(Some(other));
+                let visible = seat_targeting::foundation_visible(
+                    &scenario.runtime.simulation,
+                    &scenario.runtime.resources.rules,
+                    house,
+                    house,
+                    "GAPOWR",
+                    at,
+                );
+                scenario
+                    .runtime
+                    .simulation
+                    .session_mut_for_test()
+                    .set_current_house_for_test(Some(house));
+                assert!(!visible, "the enemy base is under the seat's shroud");
+            }
             assert_eq!(
                 commands(27),
                 vec![Command::PlaceProducedMobile {
@@ -4262,6 +4730,7 @@ mod tests {
             0,
             actions,
             0,
+            &[],
             false,
             selection,
             &mut SeatControlGroups::default(),
@@ -4269,6 +4738,7 @@ mod tests {
             &mut SeatPlanningMode::default(),
             &PlanReservation::default(),
             &mut SeatSidebar::default(),
+            &mut SeatTargeting::default(),
             &mut vera20k_core::sim::seat_camera::SeatCamera::default(),
             input_modes,
             locks,

@@ -281,6 +281,7 @@ fn stock_installed_tank_bunker_self_click_is_inert_but_its_tank_can_deploy() {
             placement_preview_for_owner_with_overlays(
                 sim,
                 &scene.runtime.resources.rules,
+                sim.session().current_house(),
                 &local,
                 "NATBNK",
                 31,

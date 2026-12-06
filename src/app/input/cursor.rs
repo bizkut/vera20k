@@ -301,11 +301,14 @@ fn find_cursor_feedback_kind(
     // only renders on the tactical map. DetermineAction answers the armed
     // superweapon only with nothing selected (`0x00692610..0x00692673`); with
     // a selection the best object's What_Action answers below.
-    let pointer_mode = match_state.input.tactical_pointer_mode(
-        &match_state.match_presentation.sidebar_gadget_state,
+    let pointer_mode = match_state.input.targeting.tactical_pointer_mode(
+        match_state
+            .match_presentation
+            .sidebar_gadget_state
+            .order_modes(),
         selected.is_empty(),
     );
-    if let super::state::TacticalPointerMode::SuperWeapon(section) = pointer_mode {
+    if let crate::sim::seat_targeting::TacticalPointerMode::SuperWeapon(section) = pointer_mode {
         if let Some(runtime) = match_state.sim_runtime.runtime()
             && let Some(owner) = preferred_local_owner_name(match_state)
                 .and_then(|name| runtime.simulation.interner().get(&name))
@@ -350,21 +353,24 @@ fn find_cursor_feedback_kind(
             .unwrap_or(CursorId::Default);
         return Some(CursorFeedbackKind::SuperWeaponTarget(cursor_id));
     }
-    if let Some(preview) = match_state.input.building_placement_preview.as_ref() {
+    if let Some(preview) = match_state.input.targeting.preview() {
         return Some(if preview.valid {
             CursorFeedbackKind::PlaceValid
         } else {
             CursorFeedbackKind::PlaceInvalid
         });
     }
-    if match_state.input.armed_building_type().is_some() {
+    if match_state.input.targeting.armed_building_type().is_some() {
         return Some(CursorFeedbackKind::Invalid);
     }
     let sim = &runtime?.simulation;
     // DetermineAction's no-selection path keeps Repair/Sell only when no
     // armed Super overrides it. Use the same priority as the release owner;
     // its target admission still supplies wrench/dollar or refusal feedback.
-    if matches!(pointer_mode, super::state::TacticalPointerMode::RepairSell) {
+    if matches!(
+        pointer_mode,
+        crate::sim::seat_targeting::TacticalPointerMode::RepairSell
+    ) {
         let repair = match_state
             .match_presentation
             .sidebar_gadget_state
@@ -421,7 +427,10 @@ fn find_cursor_feedback_kind(
     // DetermineAction's power arm (`0x00692815`, Ares `1005C790`): the
     // Ares cursor table (10057F10) draws its TogglePower/NoTogglePower
     // entries.
-    if matches!(pointer_mode, super::state::TacticalPointerMode::Power) {
+    if matches!(
+        pointer_mode,
+        crate::sim::seat_targeting::TacticalPointerMode::Power
+    ) {
         let kind = CursorFeedbackKind::TogglePower(
             super::power_mode::building_under_cursor(platform, frontend, match_state).is_some(),
         );

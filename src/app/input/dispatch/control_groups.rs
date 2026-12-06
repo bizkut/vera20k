@@ -123,43 +123,18 @@ pub(super) fn handle_control_group_command(
 
     if action != GroupPressAction::Assign {
         // Recall731205, CenterCamera7313DE and AddTeam7314FD each START by
-        // turning off every armed map mode on DisplayClass 0x87F7E8:
-        // SetTogglePowerMode(0) 0x4AC820 (0x7311D3, 0x7313AC, 0x7314CB; only
-        // Ares' TogglePower command arms it), SetWaypointMode
-        // (0,0) 0x4AC700 — its +0x11B3 byte is never armed in YR, the only
-        // write of 1 (0x004AC7A7) only ever runs with 0, see cursor.rs —
-        // SetRepairMode(0) 0x4AC8C0 and SetSellMode(0) 0x4AC660, then
-        // SetPlaceBeaconMode(0) 0x4AC960. The mode owners refuse these under
-        // a pending placement themselves. The PlanMgr
-        // planning mode is a separate owner these Display setters do not
-        // cancel. TeamAssign 731060 is not evidenced to clear any mode, so
-        // Assign keeps every armed mode as it is.
-        crate::app::input::power_mode::disable(match_state);
+        // turning off every armed map mode, and NPatch drops the Super
+        // pointer (`SeatTargeting::team_key_clear_modes`). SetWaypointMode's
+        // +0x11B3 byte is never armed in YR: its only write of 1
+        // (0x004AC7A7) only ever runs with 0, see cursor.rs. TeamAssign
+        // 731060 is not evidenced to clear any mode, so Assign keeps every
+        // armed mode as it is.
+        let npatch_fixes = crate::app::state::active_rules(frontend, match_state)
+            .is_some_and(|rules| rules.npatch_fixes());
         match_state
             .match_presentation
             .sidebar_gadget_state
-            .disable_selection_modes(match_state.input.armed_building_type().is_some());
-        // NPatch (NPExt item 89, #2940): Recall, Center and AddTeam also
-        // drop the bare Super pointer, so its reference ring does not stay
-        // attached after an ordinary team key.
-        if crate::app::state::active_rules(frontend, match_state)
-            .is_some_and(|rules| rules.npatch_fixes())
-            && match_state.input.armed_super_weapon_type().is_some()
-        {
-            match_state.input.targeting_mode = None;
-            match_state.input.building_placement_preview = None;
-        }
-        crate::app::input::beacon::set_place_beacon_mode(
-            platform,
-            renderer,
-            diag,
-            frontend,
-            match_state,
-            process_assets,
-            sfx_player,
-            persistence,
-            crate::app::input::beacon::BeaconModeRequest::Off,
-        );
+            .team_key_clear_modes(&mut match_state.input.targeting, npatch_fixes);
     }
     let sim = match_state.sim_runtime.runtime().map(|rt| &rt.simulation);
     match action {

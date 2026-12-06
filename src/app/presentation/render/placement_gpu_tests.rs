@@ -177,6 +177,7 @@ fn retail_placement_matches_original_cell_and_foundation_raster() {
     let preview = production::placement_preview_for_owner_with_overlays(
         sim,
         rules,
+        sim.session().current_house(),
         sim.interner().resolve(owner),
         "GAPOWR",
         106,
@@ -429,6 +430,7 @@ fn paid_refinery_centering_and_free_unit(
         production::placement_preview_for_owner_with_overlays(
             scene.sim(),
             &scene.runtime.resources.rules,
+            (scene.sim()).session().current_house(),
             scene.sim().interner().resolve(owner),
             name,
             origin.0,

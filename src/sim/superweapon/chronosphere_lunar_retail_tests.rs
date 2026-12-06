@@ -193,8 +193,17 @@ fn placement(scene: &HeadlessScenario, name: &str, anchor: (u16, u16)) -> (u16, 
     choices
         .into_iter()
         .find(|&(x, y)| {
-            placement_preview_for_owner_with_overlays(sim, rules, OWNER, name, x, y, Some(registry))
-                .is_some_and(|preview| preview.valid)
+            placement_preview_for_owner_with_overlays(
+                sim,
+                rules,
+                sim.session().current_house(),
+                OWNER,
+                name,
+                x,
+                y,
+                Some(registry),
+            )
+            .is_some_and(|preview| preview.valid)
         })
         .unwrap_or_else(|| {
             panic!(
@@ -243,6 +252,7 @@ fn buy_building(scene: &mut HeadlessScenario, name: &str, anchor: (u16, u16)) ->
         placement_preview_for_owner_with_overlays(
             scene.sim(),
             &scene.runtime.resources.rules,
+            (scene.sim()).session().current_house(),
             OWNER,
             name,
             rx,

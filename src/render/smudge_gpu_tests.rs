@@ -568,6 +568,7 @@ fn retail_paid_destruction_and_replacement_reach_smudge_rendering() {
             let Some(preview) = production::placement_preview_for_owner_with_overlays(
                 scene.sim(),
                 &scene.runtime.resources.rules,
+                (scene.sim()).session().current_house(),
                 "VERA-OBSERVER",
                 "GAPOWR",
                 rx,

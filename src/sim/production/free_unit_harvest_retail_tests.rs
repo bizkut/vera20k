@@ -156,6 +156,7 @@ fn nonharvester_free_unit_commits_harvest_through_paid_refinery_completion() {
                             placement_preview_for_owner_with_overlays(
                                 sim,
                                 rules,
+                                sim.session().current_house(),
                                 OWNER,
                                 kind,
                                 rx,

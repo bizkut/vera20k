@@ -3,7 +3,6 @@
 //! these entity fixtures test the app/Simulation boundary, not native SAV IO.
 
 use super::{MatchInputState, PreparedSavedLocalView};
-use crate::app::types::TargetingMode;
 use crate::map::entities::EntityCategory;
 use crate::rules::{ini_parser::IniFile, ruleset::RuleSet};
 use crate::sim::combat::Health;
@@ -269,7 +268,9 @@ fn idle_saved_view_replaces_outgoing_superweapon_targeting_repair_and_power() {
     let (sim, rules, source) = fixture();
     let saved = serialized_capture(&source, &sim, &rules);
     let mut outgoing = MatchInputState::new(Default::default());
-    outgoing.targeting_mode = Some(TargetingMode::SuperWeapon("OutgoingSuper".into()));
+    outgoing
+        .targeting
+        .select_super_weapon("OutgoingSuper".into());
     let mut sidebar = SidebarGadgetState::new();
     sidebar.repair_mode_on = true;
     sidebar.power_mode_on = true;
@@ -278,7 +279,7 @@ fn idle_saved_view_replaces_outgoing_superweapon_targeting_repair_and_power() {
         .unwrap()
         .commit_into(&mut outgoing, &mut sidebar);
 
-    assert_eq!(outgoing.targeting_mode, None);
+    assert_eq!(outgoing.targeting.mode(), None);
     assert!(!sidebar.repair_mode_on && !sidebar.sell_mode_on && !sidebar.power_mode_on);
 }
 
@@ -291,36 +292,53 @@ fn idle_saved_view_replaces_outgoing_building_placement_and_preview() {
     let saved = serialized_capture(&source, &sim, &rules);
     let mut outgoing = MatchInputState::new(Default::default());
     let owner = sim.session().current_house().unwrap();
-    assert!(outgoing.begin_building_placement("UNIT", 1, owner));
-    outgoing.building_placement_preview = Some(crate::sim::production::BuildingPlacementPreview {
-        rx: 10,
-        ry: 20,
-        width: 1,
-        height: 1,
-        valid: true,
-        in_build_area: true,
-        foundation_visible: true,
-        reason: None,
-        cells: vec![crate::sim::production::BuildingPlacementCell {
-            coord: (10, 20),
-            valid: true,
-            level: 0,
-            slope: 0,
-        }],
-        wall_autofill_cells: vec![],
-    });
+    assert!(
+        outgoing
+            .targeting
+            .begin_building_placement("UNIT", 1, owner)
+    );
     outgoing
+        .targeting
+        .set_preview(Some(crate::sim::production::BuildingPlacementPreview {
+            rx: 10,
+            ry: 20,
+            width: 1,
+            height: 1,
+            valid: true,
+            in_build_area: true,
+            foundation_visible: true,
+            reason: None,
+            cells: vec![crate::sim::production::BuildingPlacementCell {
+                coord: (10, 20),
+                valid: true,
+                level: 0,
+                slope: 0,
+            }],
+            wall_autofill_cells: vec![],
+        }));
+    outgoing
+        .targeting
         .submit_building_placement(&mut crate::sim::seat_sidebar::SeatSidebar::default());
-    assert!(outgoing.begin_building_placement("UNIT", 3, owner));
+    assert!(
+        outgoing
+            .targeting
+            .begin_building_placement("UNIT", 3, owner)
+    );
 
     commit(
         PreparedSavedLocalView::new(saved, &sim, &rules).unwrap(),
         &mut outgoing,
     );
 
-    assert_eq!(outgoing.targeting_mode, None);
-    assert!(outgoing.building_placement_preview.is_none());
-    assert!(outgoing.building_placement_view().saved_retry.is_none());
+    assert_eq!(outgoing.targeting.mode(), None);
+    assert!(outgoing.targeting.preview().is_none());
+    assert!(
+        outgoing
+            .targeting
+            .building_placement_view()
+            .saved_retry
+            .is_none()
+    );
 }
 
 /// Display+11B8 survives the no-init/load chain. A saved selection must also
@@ -333,7 +351,7 @@ fn saved_superweapon_targeting_survives_roundtrip_without_charge_admission() {
          [SuperWeaponTypes]\n1=SavedSuper\n[SavedSuper]\nType=LightningStorm\n",
     ))
     .unwrap();
-    source.targeting_mode = Some(TargetingMode::SuperWeapon("SavedSuper".into()));
+    source.targeting.select_super_weapon("SavedSuper".into());
     let saved = serialized_capture(&source, &sim, &rules);
     let mut outgoing = MatchInputState::new(Default::default());
 
@@ -342,7 +360,7 @@ fn saved_superweapon_targeting_survives_roundtrip_without_charge_admission() {
         &mut outgoing,
     );
 
-    assert_eq!(outgoing.targeting_mode, source.targeting_mode);
+    assert_eq!(outgoing.targeting.mode(), source.targeting.mode());
 }
 
 /// The swizzled placement product/type and House index +11AC, the
@@ -352,7 +370,7 @@ fn saved_superweapon_targeting_survives_roundtrip_without_charge_admission() {
 fn saved_placement_and_sell_mode_survive_roundtrip() {
     let (sim, rules, mut source) = fixture();
     let owner = sim.session().current_house().unwrap();
-    assert!(source.begin_building_placement("UNIT", 1, owner));
+    assert!(source.targeting.begin_building_placement("UNIT", 1, owner));
     source.foundation_latch =
         crate::app::input::state::FoundationLatch::from_saved(Some(((8, 4), false)));
     let saved = serialized_capture(&source, &sim, &rules);
@@ -361,9 +379,9 @@ fn saved_placement_and_sell_mode_survive_roundtrip() {
         PreparedSavedLocalView::new(saved, &sim, &rules).unwrap(),
         &mut outgoing,
     );
-    assert_eq!(outgoing.targeting_mode, source.targeting_mode);
-    assert_eq!(outgoing.building_placement_issuer(), Some(owner));
-    assert!(outgoing.building_placement_preview.is_none());
+    assert_eq!(outgoing.targeting.mode(), source.targeting.mode());
+    assert_eq!(outgoing.targeting.building_placement_issuer(), Some(owner));
+    assert!(outgoing.targeting.preview().is_none());
     assert_eq!(outgoing.foundation_latch, source.foundation_latch);
 
     let (_, _, idle) = fixture();
@@ -376,7 +394,7 @@ fn saved_placement_and_sell_mode_survive_roundtrip() {
         .unwrap()
         .commit_into(&mut outgoing, &mut sidebar);
     assert!(sidebar.sell_mode_on && !sidebar.repair_mode_on);
-    assert_eq!(outgoing.targeting_mode, None);
+    assert_eq!(outgoing.targeting.mode(), None);
 }
 
 /// MouseLoad 5BDF70 restores TabClass IsCommandBarOpen (+0x5544) with the raw

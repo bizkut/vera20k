@@ -254,7 +254,7 @@ fn sidebar_cameo_press(
         _ => {}
     }
     if click.clear_building_placement {
-        match_state.input.cancel_building_placement();
+        match_state.input.targeting.cancel_building_placement();
     }
     if click.sound {
         crate::app::App::play_shell_rules_sound(
@@ -335,6 +335,7 @@ fn sidebar_cameo_press(
         };
         if match_state
             .input
+            .targeting
             .begin_building_placement(&held_type, arm.held, owner_id)
         {
             centre_placement_on_factory(
@@ -488,21 +489,20 @@ fn apply_sidebar_action_inner(
                 .sim_runtime
                 .runtime()
                 .is_some_and(|runtime| local_has_manageable_building(&runtime.simulation));
-            let placement_armed = match_state.input.armed_building_type().is_some();
+            let placement_armed = match_state.input.targeting.armed_building_type().is_some();
             if match_state
                 .match_presentation
                 .sidebar_gadget_state
                 .toggle_selection_mode(mode, placement_armed, i32::from(has_building))
             {
-                // NPatch (NPExt item 89, #2940): either selection-mode toggle
-                // also drops the bare Super pointer.
-                if crate::app::state::active_rules(frontend, match_state)
-                    .is_some_and(|rules| rules.npatch_fixes())
-                    && match_state.input.armed_super_weapon_type().is_some()
-                {
-                    match_state.input.targeting_mode = None;
-                    match_state.input.building_placement_preview = None;
-                }
+                // NPatch (NPExt item 89, #2940): turning either selection
+                // mode on also drops the bare Super pointer.
+                let npatch_fixes = crate::app::state::active_rules(frontend, match_state)
+                    .is_some_and(|rules| rules.npatch_fixes());
+                match_state
+                    .input
+                    .targeting
+                    .npatch_drop_super_weapon(npatch_fixes);
                 queue_selection_snapshot_command(
                     platform,
                     renderer,

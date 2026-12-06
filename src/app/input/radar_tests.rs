@@ -354,7 +354,7 @@ fn planning_mode_needs_a_selection_that_takes_waypoints() {
 /// kept index's.
 #[test]
 fn retail_special_place_launches_the_armed_type() {
-    use crate::app::input::commands::special_place_type;
+    use crate::sim::seat_targeting::special_place_type;
     let Some(battle) = crate::rules::retail_ini_fixture::retail_battle_rules() else {
         return;
     };
@@ -406,7 +406,7 @@ fn the_radar_keeps_the_cursor_where_its_action_writes_none() {
 /// one only when it is the armed type's `Action=`.
 #[test]
 fn special_place_names_the_first_type_of_the_release_action() {
-    use crate::app::input::commands::special_place_type;
+    use crate::sim::seat_targeting::special_place_type;
     let read = |ares_key: &str| {
         let ini = format!(
             "[SuperWeaponTypes]\n0=Storm\n1=Bomb\n2=Bomb2\n\

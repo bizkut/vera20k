@@ -1195,8 +1195,8 @@ fn retail_rules_admission_and_csf_names_keep_the_same_identity_in_every_view() {
 #[test]
 fn superweapon_retained_cameo_keeps_identity_through_hold_and_recovery() {
     use crate::app::input::state::MatchInputState;
-    use crate::app::input::superweapon_cameo::{self, SuperWeaponClick};
-    use crate::app::types::TargetingMode;
+    use crate::app::input::superweapon_cameo;
+    use crate::sim::seat_targeting::SuperWeaponClick;
     use crate::sim::superweapon::{SuperWeaponInstance, superweapon_views_for_owner};
 
     fn sw_cameo(
@@ -1336,7 +1336,9 @@ fn superweapon_retained_cameo_keeps_identity_through_hold_and_recovery() {
     assert!(held.enabled && held.is_ready);
     let mut input = MatchInputState::new(Default::default());
     let mut gadgets = SidebarGadgetState::new();
-    input.begin_building_placement("BUILDING", 0, owner);
+    input
+        .targeting
+        .begin_building_placement("BUILDING", 0, owner);
     gadgets.repair_mode_on = true;
     // Cached online draw flags cannot admit the newly held live Super.
     assert_eq!(
@@ -1353,15 +1355,15 @@ fn superweapon_retained_cameo_keeps_identity_through_hold_and_recovery() {
     );
     assert!(
         input
-            .targeting_mode
-            .as_ref()
+            .targeting
+            .mode()
             .unwrap()
             .as_building_placement()
             .is_some()
     );
     assert!(gadgets.repair_mode_on);
 
-    input.targeting_mode = Some(TargetingMode::SuperWeapon("NukeSpecial".into()));
+    input.targeting.select_super_weapon("NukeSpecial".into());
     let (armed_held, change) = sw_cameo(
         &sim,
         &rules,
@@ -1384,7 +1386,7 @@ fn superweapon_retained_cameo_keeps_identity_through_hold_and_recovery() {
         SuperWeaponClick::Refused
     );
     assert_eq!(
-        input.targeting_mode.as_ref().unwrap().as_super_weapon(),
+        input.targeting.mode().unwrap().as_super_weapon(),
         Some("NukeSpecial")
     );
     assert_eq!(
@@ -1392,7 +1394,7 @@ fn superweapon_retained_cameo_keeps_identity_through_hold_and_recovery() {
         SuperWeaponClick::None
     );
     assert!(
-        input.targeting_mode.is_none(),
+        input.targeting.mode().is_none(),
         "held right-click cancels targeting"
     );
 
@@ -1416,7 +1418,7 @@ fn superweapon_retained_cameo_keeps_identity_through_hold_and_recovery() {
     );
     assert!(!gadgets.repair_mode_on);
     assert_eq!(
-        input.targeting_mode.as_ref().unwrap().as_super_weapon(),
+        input.targeting.mode().unwrap().as_super_weapon(),
         Some("NukeSpecial")
     );
 

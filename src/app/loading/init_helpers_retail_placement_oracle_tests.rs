@@ -409,6 +409,7 @@ fn retail_dustbowl_gapowr_blocked_then_valid_placement_oracle() {
     let preview = placement_preview_for_owner_with_overlays(
         &sim,
         &rules,
+        sim.session().current_house(),
         OWNER,
         POWER_PLANT,
         fixture.blocked.0,
@@ -472,6 +473,7 @@ fn retail_dustbowl_gapowr_blocked_then_valid_placement_oracle() {
     let preview = placement_preview_for_owner_with_overlays(
         &sim,
         &rules,
+        sim.session().current_house(),
         OWNER,
         POWER_PLANT,
         fixture.valid.0,
