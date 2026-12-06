@@ -320,7 +320,7 @@ pub(crate) struct MatchPresentationState {
     pub(crate) chat: crate::app::input::chat::ChatState,
     /// The client's `BeaconManagerClass` (`0x0089C3B0`): placed and received
     /// multiplayer beacons, outside the world hash and saved games.
-    pub(crate) beacons: crate::app::match_runtime::beacons::BeaconManager,
+    pub(crate) beacons: crate::sim::seat_beacons::BeaconManager,
     /// In-scenario modal state — the port of gamemd's in-scenario state
     /// variable. Owns the in-game menu, the abort-mission confirmation and the
     /// menu's child dialogs (Sound, Keyboard, Surrender, Diplomacy).

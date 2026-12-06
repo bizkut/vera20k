@@ -78,6 +78,7 @@ pub mod seat_sidebar;
 pub mod seat_camera;
 pub mod seat_spatial;
 pub mod seat_targeting;
+pub mod seat_beacons;
 pub mod seat_radar;
 pub mod seat_abilities;
 pub mod seat_action_catalog;

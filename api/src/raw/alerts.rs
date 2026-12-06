@@ -25,6 +25,7 @@ use vera20k_core::sim::announcements::{
 };
 use vera20k_core::sim::intern::InternedId;
 use vera20k_core::sim::radar::{RadarEventRequest, RadarEventType};
+use vera20k_core::sim::seat_beacons::{PlacementFeedback, radar_cell};
 use vera20k_core::sim::seat_radar::events::RadarEvents;
 use vera20k_core::sim::seat_radar::geometry::NativeRadarSurfaceGeometry;
 use vera20k_core::sim::trigger_runtime::TriggerEffect;
@@ -847,6 +848,70 @@ impl FrameAlerts<'_> {
 
 fn cell_of(radar: &RadarEventRequest) -> (u16, u16) {
     (radar.rx, radar.ry)
+}
+
+/// What `BeaconManagerClass::PlaceBeacon 0x00430BA0` lets `seat` hear and
+/// see of a stored placement ([`PlacementFeedback`], the core gate): its own
+/// beacon speaks `EVA_BeaconPlaced` (`0x00430CEA..0x00430E87`); an allied
+/// one raises radar event `0xB` at the beacon's cell and, once the seat's
+/// array admits it, `EVA_BeaconDetected` (`0x00430E87..0x00430F20`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn beacon_alerts(
+    scenario: &HeadlessScenario,
+    seat: u32,
+    owner: InternedId,
+    feedback: PlacementFeedback,
+    coord: [i32; 3],
+    game_loop: u64,
+    radar: &mut RadarEvents,
+    radar_geometry: &mut RadarGeometryCache,
+) -> Vec<proto::Alert> {
+    let sim = scenario.sim();
+    let rules = &scenario.runtime.resources.rules;
+    let mut frame = FrameAlerts {
+        sim,
+        rules,
+        viewer: Viewer::new(
+            sim.client_world(),
+            sim.houses().order().get(seat as usize).copied(),
+        ),
+        game_loop,
+        ares: rules.ares_form(),
+        radar,
+        radar_geometry,
+        alerts: Vec::new(),
+    };
+    let Some(cell) = radar_cell(coord) else {
+        return Vec::new();
+    };
+    match feedback {
+        PlacementFeedback::None => {}
+        PlacementFeedback::Local => frame.push(
+            proto::AlertKind::Beacon,
+            "EVA_BeaconPlaced",
+            Some(cell),
+            None,
+            Some(owner),
+            "",
+        ),
+        PlacementFeedback::Detected => {
+            if frame.admit(&RadarEventRequest::new(
+                RadarEventType::BeaconPlaced,
+                cell.0,
+                cell.1,
+            )) {
+                frame.push(
+                    proto::AlertKind::Beacon,
+                    "EVA_BeaconDetected",
+                    Some(cell),
+                    None,
+                    Some(owner),
+                    "",
+                );
+            }
+        }
+    }
+    frame.alerts
 }
 
 #[cfg(test)]

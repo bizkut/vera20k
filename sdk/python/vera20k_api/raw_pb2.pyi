@@ -61,6 +61,7 @@ class AlertKind(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     ALERT_KIND_TRIGGER_TEXT: _ClassVar[AlertKind]
     ALERT_KIND_TIMER: _ClassVar[AlertKind]
     ALERT_KIND_OTHER: _ClassVar[AlertKind]
+    ALERT_KIND_BEACON: _ClassVar[AlertKind]
 
 class EffectKind(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     __slots__ = ()
@@ -219,6 +220,7 @@ ALERT_KIND_PROMOTED: AlertKind
 ALERT_KIND_TRIGGER_TEXT: AlertKind
 ALERT_KIND_TIMER: AlertKind
 ALERT_KIND_OTHER: AlertKind
+ALERT_KIND_BEACON: AlertKind
 EFFECT_KIND_UNSPECIFIED: EffectKind
 EFFECT_KIND_LIGHTNING_STORM: EffectKind
 EFFECT_KIND_PSYCHIC_DOMINATOR: EffectKind
@@ -569,7 +571,7 @@ class SpatialScreenLayers(_message.Message):
     def __init__(self, height_map: _Optional[_Union[ImageData, _Mapping]] = ..., visibility_map: _Optional[_Union[ImageData, _Mapping]] = ..., land_type: _Optional[_Union[ImageData, _Mapping]] = ..., resources: _Optional[_Union[ImageData, _Mapping]] = ..., overlay: _Optional[_Union[ImageData, _Mapping]] = ..., radiation: _Optional[_Union[ImageData, _Mapping]] = ..., effects: _Optional[_Union[ImageData, _Mapping]] = ..., buildable: _Optional[_Union[ImageData, _Mapping]] = ..., pathable: _Optional[_Union[ImageData, _Mapping]] = ..., placement: _Optional[_Union[ImageData, _Mapping]] = ..., ground_objects: _Optional[_Union[SpatialObjectBundle, _Mapping]] = ..., bridge_objects: _Optional[_Union[SpatialObjectBundle, _Mapping]] = ..., air_objects: _Optional[_Union[SpatialObjectBundle, _Mapping]] = ...) -> None: ...
 
 class ObservationRaw(_message.Message):
-    __slots__ = ("player", "units", "map_state", "snapshots", "events", "alerts", "effects", "projectiles", "control_groups")
+    __slots__ = ("player", "units", "map_state", "snapshots", "events", "alerts", "effects", "projectiles", "control_groups", "beacons")
     PLAYER_FIELD_NUMBER: _ClassVar[int]
     UNITS_FIELD_NUMBER: _ClassVar[int]
     MAP_STATE_FIELD_NUMBER: _ClassVar[int]
@@ -579,6 +581,7 @@ class ObservationRaw(_message.Message):
     EFFECTS_FIELD_NUMBER: _ClassVar[int]
     PROJECTILES_FIELD_NUMBER: _ClassVar[int]
     CONTROL_GROUPS_FIELD_NUMBER: _ClassVar[int]
+    BEACONS_FIELD_NUMBER: _ClassVar[int]
     player: PlayerRaw
     units: _containers.RepeatedCompositeFieldContainer[Unit]
     map_state: MapState
@@ -588,7 +591,20 @@ class ObservationRaw(_message.Message):
     effects: _containers.RepeatedCompositeFieldContainer[Effect]
     projectiles: _containers.RepeatedCompositeFieldContainer[Projectile]
     control_groups: _containers.RepeatedCompositeFieldContainer[ControlGroup]
-    def __init__(self, player: _Optional[_Union[PlayerRaw, _Mapping]] = ..., units: _Optional[_Iterable[_Union[Unit, _Mapping]]] = ..., map_state: _Optional[_Union[MapState, _Mapping]] = ..., snapshots: _Optional[_Iterable[_Union[Snapshot, _Mapping]]] = ..., events: _Optional[_Iterable[_Union[Event, _Mapping]]] = ..., alerts: _Optional[_Iterable[_Union[Alert, _Mapping]]] = ..., effects: _Optional[_Iterable[_Union[Effect, _Mapping]]] = ..., projectiles: _Optional[_Iterable[_Union[Projectile, _Mapping]]] = ..., control_groups: _Optional[_Iterable[_Union[ControlGroup, _Mapping]]] = ...) -> None: ...
+    beacons: _containers.RepeatedCompositeFieldContainer[BeaconMarker]
+    def __init__(self, player: _Optional[_Union[PlayerRaw, _Mapping]] = ..., units: _Optional[_Iterable[_Union[Unit, _Mapping]]] = ..., map_state: _Optional[_Union[MapState, _Mapping]] = ..., snapshots: _Optional[_Iterable[_Union[Snapshot, _Mapping]]] = ..., events: _Optional[_Iterable[_Union[Event, _Mapping]]] = ..., alerts: _Optional[_Iterable[_Union[Alert, _Mapping]]] = ..., effects: _Optional[_Iterable[_Union[Effect, _Mapping]]] = ..., projectiles: _Optional[_Iterable[_Union[Projectile, _Mapping]]] = ..., control_groups: _Optional[_Iterable[_Union[ControlGroup, _Mapping]]] = ..., beacons: _Optional[_Iterable[_Union[BeaconMarker, _Mapping]]] = ...) -> None: ...
+
+class BeaconMarker(_message.Message):
+    __slots__ = ("player_id", "slot", "cell", "selected")
+    PLAYER_ID_FIELD_NUMBER: _ClassVar[int]
+    SLOT_FIELD_NUMBER: _ClassVar[int]
+    CELL_FIELD_NUMBER: _ClassVar[int]
+    SELECTED_FIELD_NUMBER: _ClassVar[int]
+    player_id: int
+    slot: int
+    cell: CellPoint
+    selected: bool
+    def __init__(self, player_id: _Optional[int] = ..., slot: _Optional[int] = ..., cell: _Optional[_Union[CellPoint, _Mapping]] = ..., selected: _Optional[bool] = ...) -> None: ...
 
 class ControlGroup(_message.Message):
     __slots__ = ("index", "unit_tags")

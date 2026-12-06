@@ -45,6 +45,7 @@ use vera20k_core::sim::intern::InternedId;
 use vera20k_core::sim::replay::OFFLINE_REPLAY_HASH_INTERVAL;
 use vera20k_core::sim::scenario_bootstrap::MatchLaunchDescriptor;
 use vera20k_core::sim::scenario_session::ScenarioGameMode;
+use vera20k_core::sim::seat_beacons::{BeaconRelay, BeaconTarget, PlacementFeedback};
 use vera20k_core::sim::seat_exchange::SeatExchange;
 use vera20k_core::sim::world::{FrameEffects, SimFrameOutput, TickLane};
 use vera20k_core::skirmish_launch::SkirmishLaunchSession;
@@ -333,6 +334,11 @@ struct SeatBook {
     /// (`sim::seat_targeting`). Interface state, never hashed or exchanged,
     /// cloned by a quick save.
     targeting: vera20k_core::sim::seat_targeting::SeatTargeting,
+    /// The seat's multiplayer beacons (`BeaconManagerClass`, phase 6): its own
+    /// manager and the records its admitted actions send the other seats.
+    /// Out of band: never a command, hashed, exchanged as a frame or
+    /// replayed.
+    beacons: raw::beacons::SeatBeacons,
     /// The seat's radar-event array (RFC 0002 section 10): the per-viewer
     /// `CreateRadarEvent` owner. Presentation state, never hashed, never
     /// exchanged, cloned by a quick save.
@@ -2113,6 +2119,7 @@ impl Session {
                 &reservation,
                 &mut book.sidebar,
                 &mut book.targeting,
+                &mut book.beacons,
                 &mut book.camera,
                 &mut book.input_modes,
                 &mut book.formation_locks,
@@ -2169,6 +2176,7 @@ impl Session {
                 seat.book.score.admitted(checked.len(), game_loop);
                 seat.book.ledger.stage(checked, game_loop, recording);
                 reconcile_paid_pointer(&game.scenario, seat);
+                deliver_beacons(game, index, game_loop);
             }
         } else {
             if let Some((position, code, details)) = refused {
@@ -3542,6 +3550,15 @@ impl Game {
                     .collect();
             }
         }
+        // A live seat's beacons: the records of its own manager it sees. A
+        // whole-map reader, an observer and a replay hold no manager.
+        if self.playback.is_none()
+            && let (Some(index), Reader::Seat(_)) = (view, reader)
+            && let Some(seat) = self.seats.get(index)
+        {
+            raw_data.beacons =
+                raw::beacons::observed(&seat.book.beacons.store, self.scenario.sim(), seat.house);
+        }
         // A live seat's camera. A whole-map reader owns none, and a replay
         // records no per-seat interface state (RFC 0002 section 7, "camera").
         if self.playback.is_none()
@@ -4089,6 +4106,73 @@ fn reconcile_paid_pointer(scenario: &HeadlessScenario, seat: &mut Seat) {
     }
 }
 
+/// The beacon records seat `sender`'s admitted batch sent (`0x20`/`0x21`),
+/// as every other node receives them (`Network__ProcessGlobalPackets
+/// 0x0048D798..0x0048D7EF`): each other seat's own manager stores or deletes
+/// the record, and a placement it may see raises its radar event `0xB` and
+/// `EVA_BeaconDetected` in its alerts. The sender hears its own
+/// `EVA_BeaconPlaced`. Out of band: no command, frame or replay.
+fn deliver_beacons(game: &mut Game, sender: usize, game_loop: u64) {
+    let records = std::mem::take(&mut game.seats[sender].book.beacons.outbox);
+    if records.is_empty() {
+        return;
+    }
+    let scenario = &game.scenario;
+    let sim = scenario.sim();
+    let network = raw::beacons::network(sim);
+    for record in records {
+        for (index, seat) in game.seats.iter_mut().enumerate() {
+            let player_id = seat.player_id;
+            let book = &mut seat.book;
+            let alerts = match record {
+                BeaconRelay::Placed { house, slot, coord } => {
+                    let Some(&owner) = sim.houses().order().get(house) else {
+                        continue;
+                    };
+                    let feedback = if index == sender {
+                        PlacementFeedback::Local
+                    } else {
+                        match book.beacons.store.place(
+                            sim,
+                            Some(seat.house),
+                            network,
+                            house,
+                            coord,
+                            Some(slot),
+                        ) {
+                            Some(placement) => placement.feedback,
+                            None => continue,
+                        }
+                    };
+                    raw::alerts::beacon_alerts(
+                        scenario,
+                        player_id,
+                        owner,
+                        feedback,
+                        coord,
+                        game_loop,
+                        &mut book.radar,
+                        &mut book.radar_geometry,
+                    )
+                }
+                BeaconRelay::Deleted { house, slot } => {
+                    if index != sender {
+                        book.beacons.store.delete(
+                            BeaconTarget::Slot { house, slot },
+                            sim.houses().index_of(seat.house),
+                        );
+                    }
+                    continue;
+                }
+            };
+            book.reports.keep(FrameReports {
+                alerts,
+                ..Default::default()
+            });
+        }
+    }
+}
+
 /// Keep one frame's events, alerts and score for `seat`, from the outbox the
 /// frame produced once for every seat.
 fn keep_seat_frame(
@@ -4179,8 +4263,31 @@ fn keep_seat_frame(
     if book.camera.follow_target().is_none() {
         book.camera.clamp(bounds);
     }
-    book.formation_locks
-        .retain(|id| scenario.sim().entities().get(id).is_some_and(|entity| entity.is_alive()));
+    book.formation_locks.retain(|id| {
+        scenario
+            .sim()
+            .entities()
+            .get(id)
+            .is_some_and(|entity| entity.is_alive())
+    });
+    // MPlayer_Defeated's local branch deletes the seat's own beacons, by
+    // slot so nothing is sent, and leaves beacon mode (`0x004FC1BD..
+    // 0x004FC1C6`, `0x004FC1FA`).
+    for fact in &output.lifecycle_outputs {
+        if let vera20k_core::sim::world::LifecycleOutput::MultiplayerHouseDefeated { owner, .. } =
+            fact
+            && *owner == seat.house
+        {
+            if let Some(index) = scenario.sim().houses().index_of(seat.house) {
+                book.beacons.store.delete_all(index);
+            }
+            book.order_modes.set_beacon_mode(
+                vera20k_core::sim::seat_order_modes::BeaconModeRequest::Off,
+                book.targeting.armed_building_type().is_some(),
+                false,
+            );
+        }
+    }
     // A deleted plan node clears or hands on this seat's highlight
     // (`Planning__ExecuteEvent 0x006380EE`), for its own house only.
     for fact in &output.lifecycle_outputs {
@@ -10040,6 +10147,273 @@ mod tests {
             camera_revision: 0,
             action: Some(proto::action::Action::AutoLoad(proto::ActionAutoLoad {})),
         }
+    }
+
+    /// A lockstep match on a four-start map: seats A and B on team A against
+    /// one computer. Seat A's player id, its screen centre and an action
+    /// builder aimed with its camera's revision.
+    fn allied_beacon_match(
+        session: &mut Session,
+    ) -> (
+        u32,
+        proto::SpatialPoint,
+        impl Fn(u32, proto::action::Action) -> proto::Action + use<>,
+    ) {
+        let request::Request::CreateGame(mut create) = lockstep(12, 0, None) else {
+            unreachable!("lockstep builds a create_game request");
+        };
+        create.map = Some(request_create_game::Map::InstalledMap(
+            "XMP03T4.MAP".to_owned(),
+        ));
+        create.player_setup = vec![
+            PlayerSetup {
+                team: Some(0),
+                ..participant()
+            },
+            PlayerSetup {
+                team: Some(0),
+                ..participant()
+            },
+            PlayerSetup {
+                r#type: PlayerType::Computer as i32,
+                team: Some(1),
+                difficulty: proto::Difficulty::Easy as i32,
+                ..Default::default()
+            },
+        ];
+        let Some(response::Response::CreateGame(created)) =
+            send(session, true, request::Request::CreateGame(create)).response
+        else {
+            panic!("create_game was refused");
+        };
+        assert_eq!(created.error_details, "");
+        let (first, _second) = join_two(session, &created);
+        let camera = observe_on(session, SEAT_A)
+            .observation
+            .and_then(|observation| observation.raw_data)
+            .and_then(|raw| raw.player)
+            .and_then(|player| player.camera)
+            .expect("the seat's camera");
+        let point = proto::SpatialPoint {
+            x: camera.screen_width / 2,
+            y: camera.screen_height / 2,
+        };
+        let revision = camera.revision;
+        (first, point, move |action_id, action| proto::Action {
+            action_id,
+            camera_revision: revision,
+            action: Some(action),
+        })
+    }
+
+    /// A lockstep seat's beacon (protocol 0.22): beacon mode and an empty
+    /// selection's release place it at the clicked cell and leave the mode;
+    /// the record reaches the allied seat's own manager, which raises radar
+    /// event 0xB as `EVA_BeaconDetected`; the placer hears
+    /// `EVA_BeaconPlaced`. An empty selection's click over it selects it, and
+    /// the Delete key removes it from both seats. All of it is out of band:
+    /// no command, no state change.
+    #[test]
+    #[ignore = "requires the retail install: a stock map and its assets"]
+    fn a_seats_beacon_reaches_its_allys_manager_out_of_band() {
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            let (first, point, spatial) = allied_beacon_match(&mut session);
+            let raw = |observation: &proto::ResponseObservation| {
+                observation
+                    .observation
+                    .as_ref()
+                    .and_then(|observation| observation.raw_data.clone())
+                    .expect("the seat's raw data")
+            };
+            let before = state_hash(&mut session);
+            let answer = action_on(&mut session, SEAT_A, beacon_action(1));
+            assert_eq!(
+                answer.result[0].code(),
+                proto::ActionResultCode::ActionResultSuccess,
+                "{}",
+                answer.result[0].details
+            );
+            let answer = action_on(
+                &mut session,
+                SEAT_A,
+                spatial(
+                    2,
+                    proto::action::Action::SpatialOrder(proto::ActionSpatialOrder {
+                        point: Some(point.clone()),
+                        ..Default::default()
+                    }),
+                ),
+            );
+            assert_eq!(
+                answer.result[0].code(),
+                proto::ActionResultCode::ActionResultSuccess,
+                "{}",
+                answer.result[0].details
+            );
+            let game = session.game.as_ref().unwrap();
+            assert!(
+                !game.seats[0].book.order_modes.beacon(),
+                "the release leaves the mode"
+            );
+            assert_eq!(game.seats[0].book.ledger.staged_command_count(), 0);
+            let beacon_alerts = |raw: &proto::ObservationRaw| -> Vec<String> {
+                raw.alerts
+                    .iter()
+                    .filter(|alert| alert.kind == proto::AlertKind::Beacon as i32)
+                    .map(|alert| alert.eva.clone())
+                    .collect()
+            };
+            let placer = raw(&observe_on(&mut session, SEAT_A));
+            assert_eq!(beacon_alerts(&placer), ["EVA_BeaconPlaced"]);
+            assert_eq!(placer.beacons.len(), 1, "{:?}", placer.beacons);
+            let beacon = placer.beacons[0].clone();
+            assert_eq!(
+                (beacon.player_id, beacon.slot, beacon.selected),
+                (first, 0, false)
+            );
+            let ally = raw(&observe_on(&mut session, SEAT_B));
+            assert_eq!(beacon_alerts(&ally), ["EVA_BeaconDetected"]);
+            assert_eq!(ally.beacons, vec![beacon.clone()], "the ally's own manager");
+            assert_eq!(
+                ally.alerts
+                    .iter()
+                    .find(|alert| alert.kind == proto::AlertKind::Beacon as i32)
+                    .and_then(|alert| alert.cell.clone()),
+                beacon.cell,
+                "radar event 0xB at the beacon's cell"
+            );
+
+            // An empty selection's click over the beacon selects it.
+            let answer = action_on(
+                &mut session,
+                SEAT_A,
+                spatial(
+                    3,
+                    proto::action::Action::SelectPoint(proto::ActionSelectPoint {
+                        point: Some(point.clone()),
+                        mode: proto::action_select_point::Mode::Select as i32,
+                    }),
+                ),
+            );
+            assert_eq!(
+                answer.result[0].code(),
+                proto::ActionResultCode::ActionResultSuccess
+            );
+            let placer = raw(&observe_on(&mut session, SEAT_A));
+            assert!(placer.beacons[0].selected, "SelectBeacon at the click");
+            assert!(!raw(&observe_on(&mut session, SEAT_B)).beacons[0].selected);
+
+            // Unselect_All's tail clears it: selecting the MCV drops it, and
+            // after the right click's Unselect_All the click selects it again.
+            let select_beacon = proto::action::Action::SelectPoint(proto::ActionSelectPoint {
+                point: Some(point.clone()),
+                mode: proto::action_select_point::Mode::Select as i32,
+            });
+            let mcv = seat_mcv(&observe_on(&mut session, SEAT_A), first);
+            select_on(&mut session, SEAT_A, 5, mcv);
+            assert!(!raw(&observe_on(&mut session, SEAT_A)).beacons[0].selected);
+            for action in [
+                spatial(
+                    6,
+                    proto::action::Action::RightClick(proto::ActionRightClick {}),
+                ),
+                spatial(7, select_beacon),
+            ] {
+                let answer = action_on(&mut session, SEAT_A, action);
+                assert_eq!(
+                    answer.result[0].code(),
+                    proto::ActionResultCode::ActionResultSuccess
+                );
+            }
+            assert!(raw(&observe_on(&mut session, SEAT_A)).beacons[0].selected);
+
+            // The Delete key removes the seat's selected beacon everywhere.
+            let answer = action_on(
+                &mut session,
+                SEAT_A,
+                spatial(
+                    4,
+                    proto::action::Action::DeleteMarked(proto::ActionDeleteMarked {}),
+                ),
+            );
+            assert_eq!(
+                answer.result[0].code(),
+                proto::ActionResultCode::ActionResultSuccess
+            );
+            assert!(raw(&observe_on(&mut session, SEAT_A)).beacons.is_empty());
+            assert!(raw(&observe_on(&mut session, SEAT_B)).beacons.is_empty());
+            let game = session.game.as_ref().unwrap();
+            assert_eq!(game.seats[0].book.ledger.staged_command_count(), 0);
+            assert_eq!(state_hash(&mut session), before, "beacons are out of band");
+        });
+    }
+
+    /// MPlayer_Defeated's local branch: a seat whose house is out deletes its
+    /// own beacons, by slot so no record is sent, and leaves beacon mode. Its
+    /// ally keeps the record, which VisibleToPlayer hides now its house is
+    /// defeated.
+    #[test]
+    #[ignore = "requires the retail install: a stock map and its assets"]
+    fn a_defeated_seat_drops_its_beacons_and_leaves_beacon_mode() {
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            let (_first, point, spatial) = allied_beacon_match(&mut session);
+            let place = spatial(
+                2,
+                proto::action::Action::SpatialOrder(proto::ActionSpatialOrder {
+                    point: Some(point),
+                    ..Default::default()
+                }),
+            );
+            for action in [beacon_action(1), place, beacon_action(3)] {
+                let answer = action_on(&mut session, SEAT_A, action);
+                assert_eq!(
+                    answer.result[0].code(),
+                    proto::ActionResultCode::ActionResultSuccess,
+                    "{}",
+                    answer.result[0].details
+                );
+            }
+            let resign = proto::Action {
+                action_id: 4,
+                camera_revision: 0,
+                action: Some(proto::action::Action::Resign(proto::ActionResign {})),
+            };
+            action_on(&mut session, SEAT_A, resign);
+            let game = session.game.as_ref().unwrap();
+            assert!(game.seats[0].book.order_modes.beacon());
+            assert_eq!(game.seats[1].book.beacons.store.iter().count(), 1);
+            for _ in 0..20 {
+                step_both(&mut session, 5);
+                if session.game.as_ref().unwrap().house_defeated(0) {
+                    break;
+                }
+            }
+            assert!(
+                session.game.as_ref().unwrap().house_defeated(0),
+                "seat A resigned"
+            );
+            let game = session.game.as_ref().unwrap();
+            assert!(
+                game.seats[0].book.beacons.store.iter().next().is_none(),
+                "DeleteAllBeacons for the defeated seat"
+            );
+            assert!(!game.seats[0].book.order_modes.beacon(), "beacon mode off");
+            assert_eq!(
+                game.seats[1].book.beacons.store.iter().count(),
+                1,
+                "nothing is sent"
+            );
+            let ally = observe_on(&mut session, SEAT_B)
+                .observation
+                .and_then(|observation| observation.raw_data)
+                .expect("the ally's raw data");
+            assert!(
+                ally.beacons.is_empty(),
+                "a defeated house's beacon is hidden"
+            );
+        });
     }
 
     fn beacon_action(action_id: u32) -> proto::Action {

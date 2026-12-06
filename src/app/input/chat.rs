@@ -35,7 +35,7 @@ use crate::app::PlatformState;
 use crate::app::diagnostics::state::DiagnosticsState;
 use crate::app::frontend::state::FrontendState;
 use crate::app::input::keyboard::InGameKeyEdge;
-use crate::app::match_runtime::beacons::{self, BeaconTarget};
+use crate::app::match_runtime::beacons;
 use crate::app::match_runtime::session::SessionMode;
 use crate::app::match_runtime::sim_host::SimHost;
 use crate::app::match_runtime::state::MatchState;
@@ -44,6 +44,7 @@ use crate::app::process_assets::ProcessAssets;
 use crate::app::renderer_state::RendererState;
 use crate::audio::sfx::SfxPlayer;
 use crate::sim::intern::InternedId;
+use crate::sim::seat_beacons::BeaconTarget;
 use crate::sim::skirmish_cheats::SkirmishCheat;
 use crate::ui::messages::{EditInput, EditKey};
 use winit::event::MouseButton;
@@ -1424,7 +1425,7 @@ mod tests {
             route_houses(ChatTarget::Listeners, true, &chat, &houses),
             (vec![7, 29], false)
         );
-        let mut beacons = crate::app::match_runtime::beacons::BeaconManager::default();
+        let mut beacons = crate::sim::seat_beacons::BeaconManager::default();
         assert_eq!(beacons.store(31, [10, 20, 0], None), Some(0));
         assert_eq!(
             beacons.iter().next().map(|(house, slot, _)| (house, slot)),

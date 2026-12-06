@@ -16,6 +16,7 @@
 
 pub(crate) mod act;
 pub(crate) mod alerts;
+pub(crate) mod beacons;
 pub(crate) mod click;
 pub(crate) mod data;
 pub(crate) mod effects;

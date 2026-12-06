@@ -1,7 +1,7 @@
 # Machine API protocol
 
 How a program plays VERA20k without the window: the wire, the roles, the match's statuses and
-every request of protocol version 0.21. The design and its later phases are
+every request of protocol version 0.22. The design and its later phases are
 [RFC 0002](../rfcs/0002-machine-api-and-rl-environment.md); the messages are
 [`api/proto/vera20k_api/api.proto`](../../api/proto/vera20k_api/api.proto) and
 [`raw.proto`](../../api/proto/vera20k_api/raw.proto), whose comments describe each field. A
@@ -376,7 +376,8 @@ the plan whole (`ACTION_RESULT_NOT_SUPPORTED`). `mode` toggles a seat-interface 
 `MODE_REPAIR`, `MODE_SELL`, `MODE_ONLINE` (Ares' TogglePower, `NOT_SUPPORTED` without Ares
 `TogglePowerAllowed`), `MODE_PLANNING` and `MODE_BEACON` (the PlaceBeacon key's placement
 transition; a network match only, `NOT_PERMITTED` offline exactly as the key is, and a defeated
-seat is refused `VETOED`). These are interface state, never commands: entering Planning Mode
+seat is refused `VETOED`; entry needs a free slot in the seat's own beacon manager,
+`CanPlaceBeacon 0x00430F30`, else the mode stays off). These are interface state, never commands: entering Planning Mode
 emits nothing, leaving it emits the `PLANCOMMIT` the key emits, and a mode toggle that enables
 Repair, Sell or Power clears the seat's selection as the game does, sending the offline
 client's own empty `Select`, and in an NPatch match turning Repair or Sell on drops the selected
@@ -384,7 +385,7 @@ superweapon (NPExt item 89, 0.21); a lockstep beacon entry clears the seat's own
 commits nothing. A pending building placement refuses the Repair, Sell, on-line and beacon
 transitions, as the Display setters do. Building placement and superweapon targeting are the
 spatial actions `place_building` and `super_weapon_target` ([Spatial actions](#spatial-actions));
-beacon placement is a later chain, and beacons stay with the client's out-of-band owner.
+a beacon is placed by `spatial_order` in beacon mode ([Beacons](#beacons)).
 
 `camera_move` moves the seat's camera to the tactical view's centre at one absolute lepton
 coordinate (`Point`, including Z). It is interface state, never a command, and enters neither
@@ -480,8 +481,8 @@ keys do; `MODE_FORMATION_LOCK` runs the client's toggle (`sim::seat_formation`):
 selection's places or unlocks it when it is one locked formation already, fewer than two units
 do nothing, and `off` unlocks. The tactical point each armed mode completes is the phase 6
 spatial action. `delete_marked` is the Delete key: it deletes the seat's retained Planning Mode
-highlight (`DeleteCommand731A10`); the beacon half of that key comes with the beacon chain,
-because an API seat has no selected-beacon store yet. `fire_tactical_sw` is Phobos'
+highlight (`DeleteCommand731A10`), else the seat's selected beacon (`DeleteBeacon(-1, -1)` at
+`0x00731A24`, 0.22; [Beacons](#beacons)). `fire_tactical_sw` is Phobos'
 FireTacticalSW1..10, which press Phobos' superweapon sidebar. That sidebar, its keys and its
 toggle are unported Phobos code that no VERA build compiles ([Phobos](../phobos.md)), so the
 windowed game has no such key either and the action answers `NOT_SUPPORTED`. `auto_load` is VERA's Ctrl+D
@@ -597,8 +598,10 @@ whole, so a selection and the order that uses it may share a batch.
   whatever the selection (`place_building`), and with nothing selected a selected superweapon
   takes it (`super_weapon_target`); with a selection the superweapon stays selected and the click
   is the selection's. While the seat has a repair, sell or on-line mode, a ferry or guard-zone
-  click, Planning Mode, or the beacon mode with nothing selected, the release would be that
-  mode's click, which is a later chain: the action answers `ACTION_RESULT_NOT_SUPPORTED`.
+  click or Planning Mode, the release would be that mode's click, which is a later chain: the
+  action answers `ACTION_RESULT_NOT_SUPPORTED`. With nothing selected, the beacon mode places a
+  beacon at the clicked cell and leaves the mode (0x3C), else a click over a beacon selects it
+  (0x3D) ([Beacons](#beacons), 0.22).
 - `place_building` (`ActionPlaceBuilding`, 0.21): the release while a ready building is armed
   (`BandBox_LeftUp 0x004ABA16..0x004ABC67`). The foundation's top left is the clicked cell plus
   the type's offset; the house's build area (`Display 0x004A8EB0`) is recomputed there, and the
@@ -637,10 +640,43 @@ The minimap forms of `spatial_order` and `unit_command` (`on_minimap`) answer
 `ACTION_RESULT_NOT_SUPPORTED`: the radar's order click needs the radar's object pick
 (`GetObjectAtRadarPixel 0x00656750`, the dot tracker) and its keep table, which the windowed
 client still owns, so the minimap's placement and superweapon releases are not offered either.
-Beacons, the repair/sell/on-line clicks, ferry and guard-zone clicks and formation-line drags are
-later chains. Raw `order` row 12 (`PlaceReadyBuilding`) is held to the same local refusal as
+The repair/sell/on-line clicks, ferry and guard-zone clicks and formation-line drags are later
+chains. Raw `order` row 12 (`PlaceReadyBuilding`) is held to the same local refusal as
 `place_building`: outside the build area or over unexplored cells it answers
 `ACTION_RESULT_CANNOT_PLACE` and is never sent.
+
+### Beacons
+
+Version 0.22 gives each lockstep seat the game's multiplayer beacons (`BeaconManagerClass
+0x0089C3B0`, the core owner `sim::seat_beacons` the windowed client also holds). Beacons are out
+of band, as in the game: each seat keeps its own manager, three beacons per house, and no beacon
+is ever a command, part of the frame, the state hash or a replay. The PlaceBeacon key exists only
+in a network match, so an offline seat never has one.
+
+- **Place.** `toggle_mode.MODE_BEACON` enters the mode (a free slot needed); `spatial_order` with
+  nothing selected then places the seat's beacon at the clicked cell's centre and level and leaves
+  the mode (`BandBox_LeftUp 0x004AC033..0x004AC0B9`, `PlaceBeacon 0x00430BA0`). The seat hears
+  `ALERT_KIND_BEACON` with `EVA_BeaconPlaced`, and the record (`0x20`) goes to every other seat's
+  manager once the batch is admitted, as a received record (`0x0048D7CB`). A seat that may see
+  the beacon (`BeaconClass::VisibleToPlayer 0x004308B0`: its house and the beacon's allied both
+  ways, the beacon's house not defeated) gets radar event `0xB` at the beacon's cell and, when
+  its radar array admits it, `ALERT_KIND_BEACON` with `EVA_BeaconDetected`.
+- **Select.** With nothing selected, `spatial_order` or `select_point` (any mode) over a beacon,
+  within 128 leptons of it, selects that beacon (`SelectBeacon 0x00430F70`, 0x3D). Every
+  Unselect_All the seat's selection runs clears it again (`0x0048DCB8`).
+- **Delete.** `delete_marked` with no Planning Mode highlight deletes the selected beacon
+  (`DeleteBeacon 0x004311C0`): the seat's own is removed and the record (`0x21`) removes it from
+  every other seat's manager; another house's is only hidden from this seat.
+- **Defeat.** A seat whose house is defeated deletes its own beacons, by slot so nothing is sent,
+  and leaves the mode (`MPlayer_Defeated 0x004FC1BD..0x004FC1FA`); the other seats keep the
+  records, which `VisibleToPlayer` hides.
+- **Observation.** `ObservationRaw.beacons` (`BeaconMarker`: house, slot, cell, selected) lists
+  the seat's manager's records `VisibleToPlayer` passes for the seat, house-major. A whole-map
+  reader, an observer and a replay hold no manager and see none.
+
+A beacon's label (`EditBeaconMessage 0x00431450`, record `0x22`) is not offered yet. The windowed
+client's records keep their wire format: an API seat's records travel between the seats inside
+the server and never reach the network.
 
 ### Timing
 
@@ -812,7 +848,10 @@ recording (E12) is not built.
 
 Field numbers and enum values never change meaning. A later version adds fields, enum values and
 request kinds; the numbers of the kinds the RFC plans are reserved in `Request` and `Response`
-now. A server answers a kind it does not know with `Response.error`. Version 0.21 adds building
+now. A server answers a kind it does not know with `Response.error`. Version 0.22 adds lockstep
+seats' multiplayer beacons ([Beacons](#beacons)): placement by `spatial_order` in beacon mode,
+selection by an empty selection's click, the Delete key's beacon arm, `ALERT_KIND_BEACON` and
+`ObservationRaw.beacons` (`BeaconMarker`). Version 0.21 adds building
 placement and superweapon targeting ([Spatial actions](#spatial-actions)): `place_building`,
 `super_weapon_target`, `right_click`, `ObservationUI.targeting`, the routing of `spatial_order`
 to an armed building or selected superweapon, the Super click's checks on `cameo_click`, and the
