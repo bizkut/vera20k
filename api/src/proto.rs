@@ -378,6 +378,81 @@ pub struct ObservationRaw {
     /// replay, which hold no routes.
     #[prost(message, repeated, tag = "11")]
     pub ferry_routes: ::prost::alloc::vec::Vec<FerryRoute>,
+    /// The seat's VERA guard zones (protocol 0.25, `docs/guard-zone.md`):
+    /// guarding units, then production building bindings, then support
+    /// building deployment zones. Empty for a whole-map reader, an observer and
+    /// a replay, which hold none.
+    #[prost(message, repeated, tag = "12")]
+    pub guard_zones: ::prost::alloc::vec::Vec<GuardZone>,
+}
+/// One guard zone (`sim::seat_guard_zone::GuardZoneView`): a unit, production
+/// building or support building and the cell its zone is centred on (radius
+/// eight cells). Its orders are the seat's ordinary commands, sent from the
+/// seat's frames every fourth game loop.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GuardZone {
+    #[prost(uint64, tag = "1")]
+    pub tag: u64,
+    #[prost(message, optional, tag = "2")]
+    pub center: ::core::option::Option<CellPoint>,
+    #[prost(enumeration = "guard_zone::Kind", tag = "3")]
+    pub kind: i32,
+}
+/// Nested message and enum types in `GuardZone`.
+pub mod guard_zone {
+    #[derive(
+        Clone,
+        Copy,
+        Debug,
+        PartialEq,
+        Eq,
+        Hash,
+        PartialOrd,
+        Ord,
+        ::prost::Enumeration
+    )]
+    #[repr(i32)]
+    pub enum Kind {
+        Unspecified = 0,
+        /// A ground unit's area defense.
+        Ground = 1,
+        /// An aircraft's patrol.
+        Air = 2,
+        /// A production building enrolling its new ground units.
+        FactoryGround = 3,
+        /// A production building enrolling its new aircraft.
+        FactoryAir = 4,
+        /// A support building's superweapon deployment zone.
+        Support = 5,
+    }
+    impl Kind {
+        /// String value of the enum field names used in the ProtoBuf definition.
+        ///
+        /// The values are not transformed in any way and thus are considered stable
+        /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+        pub fn as_str_name(&self) -> &'static str {
+            match self {
+                Self::Unspecified => "KIND_UNSPECIFIED",
+                Self::Ground => "KIND_GROUND",
+                Self::Air => "KIND_AIR",
+                Self::FactoryGround => "KIND_FACTORY_GROUND",
+                Self::FactoryAir => "KIND_FACTORY_AIR",
+                Self::Support => "KIND_SUPPORT",
+            }
+        }
+        /// Creates an enum from field names used in the ProtoBuf definition.
+        pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+            match value {
+                "KIND_UNSPECIFIED" => Some(Self::Unspecified),
+                "KIND_GROUND" => Some(Self::Ground),
+                "KIND_AIR" => Some(Self::Air),
+                "KIND_FACTORY_GROUND" => Some(Self::FactoryGround),
+                "KIND_FACTORY_AIR" => Some(Self::FactoryAir),
+                "KIND_SUPPORT" => Some(Self::Support),
+                _ => None,
+            }
+        }
+    }
 }
 /// One ferry route (`sim::seat_ferry::FerryRoute`): a transport carrying units
 /// from its pick-up spot to its drop spot and back. Its orders are the seat's
@@ -1173,7 +1248,10 @@ pub mod action_ui_mode {
         /// armed only with a transport selected. The `ActionSpatialOrder` that
         /// follows is the drop click (protocol 0.24).
         Ferry = 3,
-        /// The Guard Zone key: arm or clear the zone click (VERA; phase 6).
+        /// The Guard Zone key (VERA, `docs/guard-zone.md`): arm or clear the zone
+        /// click, armed only with an armed, orderable unit or a production
+        /// building selected. The `ActionSpatialOrder` that follows is the zone
+        /// click (protocol 0.25).
         GuardZone = 4,
         /// The Planning Mode key held while the Ferry click is armed (protocol
         /// 0.24): `on` holds it, `off` lets go. While held, each spatial order is
@@ -1181,6 +1259,13 @@ pub mod action_ui_mode {
         /// joins the route (eight at most) and the drop click stays armed. It
         /// holds only while the Ferry click is armed; dropping the click lets go.
         FerryWaypoint = 5,
+        /// The Guard key on support buildings (VERA, `docs/guard-zone.md`,
+        /// protocol 0.25): `on` arms the Support click when no selected object
+        /// takes the retail Guard key's AreaGuard (only buildings are selected)
+        /// and a selected building has a guard-compatible superweapon; it disarms
+        /// the Ferry click. Otherwise nothing changes (the retail Guard key is
+        /// the `order` row). `off` drops an armed Support click.
+        GuardSupport = 6,
     }
     impl Mode {
         /// String value of the enum field names used in the ProtoBuf definition.
@@ -1195,6 +1280,7 @@ pub mod action_ui_mode {
                 Self::Ferry => "MODE_FERRY",
                 Self::GuardZone => "MODE_GUARD_ZONE",
                 Self::FerryWaypoint => "MODE_FERRY_WAYPOINT",
+                Self::GuardSupport => "MODE_GUARD_SUPPORT",
             }
         }
         /// Creates an enum from field names used in the ProtoBuf definition.
@@ -1206,6 +1292,7 @@ pub mod action_ui_mode {
                 "MODE_FERRY" => Some(Self::Ferry),
                 "MODE_GUARD_ZONE" => Some(Self::GuardZone),
                 "MODE_FERRY_WAYPOINT" => Some(Self::FerryWaypoint),
+                "MODE_GUARD_SUPPORT" => Some(Self::GuardSupport),
                 _ => None,
             }
         }
@@ -1381,8 +1468,12 @@ pub struct ActionSelectRect {
 /// route through the waypoints clicked so far, the click is disarmed and
 /// nothing is sent then; the routes' orders follow from the seat's frames
 /// (`ObservationRaw.ferry_routes`). With no transport left selected the click
-/// is an ordinary one. The guard-zone click answers NOT_SUPPORTED until its
-/// chain. `on_minimap` (the radar's order
+/// is an ordinary one. With a Guard click armed (protocol 0.25) the click is
+/// its zone click: it is disarmed, the selected objects the armed mode takes
+/// guard the clicked cell (`ObservationRaw.guard_zones`), their ferry routes
+/// end, and the zones' first look, aimed with the seat's own sight, is the
+/// action's commands; with nothing selected the mode takes the click is an
+/// ordinary one. `on_minimap` (the radar's order
 /// click) is refused NOT_SUPPORTED until the radar's object pick reaches the
 /// seat.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]

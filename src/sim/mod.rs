@@ -86,6 +86,7 @@ pub mod seat_abilities;
 pub mod seat_action_catalog;
 pub mod seat_input_modes;
 pub mod seat_ferry; // VERA ferry routes, docs/ferry.md
+pub mod seat_guard_zone; // VERA guard zones, docs/guard-zone.md
 pub mod seat_smart_command;
 pub mod visual_position;
 pub mod control_authority;

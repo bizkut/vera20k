@@ -27,6 +27,7 @@ use vera20k_core::sim::seat_control_groups::{
 };
 use vera20k_core::sim::seat_ferry::FerryRoutes;
 use vera20k_core::sim::seat_formation::FormationLocks;
+use vera20k_core::sim::seat_guard_zone::{self, GuardMode, GuardZones};
 use vera20k_core::sim::seat_input_modes::SeatInputModes;
 use vera20k_core::sim::seat_order_modes::{self, SeatOrderModes};
 use vera20k_core::sim::seat_pick::PickFrame;
@@ -68,6 +69,20 @@ pub(crate) struct CheckedAction {
     /// the action's success accounting does not wait on it, so a refused
     /// order is never reported executed because its selection applied.
     pub selection_command: Option<Command>,
+}
+
+/// One seat's VERA automation (`docs/ferry.md`, `docs/guard-zone.md`): its
+/// ferry routes and guard zones. Interface state whose orders the seat's
+/// frames send for its house; never hashed or exchanged, carried by a quick
+/// save with the seat's book.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct SeatAutomation {
+    pub ferry: FerryRoutes,
+    pub guard_zones: GuardZones,
+    /// Set while one action is checked when the armed Guard click took it:
+    /// its commands are the zones' first look, not a manual order that ends
+    /// them.
+    pub zone_clicked: bool,
 }
 
 impl CheckedAction {
@@ -163,7 +178,7 @@ pub(crate) fn check_actions_with_options(
         camera,
         &mut input_modes,
         &mut formation_locks,
-        &mut FerryRoutes::default(),
+        &mut SeatAutomation::default(),
         &mut radar,
         SpatialCameraSetup::stock(),
     )
@@ -192,7 +207,7 @@ pub(crate) fn check_actions_with_interface(
     camera: &mut SeatCamera,
     input_modes: &mut SeatInputModes,
     formation_locks: &mut FormationLocks,
-    ferry: &mut FerryRoutes,
+    automation: &mut SeatAutomation,
     radar: &mut RadarEvents,
     spatial: SpatialCameraSetup,
 ) -> Result<Vec<CheckedAction>, Vec<proto::ActionResult>> {
@@ -240,7 +255,7 @@ pub(crate) fn check_actions_with_interface(
     let mut draft_camera = camera.clone();
     let mut draft_input_modes = *input_modes;
     let mut draft_locks = formation_locks.clone();
-    let mut draft_ferry = ferry.clone();
+    let mut draft_automation = automation.clone();
     let mut draft_radar = radar.clone();
     let mut outcomes: Vec<Result<CheckedAction, proto::ActionResult>> =
         Vec::with_capacity(actions.len());
@@ -296,7 +311,7 @@ pub(crate) fn check_actions_with_interface(
                 &mut draft_camera,
                 &mut draft_input_modes,
                 &mut draft_locks,
-                &mut draft_ferry,
+                &mut draft_automation,
                 &mut draft_radar,
             )
             .map_err(|(code, details)| result(action.action_id, code, details))
@@ -344,7 +359,18 @@ pub(crate) fn check_actions_with_interface(
                     _ => None,
                 })
                 .collect();
-            draft_ferry.end_for(&stopped);
+            draft_automation.ferry.end_for(&stopped);
+            // VERA's guard zone: a manual order ends the zones of the units
+            // and buildings it names, at its place in the batch, and drops
+            // the armed click (`guard_zone::cancel_for_commands`); the zone
+            // click's own first look is no manual order.
+            if !std::mem::take(&mut draft_automation.zone_clicked)
+                && draft_automation
+                    .guard_zones
+                    .cancel_for_commands(&checked.commands)
+            {
+                draft_input_modes.set_guard_zone(false);
+            }
             paid.extend(
                 checked
                     .commands
@@ -399,7 +425,7 @@ pub(crate) fn check_actions_with_interface(
     *input_modes = draft_input_modes;
     *formation_locks = draft_locks;
     *radar = draft_radar;
-    *ferry = draft_ferry;
+    *automation = draft_automation;
     Ok(outcomes.drain(..).filter_map(Result::ok).collect())
 }
 
@@ -492,7 +518,7 @@ fn check_action(
     camera: &mut SeatCamera,
     input_modes: &mut SeatInputModes,
     formation_locks: &mut FormationLocks,
-    ferry: &mut FerryRoutes,
+    automation: &mut SeatAutomation,
     radar: &mut RadarEvents,
 ) -> Result<CheckedAction, Failure> {
     let Some(kind) = action.action.as_ref() else {
@@ -591,7 +617,7 @@ fn check_action(
                 planning,
                 plan_reservation,
                 formation_locks,
-                ferry,
+                automation,
             },
         ),
         proto::action::Action::FormationLine(line) => spatial::check_formation_line(
@@ -609,7 +635,7 @@ fn check_action(
                 planning,
                 plan_reservation,
                 formation_locks,
-                ferry,
+                automation,
             },
         ),
         proto::action::Action::UnitCommand(command) => {
@@ -871,16 +897,38 @@ fn check_ui_mode(
             if mode.on {
                 input_modes.set_ferry(false);
                 let eligible = members.iter().any(|&id| {
-                    vera20k_core::sim::seat_input_modes::guard_candidate(
-                        sim,
-                        &control,
-                        context.rules,
-                        id,
-                        context.house,
-                    )
+                    seat_guard_zone::candidate(sim, &control, context.rules, id, context.house)
+                        .is_some_and(|candidate| candidate.matches(GuardMode::Guard))
                 });
                 input_modes.set_guard_zone(eligible);
             } else {
+                input_modes.set_guard_zone(false);
+            }
+        }
+        Mode::GuardSupport => {
+            // `guard_zone::try_support_hotkey_pressed`: the Guard key arms the
+            // Support click when no selected object takes retail AreaGuard
+            // and a selected building is a support building; arming disarms
+            // the Ferry. Otherwise the key is retail Guard, the `order` row.
+            let Some(control) = click::control(sim, context.seat, context.house) else {
+                return Err(failure(
+                    proto::ActionResultCode::ActionResultNotParticipant,
+                    "the seat has no control projection",
+                ));
+            };
+            let members = selection.members(sim, context.house, &control);
+            if mode.on {
+                if seat_guard_zone::support_key_arms(
+                    sim,
+                    &control,
+                    context.rules,
+                    context.house,
+                    &members,
+                ) {
+                    input_modes.set_ferry(false);
+                    input_modes.set_guard_support();
+                }
+            } else if input_modes.guard_mode() == Some(GuardMode::Support) {
                 input_modes.set_guard_zone(false);
             }
         }
@@ -3202,7 +3250,7 @@ mod tests {
                 &mut camera,
                 &mut input_modes,
                 &mut locks,
-                &mut FerryRoutes::default(),
+                &mut SeatAutomation::default(),
                 &mut radar,
                 SpatialCameraSetup::stock(),
             )
@@ -3251,7 +3299,7 @@ mod tests {
                 &mut camera,
                 &mut input_modes,
                 &mut locks,
-                &mut FerryRoutes::default(),
+                &mut SeatAutomation::default(),
                 &mut radar,
                 SpatialCameraSetup::stock(),
             )
@@ -3287,7 +3335,7 @@ mod tests {
                 &mut camera,
                 &mut input_modes,
                 &mut locks,
-                &mut FerryRoutes::default(),
+                &mut SeatAutomation::default(),
                 &mut radar,
                 SpatialCameraSetup::stock(),
             )
@@ -3631,6 +3679,71 @@ mod tests {
             )
             .expect("the guard zone arms and disarms the ferry");
             assert!(input_modes.guard_zone() && !input_modes.ferry());
+        });
+    }
+
+    /// `MODE_GUARD_SUPPORT` is the Guard key on support buildings
+    /// (`guard_zone::try_support_hotkey_pressed`): a selection of a support
+    /// building arms the Support click and disarms the Ferry; one that holds
+    /// a unit taking retail AreaGuard arms nothing; `off` drops it.
+    #[test]
+    #[ignore = "requires the retail install: set RA2_DIR to the game folder"]
+    fn the_guard_key_arms_the_support_click_for_support_buildings_only() {
+        use vera20k_core::sim::seat_formation::FormationLocks;
+        use vera20k_core::sim::seat_input_modes::SeatInputModes;
+        fixture::on_game_stack(|| {
+            let mut scenario = fixture::alamo();
+            let (house, _, (mx, my)) = seat_state(&scenario);
+            let owner = scenario.sim().interner().resolve(house).to_owned();
+            let rules = &scenario.runtime.resources.rules;
+            let silo = scenario
+                .runtime
+                .simulation
+                .spawn_object("NAMISL", &owner, mx + 6, my + 6, 0, rules)
+                .expect("a missile silo");
+            let gi = scenario
+                .runtime
+                .simulation
+                .spawn_object("E1", &owner, mx + 3, my, 0, rules)
+                .expect("an armed unit");
+            let mut selection = SeatSelection::default();
+            let mut locks = FormationLocks::default();
+            let mut input_modes = SeatInputModes::default();
+            let select = |id: u32, tags: &[u64]| {
+                selection_action(id, proto::action_selection::Kind::Tags, tags, false)
+            };
+            let support = |id: u32, on: bool| {
+                ui_mode_action(id, proto::action_ui_mode::Mode::GuardSupport, on)
+            };
+            check_interface_actions(
+                &scenario,
+                &[select(1, &[silo, gi]), support(2, true)],
+                &mut selection,
+                &mut locks,
+                &mut input_modes,
+            )
+            .expect("admitted");
+            assert_eq!(input_modes.guard_mode(), None, "the GI takes retail Guard");
+            input_modes.set_ferry(true);
+            check_interface_actions(
+                &scenario,
+                &[select(3, &[silo]), support(4, true)],
+                &mut selection,
+                &mut locks,
+                &mut input_modes,
+            )
+            .expect("admitted");
+            assert_eq!(input_modes.guard_mode(), Some(GuardMode::Support));
+            assert!(!input_modes.ferry(), "arming disarms the Ferry");
+            check_interface_actions(
+                &scenario,
+                &[support(5, false)],
+                &mut selection,
+                &mut locks,
+                &mut input_modes,
+            )
+            .expect("admitted");
+            assert_eq!(input_modes.guard_mode(), None, "off drops it");
         });
     }
 
@@ -4193,7 +4306,7 @@ mod tests {
                 &mut SeatCamera::default(),
                 &mut SeatInputModes::default(),
                 &mut FormationLocks::default(),
-                &mut FerryRoutes::default(),
+                &mut SeatAutomation::default(),
                 &mut RadarEvents::default(),
                 SpatialCameraSetup::stock(),
             )
@@ -4287,7 +4400,7 @@ mod tests {
                         &mut SeatCamera::default(),
                         &mut SeatInputModes::default(),
                         &mut FormationLocks::default(),
-                        &mut FerryRoutes::default(),
+                        &mut SeatAutomation::default(),
                         &mut RadarEvents::default(),
                         SpatialCameraSetup::stock(),
                     )
@@ -4834,7 +4947,7 @@ mod tests {
             &mut vera20k_core::sim::seat_camera::SeatCamera::default(),
             input_modes,
             locks,
-            &mut FerryRoutes::default(),
+            &mut SeatAutomation::default(),
             &mut vera20k_core::sim::seat_radar::events::RadarEvents::default(),
             SpatialCameraSetup::stock(),
         )
@@ -5034,7 +5147,7 @@ mod tests {
         planning: SeatPlanningMode,
         targeting: SeatTargeting,
         camera: SeatCamera,
-        ferry: FerryRoutes,
+        automation: SeatAutomation,
     }
 
     impl ModeSeat {
@@ -5043,7 +5156,7 @@ mod tests {
                 selection: SeatSelection::default(),
                 modes: SeatOrderModes::default(),
                 input_modes: SeatInputModes::default(),
-                ferry: FerryRoutes::default(),
+                automation: SeatAutomation::default(),
                 planning: SeatPlanningMode::default(),
                 targeting: SeatTargeting::default(),
                 camera: SeatCamera::opening(
@@ -5078,7 +5191,7 @@ mod tests {
                 &mut self.camera,
                 &mut self.input_modes,
                 &mut FormationLocks::default(),
-                &mut self.ferry,
+                &mut self.automation,
                 &mut RadarEvents::default(),
                 SpatialCameraSetup::stock(),
             )
@@ -5668,7 +5781,7 @@ mod tests {
                 &mut SeatCamera::default(),
                 &mut SeatInputModes::default(),
                 &mut FormationLocks::default(),
-                &mut FerryRoutes::default(),
+                &mut SeatAutomation::default(),
                 &mut RadarEvents::default(),
                 SpatialCameraSetup::stock(),
             )

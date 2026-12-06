@@ -202,7 +202,11 @@ pub(crate) fn drop_click(match_state: &mut MatchState) -> bool {
         )
     };
     for route in routes {
-        match_state.input.guard_zone.end_for(&[route.transport()]);
+        match_state
+            .input
+            .guard_zone
+            .zones
+            .end_for(&[route.transport()]);
         match_state.input.ferry.routes.add(route);
     }
     true
