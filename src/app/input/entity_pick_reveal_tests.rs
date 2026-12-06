@@ -111,7 +111,7 @@ fn native_click_shroud_controls_match_cursor_and_both_object_pickers() {
                 (20, 20)
             };
             assert_eq!(
-                crate::app::match_runtime::sim_tick::world_point_to_cell(sx, sy, Some(terrain)),
+                crate::sim::seat_pick::world_point_to_cell(sx, sy, Some(terrain)),
                 expected_cell
             );
             let expected = row["picked_target"].as_bool().unwrap().then_some(1);

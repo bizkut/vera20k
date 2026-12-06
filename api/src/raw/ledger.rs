@@ -340,6 +340,7 @@ impl ActionLedger {
 fn order_row(action: &proto::Action) -> u32 {
     match &action.action {
         Some(proto::action::Action::Order(order)) => order.command,
+        Some(proto::action::Action::UnitCommand(command)) => command.command,
         _ => 0,
     }
 }
@@ -470,5 +471,47 @@ mod tests {
         assert_eq!(executed[0].action_id, 7);
         assert_eq!(executed[0].game_loop, 9);
         assert!(executed[0].unit_tags.is_empty());
+    }
+
+    /// A refused `unit_command` reports its command-table row, as a refused
+    /// raw order does.
+    #[test]
+    fn a_refused_unit_command_reports_its_row() {
+        let house = InternedId::from_index(3);
+        let mut ledger = ActionLedger::default();
+        ledger.stage(
+            vec![CheckedAction {
+                action: proto::Action {
+                    action_id: 4,
+                    camera_revision: 0,
+                    action: Some(proto::action::Action::UnitCommand(
+                        proto::ActionUnitCommand {
+                            command: 3,
+                            ..Default::default()
+                        },
+                    )),
+                },
+                units: vec![11],
+                commands: vec![Command::Attack {
+                    attacker_id: 11,
+                    target_id: 20,
+                }],
+                no_commands_ok: false,
+                selection_command: None,
+            }],
+            0,
+            false,
+        );
+        let sent = ledger.seal(house, 9, 0, 1);
+        ledger.outcome(
+            &sent[0],
+            true,
+            Err(vera20k_core::sim::command::CommandRefusal::Gone),
+            9,
+        );
+        ledger.after_frame(9);
+        let (_, errors) = ledger.take_report();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].command, 3, "the refusal names row 3, Attack");
     }
 }

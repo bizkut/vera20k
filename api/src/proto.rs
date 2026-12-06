@@ -25,6 +25,17 @@ pub struct Point {
     #[prost(int32, tag = "3")]
     pub z: i32,
 }
+/// A point in the seat's spatial grid (RFC 0002 section 11): `x` right and
+/// `y` down, in the layer pixels of the seat's `SpatialCameraSetup` (the
+/// screen grid, or the minimap grid where a field says so). A point names one
+/// bin, and the game sees that bin's sample point, its centre.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SpatialPoint {
+    #[prost(uint32, tag = "1")]
+    pub x: u32,
+    #[prost(uint32, tag = "2")]
+    pub y: u32,
+}
 /// A grid in the cell frame, row-major: `size.x` columns, `size.y` rows. Each
 /// value takes `bits_per_pixel` bits (8 or 32, little endian for 32).
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
@@ -873,7 +884,7 @@ pub struct Action {
     pub camera_revision: u64,
     #[prost(
         oneof = "action::Action",
-        tags = "2, 3, 4, 5, 6, 10, 11, 9, 12, 13, 14, 15, 8, 16, 17, 18, 19, 20, 21"
+        tags = "2, 3, 4, 5, 6, 10, 11, 9, 12, 13, 14, 15, 8, 16, 17, 18, 19, 20, 21, 23, 24, 25, 26"
     )]
     pub action: ::core::option::Option<action::Action>,
 }
@@ -920,6 +931,15 @@ pub mod action {
         FireTacticalSw(super::ActionFireTacticalSw),
         #[prost(message, tag = "21")]
         AutoLoad(super::ActionAutoLoad),
+        /// RFC 0002 section 11's screen spatial actions (protocol 0.20).
+        #[prost(message, tag = "23")]
+        SelectPoint(super::ActionSelectPoint),
+        #[prost(message, tag = "24")]
+        SelectRect(super::ActionSelectRect),
+        #[prost(message, tag = "25")]
+        SpatialOrder(super::ActionSpatialOrder),
+        #[prost(message, tag = "26")]
+        UnitCommand(super::ActionUnitCommand),
     }
 }
 /// One keyboard camera command on the seat's own camera (RFC 0002 section 10,
@@ -1105,17 +1125,22 @@ pub struct ActionFireTacticalSw {
 /// exactly as the client's key.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ActionAutoLoad {}
-/// Move the seat's camera so its tactical view is centred on `center`, an
-/// absolute lepton coordinate (a unit's or cell's `Point`). The move is
-/// clamped to the map's scroll bounds exactly as the game's own centring is:
-/// a point off the map lands on the bound, it is never refused. Interface
-/// state, not a command: no frame, replay or hash entry. A batch applies it
-/// in order, so a later selection action reads the moved camera. Phase 6 adds
-/// the spatial `minimap_point` form and the revision to this oneof without
-/// renumbering.
+/// Move the seat's camera. `center` is an absolute lepton coordinate (a
+/// unit's or cell's `Point`): the view is centred on it and clamped to the
+/// map's scroll bounds exactly as the game's own centring is, so a point off
+/// the map lands on the bound and is never refused. `minimap_point` is the
+/// radar's camera click (`RadarClass::Action @ 0x006539D0`, its centring
+/// branch `0x00653D7A..0x00653EA0`) at a minimap layer pixel: the radar's
+/// inverse, its viewport clamp, the cell's centre, then the camera clamp; it
+/// does nothing on the empty Cell (0,0) or while the seat's radar is offline,
+/// as the click does. `screen_point` (VERA; the game has no such input)
+/// centres the view on the screen bin's sample point. Interface state, not a
+/// command: no frame, replay or hash entry. A batch applies it in order, so a
+/// later action reads the moved camera. The two point forms are spatial: a
+/// stale `Action.camera_revision` refuses them.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ActionCameraMove {
-    #[prost(oneof = "action_camera_move::Target", tags = "1")]
+    #[prost(oneof = "action_camera_move::Target", tags = "1, 2, 3")]
     pub target: ::core::option::Option<action_camera_move::Target>,
 }
 /// Nested message and enum types in `ActionCameraMove`.
@@ -1124,7 +1149,130 @@ pub mod action_camera_move {
     pub enum Target {
         #[prost(message, tag = "1")]
         Center(super::Point),
+        #[prost(message, tag = "2")]
+        MinimapPoint(super::SpatialPoint),
+        #[prost(message, tag = "3")]
+        ScreenPoint(super::SpatialPoint),
     }
+}
+/// `SelectPoint` (RFC 0002 section 11): the selection arm of a tactical left
+/// release (`DisplayClass::BandBox_LeftUp @ 0x004AB9B0`) at a screen point,
+/// through the seat's own pick (`Tactical::PickObjectAtScreenPoint
+/// @ 0x006DA380`), so it never picks what the seat cannot see. It selects
+/// only: the release's context order is `ActionSpatialOrder`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ActionSelectPoint {
+    #[prost(message, optional, tag = "1")]
+    pub point: ::core::option::Option<SpatialPoint>,
+    #[prost(enumeration = "action_select_point::Mode", tag = "2")]
+    pub mode: i32,
+}
+/// Nested message and enum types in `ActionSelectPoint`.
+pub mod action_select_point {
+    #[derive(
+        Clone,
+        Copy,
+        Debug,
+        PartialEq,
+        Eq,
+        Hash,
+        PartialOrd,
+        Ord,
+        ::prost::Enumeration
+    )]
+    #[repr(i32)]
+    pub enum Mode {
+        Unspecified = 0,
+        /// A click: replace the selection with the pick, or clear it on nothing.
+        Select = 1,
+        /// Shift+click: add the pick, or remove it when it is selected.
+        Toggle = 2,
+        /// VERA's double-click: every on-screen object of the pick's type the
+        /// seat controls; a pick it cannot widen is the plain click.
+        AllTypeScreen = 3,
+        /// A click with the TypeSelect key held over the whole map: every object
+        /// of the pick's type the seat controls; nothing picked is the plain
+        /// click.
+        AllTypeMap = 4,
+    }
+    impl Mode {
+        /// String value of the enum field names used in the ProtoBuf definition.
+        ///
+        /// The values are not transformed in any way and thus are considered stable
+        /// (if the ProtoBuf definition does not change) and safe for programmatic use.
+        pub fn as_str_name(&self) -> &'static str {
+            match self {
+                Self::Unspecified => "MODE_UNSPECIFIED",
+                Self::Select => "MODE_SELECT",
+                Self::Toggle => "MODE_TOGGLE",
+                Self::AllTypeScreen => "MODE_ALL_TYPE_SCREEN",
+                Self::AllTypeMap => "MODE_ALL_TYPE_MAP",
+            }
+        }
+        /// Creates an enum from field names used in the ProtoBuf definition.
+        pub fn from_str_name(value: &str) -> ::core::option::Option<Self> {
+            match value {
+                "MODE_UNSPECIFIED" => Some(Self::Unspecified),
+                "MODE_SELECT" => Some(Self::Select),
+                "MODE_TOGGLE" => Some(Self::Toggle),
+                "MODE_ALL_TYPE_SCREEN" => Some(Self::AllTypeScreen),
+                "MODE_ALL_TYPE_MAP" => Some(Self::AllTypeMap),
+                _ => None,
+            }
+        }
+    }
+}
+/// Two corners of a band box in the screen grid; either may be the larger.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SpatialRect {
+    #[prost(message, optional, tag = "1")]
+    pub p0: ::core::option::Option<SpatialPoint>,
+    #[prost(message, optional, tag = "2")]
+    pub p1: ::core::option::Option<SpatialPoint>,
+}
+/// `SelectRect` (RFC 0002 section 11): the band box release
+/// (`BandBox_LeftUp`'s band arm), each rectangle in turn. A rectangle that
+/// catches no drawn object leaves the selection; `add` is Shift, which adds
+/// and never removes.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ActionSelectRect {
+    #[prost(message, repeated, tag = "1")]
+    pub rects: ::prost::alloc::vec::Vec<SpatialRect>,
+    #[prost(bool, tag = "2")]
+    pub add: bool,
+}
+/// `Order` (RFC 0002 section 11, pysc2's `Smart`): the tactical left release
+/// at a screen point with the held keys, by the seat's selection, exactly as
+/// the windowed game resolves it: the seat's pick, the context action the
+/// selection answers (move, attack, enter, capture, harvest, deploy, guard or
+/// nothing), and, when the action is Select, the release's selection arm.
+/// The chords are the game's: Ctrl force fire, Alt force move, Ctrl+Alt
+/// guard area, Ctrl+Shift attack move. `on_minimap` (the radar's order click)
+/// is refused NOT_SUPPORTED until the radar's object pick reaches the seat.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ActionSpatialOrder {
+    #[prost(message, optional, tag = "1")]
+    pub point: ::core::option::Option<SpatialPoint>,
+    #[prost(bool, tag = "2")]
+    pub on_minimap: bool,
+    #[prost(message, optional, tag = "3")]
+    pub modifiers: ::core::option::Option<CursorModifiers>,
+}
+/// `UnitCommand` (RFC 0002 section 11): one command-table row
+/// (`ActionRawOrder.command`) for the seat's selected units at a screen
+/// point. The target is the seat's pick there: its object for a row that
+/// takes one (Guard takes the object, else the cell), the clicked cell for a
+/// row that takes a cell. Rows that take no target, a type or no units are
+/// the raw or interface actions; `on_minimap` is refused NOT_SUPPORTED as for
+/// `ActionSpatialOrder`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ActionUnitCommand {
+    #[prost(uint32, tag = "1")]
+    pub command: u32,
+    #[prost(message, optional, tag = "2")]
+    pub point: ::core::option::Option<SpatialPoint>,
+    #[prost(bool, tag = "3")]
+    pub on_minimap: bool,
 }
 /// The sidebar's four tabs (RFC 0002 section 12). `SidebarTab` changes the
 /// active strip; the Structures and Defense keys' ready-building tail is the
@@ -1155,7 +1303,8 @@ pub struct ActionCameoClick {
     pub button: i32,
 }
 /// A seat-interface selection action (RFC 0002 section 12, `ActionUI`). The
-/// spatial `SelectPoint`/`SelectRect` belong to the phase 6 spatial interface.
+/// spatial point and band selections are `ActionSelectPoint` and
+/// `ActionSelectRect`.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ActionSelection {
     #[prost(enumeration = "action_selection::Kind", tag = "1")]
@@ -2528,6 +2677,10 @@ pub enum ActionResultCode {
     ActionResultCannotPlace = 15,
     ActionResultNotReady = 16,
     ActionResultVetoed = 17,
+    /// A spatial action stamped with a camera revision the seat's camera has
+    /// moved past (RFC 0002 section 11). It is refused at issue; an unstamped
+    /// action (revision 0) is never stale.
+    ActionResultStaleCamera = 18,
 }
 impl ActionResultCode {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -2554,6 +2707,7 @@ impl ActionResultCode {
             Self::ActionResultCannotPlace => "ACTION_RESULT_CANNOT_PLACE",
             Self::ActionResultNotReady => "ACTION_RESULT_NOT_READY",
             Self::ActionResultVetoed => "ACTION_RESULT_VETOED",
+            Self::ActionResultStaleCamera => "ACTION_RESULT_STALE_CAMERA",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -2577,6 +2731,7 @@ impl ActionResultCode {
             "ACTION_RESULT_CANNOT_PLACE" => Some(Self::ActionResultCannotPlace),
             "ACTION_RESULT_NOT_READY" => Some(Self::ActionResultNotReady),
             "ACTION_RESULT_VETOED" => Some(Self::ActionResultVetoed),
+            "ACTION_RESULT_STALE_CAMERA" => Some(Self::ActionResultStaleCamera),
             _ => None,
         }
     }

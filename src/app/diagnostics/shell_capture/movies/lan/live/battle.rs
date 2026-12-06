@@ -3446,7 +3446,7 @@ fn clicks_own_cell(
     ) else {
         return false;
     };
-    crate::app::match_runtime::sim_tick::world_point_to_cell(
+    crate::sim::seat_pick::world_point_to_cell(
         world.0,
         world.1,
         crate::app::match_runtime::sim_tick::tactical_cells(sim),

@@ -6,9 +6,10 @@
 use std::collections::BTreeMap;
 
 use crate::app::input::commands::roundtrip_ordinary_local_megamission;
-use crate::app::match_runtime::sim_tick::{screen_point_to_world_with_camera, world_point_to_cell};
+use crate::app::match_runtime::sim_tick::screen_point_to_world_with_camera;
 use crate::map::terrain::TacticalBridgeCell;
 use crate::sim::command::{Command, CommandEnvelope};
+use crate::sim::seat_pick::world_point_to_cell;
 use crate::sim::world::Simulation;
 
 #[path = "bridge_live_click_tests.rs"]

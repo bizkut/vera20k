@@ -36,11 +36,14 @@ use vera20k_core::sim::seat_selection::{
     SelectionMutation,
 };
 use vera20k_core::sim::seat_sidebar::{CameoPress, SeatSidebar};
+use vera20k_core::sim::seat_spatial::SpatialCameraSetup;
 use vera20k_core::sim::world::Simulation;
 use vera20k_wasm_ext::{NAME_SUPER_WEAPON, NAME_TECHNO_TYPE, Order, Status};
 
 use super::{Reader, click, seat_view};
 use crate::proto;
+
+mod spatial;
 
 /// An action admitted at issue: the commands it becomes for the seat's house.
 #[derive(Debug, Clone)]
@@ -154,12 +157,14 @@ pub(crate) fn check_actions_with_options(
         &mut input_modes,
         &mut formation_locks,
         &mut radar,
+        SpatialCameraSetup::stock(),
     )
 }
 
 /// The batch check with the seat's remaining interface state: armed input
-/// modes (RFC 0002 section 10 `ActionUI`), formation locks, and the radar
-/// review ring its `CenterOnRadarEvent` camera kind walks.
+/// modes (RFC 0002 section 10 `ActionUI`), formation locks, the radar
+/// review ring its `CenterOnRadarEvent` camera kind walks, and the spatial
+/// grid its screen actions name points in (section 11).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn check_actions_with_interface(
     scenario: &HeadlessScenario,
@@ -177,6 +182,7 @@ pub(crate) fn check_actions_with_interface(
     input_modes: &mut SeatInputModes,
     formation_locks: &mut FormationLocks,
     radar: &mut RadarEvents,
+    spatial: SpatialCameraSetup,
 ) -> Result<Vec<CheckedAction>, Vec<proto::ActionResult>> {
     // An empty batch is the no-op (RFC 0002 section 8).
     if actions.is_empty() {
@@ -204,6 +210,7 @@ pub(crate) fn check_actions_with_interface(
         seat,
         house,
         bounds: scenario.runtime.view().playfield_authority().0,
+        spatial,
     };
     // Checking never mutates the seat's selection: a refused or rate-limited
     // batch leaves it exactly as it was. Only a fully admitted batch commits
@@ -239,21 +246,38 @@ pub(crate) fn check_actions_with_interface(
         })
         .flatten();
     for (index, action) in actions.iter().enumerate() {
-        let mut checked = check_action(
-            &context,
-            action,
-            &mut draft,
-            &mut draft_groups,
-            &mut draft_modes,
-            &mut draft_planning,
-            &mut draft_reservation,
-            &mut draft_sidebar,
-            &mut draft_camera,
-            &mut draft_input_modes,
-            &mut draft_locks,
-            &mut draft_radar,
-        )
-        .map_err(|(code, details)| result(action.action_id, code, details));
+        // RFC 0002 section 11: a spatial action names the camera revision it
+        // was aimed with. The draft camera already carries this batch's
+        // earlier moves, so a point aimed before one of them is stale too.
+        let stale = action.action.as_ref().is_some_and(spatial::is_spatial)
+            && !draft_camera.admits_revision(action.camera_revision);
+        let mut checked = if stale {
+            Err(result(
+                action.action_id,
+                proto::ActionResultCode::ActionResultStaleCamera,
+                format!(
+                    "the action was aimed at camera revision {}; the seat's camera is at {}",
+                    action.camera_revision,
+                    draft_camera.revision()
+                ),
+            ))
+        } else {
+            check_action(
+                &context,
+                action,
+                &mut draft,
+                &mut draft_groups,
+                &mut draft_modes,
+                &mut draft_planning,
+                &mut draft_reservation,
+                &mut draft_sidebar,
+                &mut draft_camera,
+                &mut draft_input_modes,
+                &mut draft_locks,
+                &mut draft_radar,
+            )
+            .map_err(|(code, details)| result(action.action_id, code, details))
+        };
         if raw_affects_at == Some(index)
             && let Ok(checked) = &mut checked
             && !checked.units.is_empty()
@@ -390,6 +414,9 @@ struct Context<'a> {
     house: InternedId,
     /// The map's LocalSize scroll bounds, for camera moves.
     bounds: Option<vera20k_core::map::playfield::PlayfieldBounds>,
+    /// The seat's spatial grid (RFC 0002 section 11): where a screen or
+    /// minimap point of a spatial action lies.
+    spatial: SpatialCameraSetup,
 }
 
 fn check_action(
@@ -466,6 +493,30 @@ fn check_action(
         proto::action::Action::CameraMove(move_) => {
             check_camera_move(context, action, move_, camera)
         }
+        proto::action::Action::SelectPoint(select) => {
+            spatial::check_select_point(context, action, select, selection, camera, planning)
+        }
+        proto::action::Action::SelectRect(rect) => {
+            spatial::check_select_rect(context, action, rect, selection, camera, planning)
+        }
+        proto::action::Action::SpatialOrder(order) => spatial::check_spatial_order(
+            context,
+            action,
+            order,
+            spatial::OrderInterface {
+                selection,
+                camera,
+                order_modes,
+                sidebar,
+                input_modes,
+                planning,
+                plan_reservation,
+                formation_locks,
+            },
+        ),
+        proto::action::Action::UnitCommand(command) => {
+            spatial::check_unit_command(context, action, command, selection, camera)
+        }
         proto::action::Action::Camera(camera_action) => {
             check_camera_action(context, action, camera_action, selection, camera, radar)
         }
@@ -495,27 +546,39 @@ fn check_action(
     }
 }
 
-/// `ActionCameraMove` (RFC 0002 sections 9 and 10): move the seat's camera to
-/// the named absolute lepton coordinate and clamp it to the map's scroll
-/// bounds. The seat's camera is interface state: no command, no frame, no
-/// replay, no hash. An off-map point is clamped exactly as the client's
-/// centring is, not refused.
+/// `ActionCameraMove` (RFC 0002 sections 9, 10 and 11): move the seat's
+/// camera to the named absolute lepton coordinate and clamp it to the map's
+/// scroll bounds, or to a spatial point (the radar's camera click, or a
+/// screen point). The seat's camera is interface state: no command, no
+/// frame, no replay, no hash. An off-map point is clamped exactly as the
+/// client's centring is, not refused.
 fn check_camera_move(
     context: &Context<'_>,
     action: &proto::Action,
     move_: &proto::ActionCameraMove,
     camera: &mut SeatCamera,
 ) -> Result<CheckedAction, Failure> {
-    let Some(proto::action_camera_move::Target::Center(center)) = move_.target.as_ref() else {
-        return Err(failure(
-            proto::ActionResultCode::ActionResultInvalidArgument,
-            "the camera move names no centre",
-        ));
-    };
-    // The map's LocalSize is absent only before a scenario publishes it; a
-    // live match has it. Without it the move is still committed unclamped,
-    // as the client's renderer fixtures are.
-    camera.focus_on_lepton_clamped([center.x, center.y, center.z], context.bounds);
+    use proto::action_camera_move::Target;
+    match move_.target.as_ref() {
+        None => {
+            return Err(failure(
+                proto::ActionResultCode::ActionResultInvalidArgument,
+                "the camera move names no target",
+            ));
+        }
+        // The map's LocalSize is absent only before a scenario publishes it;
+        // a live match has it. Without it the move is still committed
+        // unclamped, as the client's renderer fixtures are.
+        Some(Target::Center(center)) => {
+            camera.focus_on_lepton_clamped([center.x, center.y, center.z], context.bounds);
+        }
+        Some(Target::MinimapPoint(point)) => {
+            spatial::move_camera_to_minimap_point(context, point, camera)?;
+        }
+        Some(Target::ScreenPoint(point)) => {
+            spatial::move_camera_to_screen_point(context, point, camera)?;
+        }
+    }
     Ok(CheckedAction {
         action: action.clone(),
         units: Vec::new(),
@@ -839,7 +902,6 @@ fn check_smart(
     use vera20k_core::sim::seat_click::{self, ClickMode, ClickModifiers, ClickTarget};
     use vera20k_core::sim::seat_cursor;
     use vera20k_core::sim::seat_cursor::OrderMode;
-    use vera20k_core::sim::seat_planning::{PlanningOrder, plan_order};
 
     let selected = click::selection(context.sim, context.house, &smart.unit_tags)
         .map_err(|reason| failure(proto::ActionResultCode::ActionResultInvalidArgument, reason))?;
@@ -913,6 +975,29 @@ fn check_smart(
         modifiers,
         mode,
     );
+    dispatch_click(
+        context,
+        action,
+        selected,
+        resolution,
+        planning_active,
+        plan_reservation,
+    )
+}
+
+/// The commands a resolved click dispatches, as the windowed client's
+/// `finish_order` queues them: the ordinary commands, or in Planning Mode the
+/// planned-order producer's records after the selection-wide admission and
+/// the path bound.
+fn dispatch_click(
+    context: &Context<'_>,
+    action: &proto::Action,
+    selected: Vec<u64>,
+    resolution: vera20k_core::sim::seat_click::ClickResolution,
+    planning_active: bool,
+    plan_reservation: &mut PlanReservation,
+) -> Result<CheckedAction, Failure> {
+    use vera20k_core::sim::seat_planning::{PlanningOrder, plan_order};
     if !planning_active {
         return Ok(CheckedAction {
             action: action.clone(),
@@ -990,7 +1075,7 @@ fn check_smart(
 /// `ActionSelection` (RFC 0002 section 12, `ActionUI`): the non-spatial
 /// selection actions. Each is the game's own policy, moved to the core seat
 /// interface, and commits through the one `Command::Select` the windowed game
-/// sends. The spatial `SelectPoint`/`SelectRect` arrive with phase 6.
+/// sends. The spatial `SelectPoint`/`SelectRect` are [`spatial`]'s.
 fn check_selection(
     context: &Context<'_>,
     action: &proto::Action,
@@ -1164,11 +1249,42 @@ fn check_selection(
             );
         }
     };
-    // Native Select admission and Unselect_All run in the same core resolver
-    // the windowed client calls. The seat keeps its own selection; an OFFLINE
-    // seat is the windowed client's single-player case, so the same mutation
-    // sends the client's `Command::Select` (the sim's selected byte gameplay
-    // reads). A LOCKSTEP seat's selection stays per-seat and commits nothing.
+    let commands: Vec<Command> = apply_selection_mutation(
+        context,
+        owner,
+        &control,
+        current,
+        &mutation,
+        planning_active,
+    )
+    .into_iter()
+    .collect();
+    let no_commands_ok = commands.is_empty();
+    Ok(CheckedAction {
+        action: action.clone(),
+        units: mutation.select,
+        commands,
+        no_commands_ok,
+        selection_command: None,
+    })
+}
+
+/// Native Select admission and Unselect_All run in the same core resolver
+/// the windowed client calls. The seat keeps its own selection; an OFFLINE
+/// seat is the windowed client's single-player case, so the same mutation
+/// sends the client's `Command::Select` (the sim's selected byte gameplay
+/// reads), which this returns. A LOCKSTEP seat's selection stays per-seat and
+/// commits nothing, and a mutation that changes nothing sends nothing.
+fn apply_selection_mutation(
+    context: &Context<'_>,
+    owner: &mut SeatSelection,
+    control: &vera20k_core::sim::world::ControlProjection<'_>,
+    current: Vec<u64>,
+    mutation: &SelectionMutation,
+    planning_active: bool,
+) -> Option<Command> {
+    let sim = context.sim;
+    let house = context.house;
     let changes = mutation.clear || !mutation.deselect.is_empty() || !mutation.select.is_empty();
     let effects = seat_selection::resolve_selection_mutation_for(
         sim,
@@ -1178,25 +1294,13 @@ fn check_selection(
         false,
         planning_active,
         Some(house),
-        Some(&control),
-        &mutation,
+        Some(control),
+        mutation,
     );
-    owner.replace_for(sim, house, &control, effects.ordered.clone());
-    let commands = if changes && !sim.session().execution_topology().is_lockstep() {
-        vec![Command::Select {
-            entity_ids: effects.ordered,
-            additive: !mutation.clear,
-        }]
-    } else {
-        Vec::new()
-    };
-    let no_commands_ok = commands.is_empty();
-    Ok(CheckedAction {
-        action: action.clone(),
-        units: mutation.select,
-        commands,
-        no_commands_ok,
-        selection_command: None,
+    owner.replace_for(sim, house, control, effects.ordered.clone());
+    (changes && !sim.session().execution_topology().is_lockstep()).then(|| Command::Select {
+        entity_ids: effects.ordered,
+        additive: !mutation.clear,
     })
 }
 
@@ -2786,6 +2890,7 @@ mod tests {
                 &mut input_modes,
                 &mut locks,
                 &mut radar,
+                SpatialCameraSetup::stock(),
             )
             .expect("interface actions are admitted");
             assert_eq!(checked.len(), actions.len());
@@ -2830,6 +2935,7 @@ mod tests {
                 &mut input_modes,
                 &mut locks,
                 &mut radar,
+                SpatialCameraSetup::stock(),
             )
             .expect_err("the PlaceBeacon key refuses single-player");
             assert_eq!(
@@ -2861,6 +2967,7 @@ mod tests {
                 &mut input_modes,
                 &mut locks,
                 &mut radar,
+                SpatialCameraSetup::stock(),
             )
             .expect_err("the superweapon sidebar is phase 6");
             assert_eq!(
@@ -4166,6 +4273,7 @@ mod tests {
             input_modes,
             locks,
             &mut vera20k_core::sim::seat_radar::events::RadarEvents::default(),
+            SpatialCameraSetup::stock(),
         )
     }
 

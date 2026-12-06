@@ -374,3 +374,57 @@ fn following_at_the_map_edge_counts_one_move_then_stays_put() {
         assert_eq!(camera.follow_target(), Some(id));
     }
 }
+
+/// `AppendVisibleBuildingSelectables @ 0x006D9CE0` registers the live
+/// buildings in bulk, outside the display list: the band's caught-anything
+/// list holds an on-screen building the screen list does not.
+#[test]
+fn the_band_preflight_registers_live_buildings_the_display_list_lacks() {
+    let rules = crate::rules::ruleset::RuleSet::from_ini_with_fixed_art_for_test(
+        &crate::rules::ini_parser::IniFile::from_str(
+            "[InfantryTypes]\n[AircraftTypes]\n[VehicleTypes]\n\
+             [BuildingTypes]\n0=PLAIN\n[PLAIN]\nStrength=1000\n[Clear]\nBuildable=yes\n",
+        ),
+        &crate::rules::ini_parser::IniFile::from_str("[PLAIN]\nFoundation=2x2\n"),
+    )
+    .expect("synthetic rules");
+    let mut sim = Simulation::new();
+    crate::sim::arena_fixture::flat_ground(&mut sim, &rules);
+    let owner = sim.interner.intern("Local");
+    let country = sim.interner.intern("Americans");
+    sim.houses
+        .register(crate::sim::house_state::HouseState::new(
+            owner,
+            0,
+            Some(country),
+            true,
+            10_000,
+            10,
+        ));
+    let building = sim
+        .spawn_object("PLAIN", "Local", 10, 5, 0, &rules)
+        .expect("synthetic building spawns");
+    // A live building outside the Display vectors: only the bulk building
+    // registration reaches it.
+    assert!(sim.substrate.display.remove(building));
+    let mut camera = SeatCamera::default();
+    camera.focus_on_cell(10, 5, 0);
+    let order = crate::sim::seat_pick::PickFrame::of_simulation(&sim, Some(&rules)).order;
+    assert!(
+        !camera.screen_order(&sim, &order).contains(&building),
+        "the building is not a display member"
+    );
+    assert!(
+        camera
+            .band_preflight_order(&sim, &rules, owner, &order)
+            .contains(&building),
+        "the bulk registration adds it"
+    );
+    // Off screen, the preflight leaves it out like any other object.
+    camera.focus_on_cell(30, 30, 0);
+    assert!(
+        !camera
+            .band_preflight_order(&sim, &rules, owner, &order)
+            .contains(&building)
+    );
+}

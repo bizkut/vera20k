@@ -1,0 +1,1056 @@
+//! The screen spatial actions (RFC 0002 section 11, phase 6 chain 4a):
+//! `SelectPoint`, `SelectRect`, `Order` (`ActionSpatialOrder`), `UnitCommand`
+//! and the two point forms of `CameraMove`.
+//!
+//! Each is the windowed game's own input for the seat. A point names a bin of
+//! the seat's `SpatialCameraSetup` grid; the game sees the bin's sample point
+//! through the seat camera's window ([`SpatialProjection`]), resolves the
+//! clicked cell through the tactical inverse (`ScreenPixelToCell
+//! @ 0x006D6590`, [`seat_pick::world_point_to_cell`]) and the object through
+//! the seat's own pick (`Tactical::PickObjectAtScreenPoint @ 0x006DA380`,
+//! [`seat_pick::hover_object_at_point`] over the seat's fog), so a click on
+//! an object the seat cannot see resolves as that pick does: as nothing, or
+//! the cell. The release's decisions are the core owners the windowed
+//! client's `tactical_left_up` calls: [`seat_click::resolve_click`] for the
+//! context order and [`seat_selection`] for the click, band and type
+//! selections. Commands go through the same batch draft and ledger as every
+//! other action; an OFFLINE seat commits the client's `Command::Select`, a
+//! LOCKSTEP seat keeps its selection per seat.
+
+use vera20k_core::sim::ext_modules::client_reads;
+use vera20k_core::sim::seat_click::{self, ClickMode, ClickModifiers, ClickTarget, LeftRelease};
+use vera20k_core::sim::seat_cursor::{HoverObject, OrderMode};
+use vera20k_core::sim::seat_pick::{self, SeatWorld};
+use vera20k_core::sim::seat_radar::geometry::NativeRadarSurfaceGeometry;
+use vera20k_core::sim::seat_spatial::{self, SpatialProjection};
+use vera20k_core::sim::world::ControlProjection;
+
+use super::{
+    CheckedAction, Context, Failure, FormationLocks, PickFrame, PlanReservation, SeatCamera,
+    SeatInputModes, SeatOrderModes, SeatPlanningMode, SeatSelection, SeatSidebar, TargetSpec,
+    ValueSpec, apply_selection_mutation, check_raw_order, dispatch_click, failure, row_spec,
+    seat_selection,
+};
+use crate::proto;
+
+/// Whether `action` is spatial: it names a point of the seat's grid, so a
+/// stale `Action.camera_revision` refuses it (RFC 0002 section 11).
+pub(super) fn is_spatial(action: &proto::action::Action) -> bool {
+    use proto::action::Action;
+    use proto::action_camera_move::Target;
+    match action {
+        Action::SelectPoint(_)
+        | Action::SelectRect(_)
+        | Action::SpatialOrder(_)
+        | Action::UnitCommand(_) => true,
+        Action::CameraMove(move_) => matches!(
+            move_.target,
+            Some(Target::MinimapPoint(_) | Target::ScreenPoint(_))
+        ),
+        _ => false,
+    }
+}
+
+/// The world pixel a screen point names: its bin's sample point through the
+/// seat camera's window.
+fn screen_world_point(
+    context: &Context<'_>,
+    camera: &SeatCamera,
+    point: Option<&proto::SpatialPoint>,
+) -> Result<(f32, f32), Failure> {
+    let point = point.ok_or_else(|| {
+        failure(
+            proto::ActionResultCode::ActionResultInvalidArgument,
+            "the action names no screen point",
+        )
+    })?;
+    SpatialProjection::new(context.spatial, camera)
+        .screen_bin_world_sample(point.y, point.x)
+        .ok_or_else(|| {
+            failure(
+                proto::ActionResultCode::ActionResultInvalidArgument,
+                format!(
+                    "({}, {}) is outside the seat's {:?} screen grid",
+                    point.x,
+                    point.y,
+                    context.spatial.screen()
+                ),
+            )
+        })
+}
+
+/// The seat's control projection, or `NotParticipant`.
+fn seat_control<'a>(context: &Context<'a>) -> Result<ControlProjection<'a>, Failure> {
+    super::click::control(context.sim, context.seat, context.house).ok_or_else(|| {
+        failure(
+            proto::ActionResultCode::ActionResultNotParticipant,
+            "the seat has no control projection",
+        )
+    })
+}
+
+/// The cell a click at `world` names (`0x006D6590`), as the client's cursor
+/// takes it.
+fn clicked_cell(context: &Context<'_>, world: (f32, f32)) -> (u16, u16) {
+    let cells = context
+        .sim
+        .resolved_terrain()
+        .map(|terrain| terrain as &dyn vera20k_core::map::terrain::TacticalCellLookup);
+    seat_pick::world_point_to_cell(world.0, world.1, cells)
+}
+
+/// The seat's pick at `world`: the object `ProcessClickCoords @ 0x00692300`
+/// hands DetermineAction, over the seat's own fog and ownership.
+fn picked_object(context: &Context<'_>, world: (f32, f32)) -> Option<HoverObject> {
+    let control = super::click::control(context.sim, context.seat, context.house)?;
+    seat_pick::hover_object_at_point(
+        SeatWorld::new(context.sim, Some(context.rules), control),
+        None,
+        world.0,
+        world.1,
+        context.sim.interner().resolve(context.house),
+        false,
+    )
+}
+
+/// `ActionSelectPoint`: the release's click selection at a screen point.
+pub(super) fn check_select_point(
+    context: &Context<'_>,
+    action: &proto::Action,
+    select: &proto::ActionSelectPoint,
+    owner: &mut SeatSelection,
+    camera: &SeatCamera,
+    planning: &SeatPlanningMode,
+) -> Result<CheckedAction, Failure> {
+    use proto::action_select_point::Mode;
+    let no_mode = || {
+        failure(
+            proto::ActionResultCode::ActionResultInvalidArgument,
+            "the point selection names no mode",
+        )
+    };
+    let mode = Mode::try_from(select.mode).map_err(|_| no_mode())?;
+    let world = screen_world_point(context, camera, select.point.as_ref())?;
+    let control = seat_control(context)?;
+    let sim = context.sim;
+    let rules = Some(context.rules);
+    let interner = Some(sim.interner());
+    let owner_name = sim.interner().resolve(context.house);
+    let seat_world = SeatWorld::new(sim, rules, control.clone());
+    let click_order = PickFrame::of_simulation(sim, rules).order;
+    let current = owner.members(sim, context.house, &control);
+    let playfield = sim.playfield_bounds().is_some();
+    let terrain = sim.resolved_terrain();
+    let fog = sim.fog();
+    let plain_click = |additive: bool| {
+        seat_selection::compute_click_selection_snapshot_with_playfield(
+            seat_world,
+            &click_order,
+            &current,
+            Some(fog),
+            Some(owner_name),
+            world.0,
+            world.1,
+            additive,
+            rules,
+            interner,
+            playfield,
+            terrain,
+        )
+    };
+    let mutation = match mode {
+        Mode::Unspecified => return Err(no_mode()),
+        Mode::Select => plain_click(false),
+        // Shift: the toggle arm (action 8, `0x004ABD24`).
+        Mode::Toggle => plain_click(true),
+        // VERA's right-click-orders double-click (`dispatch::
+        // double_click_type_select`): TypeSelect's defeat guard `0x00732961`
+        // and a pick it cannot widen leave the plain click.
+        Mode::AllTypeScreen => seat_selection::selection_navigation_allowed_for(sim, context.house)
+            .then(|| {
+                let screen_order = camera.screen_order(sim, &click_order);
+                seat_selection::compute_double_click_type_select_with_playfield(
+                    seat_world,
+                    &click_order,
+                    &screen_order,
+                    Some((fog, sim.house_alliances().as_map())),
+                    Some(owner_name),
+                    world.0,
+                    world.1,
+                    rules,
+                    interner,
+                    playfield,
+                    terrain,
+                )
+            })
+            .flatten()
+            .or_else(|| plain_click(false)),
+        // The held TypeSelect key's click over the map scope
+        // (`tactical_left_up`'s held arm): the pick's type group, or the
+        // plain click when nothing is picked.
+        Mode::AllTypeMap => match seat_pick::pick_entity_at_point(
+            seat_world,
+            &click_order,
+            Some(fog),
+            Some(owner_name),
+            world.0,
+            world.1,
+            interner,
+            terrain,
+        ) {
+            Some(clicked) => Some(
+                seat_selection::compute_type_select_click_mutation_with_playfield(
+                    seat_world,
+                    &seat_selection::map_entity_creation_order(sim.entities()),
+                    &current,
+                    clicked,
+                    false,
+                    Some(owner_name),
+                    rules,
+                    interner,
+                    playfield,
+                ),
+            ),
+            None => plain_click(false),
+        },
+    };
+    let Some(mutation) = mutation else {
+        // A Shift click on nothing, or a click on nothing with nothing
+        // selected, leaves the selection as it was.
+        return Ok(no_change(action));
+    };
+    let commands: Vec<_> = apply_selection_mutation(
+        context,
+        owner,
+        &control,
+        current,
+        &mutation,
+        planning.active(),
+    )
+    .into_iter()
+    .collect();
+    Ok(CheckedAction {
+        action: action.clone(),
+        units: mutation.select,
+        no_commands_ok: commands.is_empty(),
+        commands,
+        selection_command: None,
+    })
+}
+
+/// `ActionSelectRect`: the band box release over each rectangle in turn.
+pub(super) fn check_select_rect(
+    context: &Context<'_>,
+    action: &proto::Action,
+    select: &proto::ActionSelectRect,
+    owner: &mut SeatSelection,
+    camera: &SeatCamera,
+    planning: &SeatPlanningMode,
+) -> Result<CheckedAction, Failure> {
+    if select.rects.is_empty() {
+        return Err(failure(
+            proto::ActionResultCode::ActionResultInvalidArgument,
+            "the band selection names no rectangle",
+        ));
+    }
+    let mut corners = Vec::with_capacity(select.rects.len());
+    for rect in &select.rects {
+        let a = screen_world_point(context, camera, rect.p0.as_ref())?;
+        let b = screen_world_point(context, camera, rect.p1.as_ref())?;
+        corners.push((a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1)));
+    }
+    let control = seat_control(context)?;
+    let sim = context.sim;
+    let rules = Some(context.rules);
+    let owner_name = sim.interner().resolve(context.house);
+    let seat_world = SeatWorld::new(sim, rules, control.clone());
+    let order = PickFrame::of_simulation(sim, rules).order;
+    // The band's candidates are the screen list; whether it caught anything
+    // asks the screen list plus the bulk-registered buildings (`0x006D9CE0`).
+    let screen_order = camera.screen_order(sim, &order);
+    let preflight_order = camera.band_preflight_order(sim, context.rules, context.house, &order);
+    let playfield = sim.playfield_bounds().is_some();
+    let mut units = Vec::new();
+    let mut commands = Vec::new();
+    for (min_x, min_y, max_x, max_y) in corners {
+        let current = owner.members(sim, context.house, &control);
+        let Some(mutation) = seat_selection::compute_box_selection_snapshot_with_playfield(
+            seat_world,
+            &preflight_order,
+            &screen_order,
+            &current,
+            Some((sim.fog(), sim.house_alliances().as_map())),
+            Some(owner_name),
+            min_x,
+            min_y,
+            max_x,
+            max_y,
+            select.add,
+            rules,
+            Some(sim.houses()),
+            Some(sim.interner()),
+            playfield,
+        ) else {
+            // An empty band leaves the selection; the release's fall-through
+            // click is the agent's own `SelectPoint` or `Order`.
+            continue;
+        };
+        commands.extend(apply_selection_mutation(
+            context,
+            owner,
+            &control,
+            current,
+            &mutation,
+            planning.active(),
+        ));
+        units.extend(mutation.select);
+    }
+    Ok(CheckedAction {
+        action: action.clone(),
+        units,
+        no_commands_ok: commands.is_empty(),
+        commands,
+        selection_command: None,
+    })
+}
+
+/// The seat interface an `ActionSpatialOrder` reads and writes.
+pub(super) struct OrderInterface<'a> {
+    pub selection: &'a mut SeatSelection,
+    pub camera: &'a SeatCamera,
+    pub order_modes: &'a SeatOrderModes,
+    pub sidebar: &'a SeatSidebar,
+    pub input_modes: &'a SeatInputModes,
+    pub planning: &'a SeatPlanningMode,
+    pub plan_reservation: &'a mut PlanReservation,
+    pub formation_locks: &'a FormationLocks,
+}
+
+/// `ActionSpatialOrder`: the tactical left release at a screen point
+/// (`DisplayClass::BandBox_LeftUp @ 0x004AB9B0`, the windowed client's
+/// `tactical_left_up`): the context dispatch for the seat's selection, and,
+/// where DetermineAction answers Select or leaves the click to selection,
+/// the release's click selection.
+pub(super) fn check_spatial_order(
+    context: &Context<'_>,
+    action: &proto::Action,
+    order: &proto::ActionSpatialOrder,
+    seat: OrderInterface<'_>,
+) -> Result<CheckedAction, Failure> {
+    if order.on_minimap {
+        return Err(minimap_order_refusal());
+    }
+    // The release's earlier arms take the click before the context order:
+    // a pending placement (`0x004ABA16`), a superweapon, repair, sell or
+    // on-line mode, VERA's ferry and guard-zone clicks, a Planning Mode node
+    // and an empty selection's beacon. They are later spatial actions, so
+    // the click is refused rather than resolved as an ordinary one.
+    let control = seat_control(context)?;
+    let sim = context.sim;
+    let current = seat.selection.members(sim, context.house, &control);
+    let armed = if seat.sidebar.armed().is_some() {
+        Some("a building or superweapon is armed: its placement is a later spatial action")
+    } else if seat.order_modes.repair() || seat.order_modes.sell() || seat.order_modes.power() {
+        Some("the repair, sell or on-line mode click is a later spatial action")
+    } else if seat.input_modes.ferry() || seat.input_modes.guard_zone() {
+        Some("the ferry and guard-zone clicks are a later spatial action")
+    } else if seat.planning.active() {
+        Some("Planning Mode's node click is a later spatial action")
+    } else if seat.order_modes.beacon() && current.is_empty() {
+        Some("the beacon click is a later spatial action")
+    } else {
+        None
+    };
+    if let Some(reason) = armed {
+        return Err(failure(
+            proto::ActionResultCode::ActionResultNotSupported,
+            reason,
+        ));
+    }
+    let world = screen_world_point(context, seat.camera, order.point.as_ref())?;
+    let cell = clicked_cell(context, world);
+    let keys = order.modifiers.as_ref();
+    let modifiers = ClickModifiers {
+        ctrl: keys.is_some_and(|keys| keys.ctrl),
+        shift: keys.is_some_and(|keys| keys.shift),
+        alt: keys.is_some_and(|keys| keys.alt),
+    };
+    let resolution = seat_click::resolve_click(
+        sim,
+        context.rules,
+        &control,
+        &current,
+        ClickTarget {
+            cell,
+            object: picked_object(context, world),
+            cell_visible: client_reads::cell_in_sight(&context.view, cell.0, cell.1),
+        },
+        modifiers,
+        // The client's release: the ordinary order mode, friendly clicks
+        // left to selection (`try_queue_context_order(.., true)`).
+        ClickMode::Tactical {
+            owner: context.house,
+            order_mode: OrderMode::Move,
+            planning: false,
+            formation_locks: seat.formation_locks,
+            select_friendly_clicks: true,
+            full_visibility: false,
+        },
+    );
+    // `queue_context_order`: a click the dispatch leaves to selection takes
+    // the click pick, toggling under Shift; DetermineAction's Select clears
+    // first, so Shift toggles nothing (`0x004ABDD3`).
+    let toggle = if resolution.pick {
+        Some(modifiers.shift)
+    } else {
+        match resolution.release {
+            LeftRelease::Select => Some(false),
+            LeftRelease::Nothing => return Ok(no_change(action)),
+            LeftRelease::Dispatch => None,
+        }
+    };
+    let Some(toggle) = toggle else {
+        let mut checked = dispatch_click(
+            context,
+            action,
+            current,
+            resolution,
+            false,
+            seat.plan_reservation,
+        )?;
+        // A dispatch the receivers admit no command for still consumes the
+        // click, as the client's does.
+        checked.no_commands_ok = checked.commands.is_empty();
+        return Ok(checked);
+    };
+    let rules = Some(context.rules);
+    let mutation = seat_selection::compute_click_selection_snapshot_with_playfield(
+        SeatWorld::new(sim, rules, control.clone()),
+        &PickFrame::of_simulation(sim, rules).order,
+        &current,
+        Some(sim.fog()),
+        Some(sim.interner().resolve(context.house)),
+        world.0,
+        world.1,
+        toggle,
+        rules,
+        Some(sim.interner()),
+        sim.playfield_bounds().is_some(),
+        sim.resolved_terrain(),
+    );
+    let Some(mutation) = mutation else {
+        return Ok(no_change(action));
+    };
+    let commands: Vec<_> =
+        apply_selection_mutation(context, seat.selection, &control, current, &mutation, false)
+            .into_iter()
+            .collect();
+    Ok(CheckedAction {
+        action: action.clone(),
+        units: mutation.select,
+        no_commands_ok: commands.is_empty(),
+        commands,
+        selection_command: None,
+    })
+}
+
+/// `ActionUnitCommand`: one command-table row for the seat's selected units,
+/// targeted at the seat's pick, through the raw order's own check.
+pub(super) fn check_unit_command(
+    context: &Context<'_>,
+    action: &proto::Action,
+    command: &proto::ActionUnitCommand,
+    selection: &SeatSelection,
+    camera: &SeatCamera,
+) -> Result<CheckedAction, Failure> {
+    use proto::action_raw_order::Target;
+    if command.on_minimap {
+        return Err(minimap_order_refusal());
+    }
+    let target_spec = match row_spec(command.command) {
+        // Unknown rows answer as the raw order does.
+        None => None,
+        Some((target, ValueSpec::None, true)) if target != TargetSpec::None => Some(target),
+        Some(_) => {
+            return Err(failure(
+                proto::ActionResultCode::ActionResultInvalidArgument,
+                format!(
+                    "row {} takes no point for units: use the raw or interface action",
+                    command.command
+                ),
+            ));
+        }
+    };
+    let world = screen_world_point(context, camera, command.point.as_ref())?;
+    let control = seat_control(context)?;
+    let sim = context.sim;
+    // The row's units are the selection's own objects: the command table
+    // names only the seat's house's units.
+    let units: Vec<u64> = selection
+        .members(sim, context.house, &control)
+        .into_iter()
+        .filter(|&id| {
+            sim.entities()
+                .get(id)
+                .is_some_and(|entity| entity.owner() == context.house)
+        })
+        .collect();
+    if units.is_empty() && target_spec.is_some() {
+        return Err(failure(
+            proto::ActionResultCode::ActionResultInvalidArgument,
+            "the seat has no selected units of its own",
+        ));
+    }
+    // `Selection__DispatchMultiUnitOrder` clamps the shared Cell
+    // (`0x004AE77E`, `Clamp_To_Playfield @ 0x00586E50`).
+    let cell = sim.clamped_click_cell(clicked_cell(context, world));
+    let cell = Target::Cell(proto::CellPoint {
+        x: u32::from(cell.0),
+        y: u32::from(cell.1),
+    });
+    let object = || {
+        picked_object(context, world)
+            .and_then(HoverObject::techno)
+            .map(|target| Target::UnitTag(target.stable_id))
+    };
+    let target = match target_spec {
+        None | Some(TargetSpec::None) => None,
+        Some(TargetSpec::Cell) => Some(cell),
+        Some(TargetSpec::Object) => Some(object().ok_or_else(|| {
+            failure(
+                proto::ActionResultCode::ActionResultInvalidTarget,
+                "the seat picks no object at the point",
+            )
+        })?),
+        Some(TargetSpec::Any) => Some(object().unwrap_or(cell)),
+    };
+    check_raw_order(
+        context,
+        action,
+        &proto::ActionRawOrder {
+            command: command.command,
+            target,
+            value: None,
+            unit_tags: units,
+        },
+    )
+}
+
+/// `CameraMove{screen_point}` (VERA): centre the view on the screen bin's
+/// sample point, then clamp.
+pub(super) fn move_camera_to_screen_point(
+    context: &Context<'_>,
+    point: &proto::SpatialPoint,
+    camera: &mut SeatCamera,
+) -> Result<(), Failure> {
+    let world = screen_world_point(context, camera, Some(point))?;
+    camera.focus_on_world_clamped(world, context.bounds);
+    Ok(())
+}
+
+/// `CameraMove{minimap_point}`: the radar's camera click
+/// (`RadarClass::Action @ 0x006539D0`). It does nothing while the seat's
+/// radar is offline (`HouseClass::Has_Radar @ 0x00508DF0`,
+/// `0x006539E6..0x00653A0A`) or on the empty Cell (0,0) the radar's pick
+/// starts from (`0x00653D84..0x00653D8C`); otherwise it centres on the
+/// clamped cell's centre ([`seat_spatial::focus_camera_on_minimap_pixel`]).
+pub(super) fn move_camera_to_minimap_point(
+    context: &Context<'_>,
+    point: &proto::SpatialPoint,
+    camera: &mut SeatCamera,
+) -> Result<(), Failure> {
+    let sim = context.sim;
+    let pixel = (point.x, point.y);
+    let (width, height) = context.spatial.minimap();
+    if pixel.0 >= width || pixel.1 >= height {
+        return Err(failure(
+            proto::ActionResultCode::ActionResultInvalidArgument,
+            format!(
+                "({}, {}) is outside the seat's {:?} minimap grid",
+                point.x,
+                point.y,
+                context.spatial.minimap()
+            ),
+        ));
+    }
+    let owner = sim.interner().resolve(context.house);
+    if !vera20k_core::sim::radar::has_radar_for_owner(sim, context.rules, owner) {
+        return Ok(());
+    }
+    let (Some(terrain), Some(bounds), Some(map_size)) = (
+        sim.resolved_terrain(),
+        sim.playfield_bounds(),
+        sim.map_size_diamond(),
+    ) else {
+        return Ok(());
+    };
+    let Some(surface) = NativeRadarSurfaceGeometry::from_playfield(terrain, bounds) else {
+        return Ok(());
+    };
+    let projection = SpatialProjection::new(context.spatial, camera);
+    if projection.minimap_pixel_cell(pixel, surface) == Some((0, 0)) {
+        return Ok(());
+    }
+    seat_spatial::focus_camera_on_minimap_pixel(
+        camera,
+        context.spatial,
+        surface,
+        pixel,
+        map_size,
+        Some(terrain),
+        context.bounds,
+    );
+    Ok(())
+}
+
+/// The minimap's order click (`RadarClass::Action`'s release into
+/// `BandBox_LeftUp`) needs the radar's object pick (`GetObjectAtRadarPixel
+/// @ 0x00656750`, the dot tracker) and keep table, which the windowed client
+/// still owns; they reach the seat with the minimap chain.
+fn minimap_order_refusal() -> Failure {
+    failure(
+        proto::ActionResultCode::ActionResultNotSupported,
+        "the minimap order click needs the radar's object pick, a later spatial chain",
+    )
+}
+
+/// An admitted action that changed nothing, as the click it stands for.
+fn no_change(action: &proto::Action) -> CheckedAction {
+    CheckedAction {
+        action: action.clone(),
+        units: Vec::new(),
+        commands: Vec::new(),
+        no_commands_ok: true,
+        selection_command: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::check_actions_with_options;
+    use super::*;
+    use crate::raw::{Reader, fixture, seat_view};
+    use vera20k_core::headless_scenario::HeadlessScenario;
+    use vera20k_core::sim::command::Command;
+    use vera20k_core::sim::intern::InternedId;
+    use vera20k_core::sim::seat_camera::CameraView;
+    use vera20k_core::sim::seat_control_groups::SeatControlGroups;
+    use vera20k_core::sim::seat_spatial::SpatialCameraSetup;
+
+    /// The seat's house and its starting MCV.
+    fn seat_mcv(scenario: &HeadlessScenario) -> (InternedId, u64) {
+        let sim = scenario.sim();
+        let house = *sim.houses().order().first().expect("a seat house");
+        let mcv = sim
+            .entities()
+            .values_sorted()
+            .find(|entity| {
+                entity.owner() == house && sim.interner().resolve(entity.type_ref()) == "AMCV"
+            })
+            .expect("the seat starts with an MCV")
+            .stable_id();
+        (house, mcv)
+    }
+
+    fn opening_camera(scenario: &HeadlessScenario, house: InternedId) -> SeatCamera {
+        SeatCamera::opening(
+            scenario.sim(),
+            house,
+            CameraView::stock(),
+            scenario.runtime.view().playfield_authority().0,
+        )
+    }
+
+    /// The stock screen bin holding `id`'s pick anchor.
+    fn bin_of(scenario: &HeadlessScenario, camera: &SeatCamera, id: u64) -> proto::SpatialPoint {
+        let entity = scenario.sim().entities().get(id).expect("the object");
+        let (x, y) = vera20k_core::sim::visual_position::screen_position(entity);
+        let (i, j) = SpatialProjection::new(SpatialCameraSetup::stock(), camera)
+            .screen_world_point_bin(x, y)
+            .expect("the object is on screen");
+        proto::SpatialPoint { x: j, y: i }
+    }
+
+    fn spatial(id: u32, revision: u64, action: proto::action::Action) -> proto::Action {
+        proto::Action {
+            action_id: id,
+            camera_revision: revision,
+            action: Some(action),
+        }
+    }
+
+    fn select_point(
+        id: u32,
+        point: proto::SpatialPoint,
+        mode: proto::action_select_point::Mode,
+    ) -> proto::Action {
+        spatial(
+            id,
+            0,
+            proto::action::Action::SelectPoint(proto::ActionSelectPoint {
+                point: Some(point),
+                mode: mode as i32,
+            }),
+        )
+    }
+
+    fn check(
+        scenario: &HeadlessScenario,
+        actions: &[proto::Action],
+        selection: &mut SeatSelection,
+        camera: &mut SeatCamera,
+    ) -> Result<Vec<CheckedAction>, Vec<proto::ActionResult>> {
+        check_actions_with_options(
+            scenario,
+            0,
+            actions,
+            0,
+            false,
+            selection,
+            &mut SeatControlGroups::default(),
+            &mut SeatOrderModes::default(),
+            &mut SeatPlanningMode::default(),
+            &PlanReservation::default(),
+            &mut SeatSidebar::default(),
+            camera,
+        )
+    }
+
+    /// `SelectPoint` and `SelectRect` select the seat's own MCV through the
+    /// seat's pick, offline with the client's `Command::Select`; a click on
+    /// an enemy the seat cannot see picks nothing, as the seat's pick does.
+    #[test]
+    #[ignore = "requires the retail install: set RA2_DIR to the game folder"]
+    fn screen_selection_goes_through_the_seats_pick() {
+        use proto::action_select_point::Mode;
+        fixture::on_game_stack(|| {
+            let scenario = fixture::alamo();
+            let (house, mcv) = seat_mcv(&scenario);
+            let mut camera = opening_camera(&scenario, house);
+            let mut selection = SeatSelection::default();
+            let at_mcv = bin_of(&scenario, &camera, mcv);
+            let checked = check(
+                &scenario,
+                &[select_point(1, at_mcv, Mode::Select)],
+                &mut selection,
+                &mut camera,
+            )
+            .expect("a point selection is admitted");
+            assert!(
+                matches!(
+                    checked[0].commands.as_slice(),
+                    [Command::Select { entity_ids, additive: false }] if entity_ids == &vec![mcv]
+                ),
+                "the click selects the MCV with the client's Select: {:?}",
+                checked[0].commands
+            );
+            assert_eq!(selection.ordered(), &[mcv]);
+            check(
+                &scenario,
+                &[select_point(2, at_mcv, Mode::Toggle)],
+                &mut selection,
+                &mut camera,
+            )
+            .expect("a toggle is admitted");
+            assert!(selection.ordered().is_empty(), "Shift+click deselects it");
+            let band = spatial(
+                3,
+                0,
+                proto::action::Action::SelectRect(proto::ActionSelectRect {
+                    rects: vec![proto::SpatialRect {
+                        p0: Some(proto::SpatialPoint { x: 63, y: 63 }),
+                        p1: Some(proto::SpatialPoint { x: 0, y: 0 }),
+                    }],
+                    add: false,
+                }),
+            );
+            check(&scenario, &[band], &mut selection, &mut camera).expect("a band is admitted");
+            assert!(
+                selection.contains(mcv)
+                    && selection.ordered().iter().all(|&id| {
+                        scenario
+                            .sim()
+                            .entities()
+                            .get(id)
+                            .is_some_and(|entity| entity.owner() == house)
+                    }),
+                "the screen band catches the seat's start force: {:?}",
+                selection.ordered()
+            );
+
+            // An enemy under the seat's shroud: the pick finds nothing there.
+            let sim = scenario.sim();
+            let enemy = sim
+                .entities()
+                .values_sorted()
+                .find(|entity| entity.owner() != house && entity.health.current() > 0)
+                .expect("the computer has an object");
+            let (rx, ry) = (enemy.position.rx(), enemy.position.ry());
+            assert!(
+                !client_reads::cell_in_sight(&seat_view(&scenario, Reader::Seat(0)), rx, ry),
+                "the computer's base starts outside the seat's sight"
+            );
+            let coord = vera20k_core::sim::seat_camera::entity_lepton_coord(sim, enemy);
+            camera.focus_on_lepton([coord.0, coord.1, coord.2]);
+            let at_enemy = bin_of(&scenario, &camera, enemy.stable_id());
+            let mut empty = SeatSelection::default();
+            let checked = check(
+                &scenario,
+                &[select_point(4, at_enemy, Mode::Select)],
+                &mut empty,
+                &mut camera,
+            )
+            .expect("a click on nothing is admitted");
+            assert!(
+                checked[0].commands.is_empty() && empty.ordered().is_empty(),
+                "an unseen object is not picked: {:?}",
+                checked[0].commands
+            );
+        });
+    }
+
+    /// RFC 0002 section 11: a spatial action stamped with a revision the
+    /// camera moved past is refused STALE_CAMERA, including a move earlier in
+    /// its own batch; an unstamped one and a non-spatial one are not.
+    #[test]
+    #[ignore = "requires the retail install: set RA2_DIR to the game folder"]
+    fn a_stale_camera_stamp_refuses_only_spatial_actions() {
+        use proto::action_select_point::Mode;
+        fixture::on_game_stack(|| {
+            let scenario = fixture::alamo();
+            let (house, mcv) = seat_mcv(&scenario);
+            let mut camera = opening_camera(&scenario, house);
+            let revision = camera.revision();
+            assert_ne!(revision, 0, "the opening view is a committed move");
+            let at_mcv = bin_of(&scenario, &camera, mcv);
+            let mut selection = SeatSelection::default();
+            let stamped = |id: u32, stamp: u64| {
+                let mut action = select_point(id, at_mcv.clone(), Mode::Select);
+                action.camera_revision = stamp;
+                action
+            };
+            let refused = check(
+                &scenario,
+                &[stamped(1, revision + 1)],
+                &mut selection,
+                &mut camera,
+            )
+            .expect_err("a stamp the camera never had is stale");
+            assert_eq!(
+                refused[0].code,
+                proto::ActionResultCode::ActionResultStaleCamera as i32
+            );
+            assert!(selection.ordered().is_empty(), "nothing is staged");
+            let cheer = spatial(
+                2,
+                revision + 1,
+                proto::action::Action::Cheer(proto::ActionCheer {}),
+            );
+            check(
+                &scenario,
+                &[cheer, stamped(3, 0), stamped(4, revision)],
+                &mut selection,
+                &mut camera,
+            )
+            .expect("non-spatial, unstamped and current stamps are admitted");
+            assert_eq!(selection.ordered(), &[mcv]);
+            // A screen-point camera move earlier in the batch makes the
+            // batch's old stamp stale, and the refusal moves nothing.
+            let position = camera.position();
+            let refused = check(
+                &scenario,
+                &[
+                    spatial(
+                        5,
+                        revision,
+                        proto::action::Action::CameraMove(proto::ActionCameraMove {
+                            target: Some(proto::action_camera_move::Target::ScreenPoint(
+                                proto::SpatialPoint { x: 0, y: 0 },
+                            )),
+                        }),
+                    ),
+                    stamped(6, revision),
+                ],
+                &mut selection,
+                &mut camera,
+            )
+            .expect_err("the moved draft camera makes the stamp stale");
+            assert_eq!(
+                refused[1].code,
+                proto::ActionResultCode::ActionResultStaleCamera as i32
+            );
+            assert_eq!(camera.position(), position, "a refused batch moves nothing");
+        });
+    }
+
+    /// `Order` resolves the release as the client does: a ground click moves
+    /// the selected MCV and a click on the MCV itself deploys it.
+    /// `UnitCommand` sends its row at the pick: Move to the clicked cell, and
+    /// an Attack with no object there is refused. The radar forms wait for
+    /// the radar's object pick.
+    #[test]
+    #[ignore = "requires the retail install: set RA2_DIR to the game folder"]
+    fn screen_orders_resolve_at_the_seats_pick() {
+        use proto::action_select_point::Mode;
+        fixture::on_game_stack(|| {
+            let scenario = fixture::alamo();
+            let (house, mcv) = seat_mcv(&scenario);
+            let mut camera = opening_camera(&scenario, house);
+            let at_mcv = bin_of(&scenario, &camera, mcv);
+            let ground = proto::SpatialPoint {
+                x: if at_mcv.x < 32 {
+                    at_mcv.x + 12
+                } else {
+                    at_mcv.x - 12
+                },
+                y: at_mcv.y,
+            };
+            let order = |id: u32, point: proto::SpatialPoint, on_minimap: bool| {
+                spatial(
+                    id,
+                    0,
+                    proto::action::Action::SpatialOrder(proto::ActionSpatialOrder {
+                        point: Some(point),
+                        on_minimap,
+                        modifiers: None,
+                    }),
+                )
+            };
+            let command = |id: u32, row: u32, point: proto::SpatialPoint| {
+                spatial(
+                    id,
+                    0,
+                    proto::action::Action::UnitCommand(proto::ActionUnitCommand {
+                        command: row,
+                        point: Some(point),
+                        on_minimap: false,
+                    }),
+                )
+            };
+            let mut selection = SeatSelection::default();
+            let checked = check(
+                &scenario,
+                &[
+                    select_point(1, at_mcv.clone(), Mode::Select),
+                    order(2, ground.clone(), false),
+                    order(3, at_mcv.clone(), false),
+                    command(4, 0, ground.clone()),
+                ],
+                &mut selection,
+                &mut camera,
+            )
+            .expect("the orders are admitted");
+            assert!(
+                checked[1]
+                    .commands
+                    .iter()
+                    .any(|command| super::super::command_unit(command) == Some(mcv)),
+                "the ground click orders the MCV: {:?}",
+                checked[1].commands
+            );
+            assert!(
+                checked[2]
+                    .commands
+                    .contains(&Command::DeployMcv { entity_id: mcv }),
+                "the self-click deploys: {:?}",
+                checked[2].commands
+            );
+            let world = SpatialProjection::new(SpatialCameraSetup::stock(), &camera)
+                .screen_bin_world_sample(ground.y, ground.x)
+                .expect("in the grid");
+            let sim = scenario.sim();
+            let cell = sim.clamped_click_cell(seat_pick::world_point_to_cell(
+                world.0,
+                world.1,
+                sim.resolved_terrain()
+                    .map(|t| t as &dyn vera20k_core::map::terrain::TacticalCellLookup),
+            ));
+            assert_eq!(
+                checked[3].commands,
+                vec![Command::Move {
+                    entity_id: mcv,
+                    target_rx: cell.0,
+                    target_ry: cell.1,
+                }],
+                "UnitCommand Move goes to the clicked cell"
+            );
+            let refused = check(
+                &scenario,
+                &[command(5, 3, ground)],
+                &mut selection,
+                &mut camera,
+            )
+            .expect_err("no object to attack");
+            assert_eq!(
+                refused[0].code,
+                proto::ActionResultCode::ActionResultInvalidTarget as i32
+            );
+            let refused = check(
+                &scenario,
+                &[order(6, at_mcv, true)],
+                &mut selection,
+                &mut camera,
+            )
+            .expect_err("the radar order is a later chain");
+            assert_eq!(
+                refused[0].code,
+                proto::ActionResultCode::ActionResultNotSupported as i32
+            );
+        });
+    }
+
+    /// The radar's camera click does nothing while the seat's radar is
+    /// offline (`0x006539E6..0x00653A0A`); a screen point centres the view.
+    #[test]
+    #[ignore = "requires the retail install: set RA2_DIR to the game folder"]
+    fn a_minimap_camera_click_needs_the_seats_radar() {
+        fixture::on_game_stack(|| {
+            let scenario = fixture::alamo();
+            let (house, _) = seat_mcv(&scenario);
+            let mut camera = opening_camera(&scenario, house);
+            let opening = camera.position();
+            let mut selection = SeatSelection::default();
+            let mv = |target| {
+                spatial(
+                    1,
+                    0,
+                    proto::action::Action::CameraMove(proto::ActionCameraMove {
+                        target: Some(target),
+                    }),
+                )
+            };
+            assert!(
+                !vera20k_core::sim::radar::has_radar_for_owner(
+                    scenario.sim(),
+                    &scenario.runtime.resources.rules,
+                    scenario.sim().interner().resolve(house),
+                ),
+                "the seat starts without a radar"
+            );
+            check(
+                &scenario,
+                &[mv(proto::action_camera_move::Target::MinimapPoint(
+                    proto::SpatialPoint { x: 10, y: 50 },
+                ))],
+                &mut selection,
+                &mut camera,
+            )
+            .expect("the radar click is admitted");
+            assert_eq!(camera.position(), opening, "an offline radar moves nothing");
+            check(
+                &scenario,
+                &[mv(proto::action_camera_move::Target::ScreenPoint(
+                    proto::SpatialPoint { x: 0, y: 0 },
+                ))],
+                &mut selection,
+                &mut camera,
+            )
+            .expect("a screen-point move is admitted");
+            assert_ne!(
+                camera.position(),
+                opening,
+                "the screen point centres the view"
+            );
+        });
+    }
+}

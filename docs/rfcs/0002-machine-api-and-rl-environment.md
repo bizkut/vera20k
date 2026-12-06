@@ -1850,6 +1850,76 @@ placed (`show_placeholders`); `cloaked` marks only the seat's own objects, becau
 (`show_cloaked`); and `rank` and `timed_state` are likewise own-only. The minimap layers, the
 spatial actions and the cursor-time placement preview remain later chains.
 
+### Phase 6, chain 4a as built (protocol 0.20)
+
+The screen spatial actions: `SelectPoint` (`ActionSelectPoint`), `SelectRect`
+(`ActionSelectRect`), `Order` (`ActionSpatialOrder`), `UnitCommand` (`ActionUnitCommand`) and
+the `minimap_point` and `screen_point` forms of `CameraMove`. A point is a `SpatialPoint` in the
+seat's screen grid; the action sees its bin's sample point through the camera window
+(`SpatialProjection::screen_bin_world_sample`), the clicked cell through `ScreenPixelToCell
+0x006D6590` as the client's cursor takes it, and the object through the seat's own pick
+(`Tactical::PickObjectAtScreenPoint 0x006DA380` with the seat's fog and ownership), so a point
+over an object the seat cannot see resolves as that pick does: the object is never reached.
+
+Every decision is an existing core owner the windowed client's `tactical_left_up`
+(`DisplayClass::BandBox_LeftUp 0x004AB9B0`) already calls; the API adds the composition in
+`api::raw::act::spatial`. `SelectPoint` is the release's click selection
+(`seat_selection::compute_click_selection_snapshot_with_playfield`; Shift is `MODE_TOGGLE`),
+VERA's double-click (`compute_double_click_type_select_with_playfield`, `MODE_ALL_TYPE_SCREEN`)
+and the held-TypeSelect click over the map scope
+(`compute_type_select_click_mutation_with_playfield`, `MODE_ALL_TYPE_MAP`). `SelectRect` is the
+band (`compute_box_selection_snapshot_with_playfield`) over each rectangle in turn, between the
+corner bins' sample points. `Order` is the context click (`seat_click::resolve_click` with the
+client's release mode: friendly clicks left to selection) and, where DetermineAction answers
+Select or leaves the click to selection, the click selection, Shift toggling unless the answer was
+Select; the click's commands go through the same dispatch as `ActionSmart`. `UnitCommand` is one
+command-table row for the selection's own units, its object or cell target taken from the pick
+(the cell clamped as `Selection__DispatchMultiUnitOrder 0x004AE77E` clamps it), and checked by
+the raw order's own check. Selections commit through the shared `apply_selection_mutation`
+(offline: the client's `Command::Select`; lockstep: the seat's own selection), inside the batch
+draft. `CameraMove{minimap_point}` is the radar's camera click
+(`seat_spatial::focus_camera_on_minimap_pixel`), doing nothing while the seat's radar is offline
+(`0x006539E6..0x00653A0A`) or on the empty Cell (0,0) (`0x00653D84`); `screen_point` (VERA)
+centres on the bin's sample point.
+
+The stale stamp is `ACTION_RESULT_STALE_CAMERA` (18), checked before the action against the
+batch's draft camera, so a camera move earlier in the batch makes an older stamp stale and the
+batch is refused whole with nothing staged. Stamp 0 is never stale, and non-spatial actions
+ignore the stamp.
+
+Two pieces moved to one owner. The client's duplicate of the click-cell resolution,
+`app::match_runtime::sim_tick::world_point_to_cell`, is gone: every caller uses
+`sim::seat_pick::world_point_to_cell` (`ScreenPixelToCell 0x006D6590`, rounded and clamped at
+zero), with an identical body. The band's caught-anything list for a headless seat,
+`SeatCamera::band_preflight_order`, takes the display members the seat's screen draws: a
+mobile whose visual character for the seat (`Simulation::seat_screen_visual_character`, the
+existing `GetVisualState 0x00703860` owner) is Hidden (5) is not on it, so a fully cloaked,
+unsensed enemy is left out while a mutual ally's cloaked unit outside a campaign (3) is caught.
+It adds the live buildings outside the Display vectors that `AppendVisibleBuildingSelectables
+0x006D9CE0` registers in bulk without a shroud test, as the client's presentation list does.
+The type gates of the pick, `Invisible=` (`ProcessClickCoords 0x0069256B`) and a building's
+`InvisibleInGame=` (`0x006D9D5E`), are one rule (`seat_pick::object_type_invisible`,
+`object_invisible_in_game_building`) the client's presented world and a seat's `SeatWorld`
+both read. A refused `UnitCommand` reports its row in `ActionError.command`. No simulation
+state, command encoding or hashed field changes.
+
+Ambiguities resolved here: the RFC's `UnitCommand{ability}` is a command-table row
+(`ActionRawOrder.command`), so the pysc2 order functions map onto rows; `Order`'s modifiers are
+the held keys, which the game turns into force fire, force move, guard area and attack move;
+`SelectPoint`'s four modes are the RFC's four; a band that catches nothing leaves the selection,
+and its native fall-through click at the release point is the agent's own `SelectPoint` or
+`Order`. Residuals: the minimap forms of `Order` and `UnitCommand` (radar `Order`, `Rally` and
+the order functions' `_minimap`) answer `NOT_SUPPORTED` until the minimap chain moves the radar's
+object pick (`GetObjectAtRadarPixel 0x00656750`, the dot tracker in `render/radar/tracker.rs`)
+and its keep table (`0x00653F04`, `app/input/radar.rs`, with Ares' `AllowMinimap 0x653CA6` gate
+in `app/input/ares_cursor.rs`) into core; an `Order` while the seat has a placement or
+superweapon armed, a repair/sell/on-line mode, a ferry or guard-zone click, Planning Mode or an
+empty selection's beacon mode answers `NOT_SUPPORTED`, because the release would be that mode's
+click (chains 4b and 4c, and Planning Mode's node click); the double-click's pairing of two
+clicks in time is the caller's choice of `MODE_ALL_TYPE_SCREEN`; the headless screen list keeps
+phase 5's simulation anchors instead of the client's painted anchors and does not leave out a
+deploying unit (`0x0073CF46`), as `KIND_TYPE` already does.
+
 ## Risks
 
 | Risk | Effect | Answer |
@@ -1893,6 +1963,7 @@ spatial actions and the cursor-time placement preview remain later chains.
 
 | Version | Date | Change |
 | --- | --- | --- |
+| 0.24.0 | 2026-12-06 | Phase 6, chain 4a: the screen spatial actions (protocol 0.20). `SelectPoint`, `SelectRect`, `Order` and `UnitCommand` at a `SpatialPoint` through the seat's pick and the client's own release owners, `CameraMove{minimap_point, screen_point}`, and `ACTION_RESULT_STALE_CAMERA` for a stale stamp. The click-cell resolution has one owner (`seat_pick::world_point_to_cell`) and the headless band preflight registers live buildings in bulk. Residuals: the minimap order forms (radar object pick and keep table), and the mode clicks of chains 4b and 4c. |
 | 0.23.0 | 2026-12-06 | Phase 6, chain 3: the screen object layers (protocol 0.19). `SpatialScreenLayers` gains ground, bridge-deck and air `SpatialObjectBundle`s drawn from exactly the seat's raw units by their display layer (`Simulation::entity_display_layer`), anchored where the pick tests them (`SpatialProjection::screen_world_point_bin`), nearest by the pick's integer score (`seat_pick::pick_distance`) with ties to the lower tag, and building foundations in the bins no anchor won. Residuals: `cargo_ratio`, `storage_ratio`, `placeholder` and enemy cloaked objects. |
 | 0.22.0 | 2026-12-03 | Phase 6, chain 2: the screen terrain layers (protocol 0.18). `ScreenSampler` caches the bin → cell map per camera, setup and terrain revision; `RequestObservation.spatial_layers` fills `Observation.spatial.screen`, and `SpatialCameraSetup.speed_type` chooses the `pathable` row. Every value follows the read gate; `placement` reads the armed building through `Placeable`, and the `effects` area uses each sim owner's shape. Minimap layers and spatial actions remain later chains. |
 | 0.21.0 | 2026-12-03 | Phase 6 begins: `SpatialCameraSetup` on the join, the spatial projection owner (`sim::seat_spatial`), the radar click clamp and camera centring moved to core, and the per-seat camera revision with `PlayerRaw.camera` reporting it and `Action.camera_revision` (protocol 0.17). Layers and spatial actions remain later chains. |

@@ -2110,6 +2110,7 @@ impl Session {
                 &mut book.input_modes,
                 &mut book.formation_locks,
                 &mut book.radar,
+                book.spatial,
             )
         } else {
             Ok(Vec::new())
