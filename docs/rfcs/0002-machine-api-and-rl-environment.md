@@ -2,7 +2,7 @@
 
 | | |
 | --- | --- |
-| RFC version | 0.27.0 |
+| RFC version | 0.28.0 |
 | Status | Draft. Phases 1 to 3 are implemented as protocol 0.3 (one seat against computers, raw interface, the `pyvera` environment and the mini-games: [protocol](../api/protocol.md), [environment](../api/environment.md), [mini-games](../api/mini_games.md)); each phase's residuals are listed below its as-built section ([2](#phase-2-as-built), [3](#phase-3-as-built)). Phase 4's replay, exchange, observers, chat, interface track and mod launches are built ([as built so far](#phase-4-as-built-so-far)); the LAN comparison is recorded below. The phase 0 budget targets remain to be measured when asked for. |
 | Created | 2026-11-30 |
 | APIs | `vera:api@0.16` (preview) |
@@ -2051,6 +2051,39 @@ node tests read the seat camera's world sample where the client rounds its camer
 can differ by a pixel at a node's edge; a formation line uses the plain Move order mode, as the
 API has no attack-move mode key.
 
+### Phase 6, chain 4d as built (protocol 0.24)
+
+VERA's ferry for every seat. The routes and their driver moved out of `app/input/ferry.rs` to one
+core owner, `sim::seat_ferry` (`FerryRoutes`): the route legs and their timers, the boarders,
+`check` (the boarding pick, the drop zone's free cell, the Move and Unload orders through the
+click's own goal resolver and self-click unload), `route_for` and the drop click's routes
+(`drop_routes`, `waypoint_accepted`), taking the simulation, rules, the caller's control
+projection, the owner and the frame. The client keeps the Ferry key, the held waypoint key, the
+pending waypoints, the preview, the marks and the sounds, and holds a `FerryRoutes`; its frame
+pass and an API seat's call the same `FerryRoutes::frame_pass` (every eighth game loop, after
+the frame's events). The held waypoint key and its waypoints are `SeatInputModes`' for a seat.
+
+Protocol 0.24: `spatial_order` with the Ferry click armed is its drop click (routes for the
+selected transports through the waypoints, the click disarmed, no command), or with
+`ui_mode.MODE_FERRY_WAYPOINT` on a waypoint click; `ObservationRaw.ferry_routes` reports the
+seat's routes. The driver runs per live seat after its frame bookkeeping, for the seat's own
+house with the seat's control: offline its orders reach the next frame, as the client's
+`try_schedule_command` does, mid-step too; a lockstep seat's are its interface commands, sent
+with its next step through the exchange, as a lockstep client sends its input. Detached seats
+send nothing and replay playback runs none. A Stop order the batch admits ends that transport's
+route, as the client's Stop key; the other ends are the driver's own. Determinism: the driver
+reads simulation state only, with no randomness, and its orders are the house's ordinary
+commands, so each seat's driver runs for its own house alone.
+
+Ambiguities resolved here: a drop click with no transport left selected is an ordinary click,
+as the client's left-button tool passes it on; the waypoint key holds only while the Ferry click
+is armed. Residuals: a crossing's free drop cell reads the ground occupancy of every object in
+the drop zone, seen or not, as the windowed feature always has, so a route can steer around a
+unit its player cannot see (recorded in `docs/ferry.md`); a lockstep seat's orders go out up to
+one step later than a windowed lockstep client's, as all its input; the client's Stop key ends
+the selected transports' routes where an API seat's Stop order ends the ordered ones. The guard
+zone with its driver is chain 4e.
+
 ## Risks
 
 | Risk | Effect | Answer |
@@ -2094,6 +2127,7 @@ API has no attack-move mode key.
 
 | Version | Date | Change |
 | --- | --- | --- |
+| 0.28.0 | 2026-12-06 | Phase 6, chain 4d (protocol 0.24): VERA's ferry routes and their driver moved to `sim::seat_ferry` for the client and every seat; `spatial_order` is the armed Ferry click, `ui_mode.MODE_FERRY_WAYPOINT` its waypoint key, `ObservationRaw.ferry_routes`; the driver runs per seat for its own house (offline frame ingress, lockstep interface commands). Residuals: the drop cell's unseen-occupancy read, the guard zone (chain 4e). |
 | 0.27.0 | 2026-12-06 | Phase 6, chain 4c (protocol 0.23): the Repair, Sell and Power click decision moved to `sim::seat_mode_click` for the client cursor, the client release and the API; the formation line moved to `sim::seat_formation_line`; `spatial_order` takes the mode clicks and Planning Mode's node click; `ActionFormationLine`. Residuals: ferry and guard-zone clicks with their drivers (chain 4d). |
 | 0.26.0 | 2026-12-06 | Phase 6 beacons (protocol 0.22). `BeaconManagerClass` and its placement, delete, select and visibility owners moved to `sim::seat_beacons` for the client and every seat; one manager per seat, records relayed between seats as received records; the release's beacon arms, the Delete key's beacon arm, `ALERT_KIND_BEACON` and `ObservationRaw.beacons`. Out of band; the client's records are unchanged. Residuals: the beacon label, the minimap beacon release. |
 | 0.25.0 | 2026-12-06 | Phase 6, chain 4b: building placement and superweapon targeting (protocol 0.21). The armed pointer and placement transaction moved to `sim::seat_targeting` for the client and every seat; `PlaceBuilding`, `SuperWeaponTarget`, `RightClick`, `ObservationUI.targeting`; `Order` routes to the armed mode; raw row 12 takes the client's local refusal; the placement preview takes its viewer (finding 12). FireTacticalSW recorded as a Phobos residual: the Phobos superweapon sidebar is in no build. Residuals: minimap forms, beacons (next chain), chain 4c clicks. |

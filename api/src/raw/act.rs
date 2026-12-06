@@ -25,6 +25,7 @@ use vera20k_core::sim::seat_camera::SeatCamera;
 use vera20k_core::sim::seat_control_groups::{
     GroupPressAction, SeatControlGroups, raw_group_for_slot,
 };
+use vera20k_core::sim::seat_ferry::FerryRoutes;
 use vera20k_core::sim::seat_formation::FormationLocks;
 use vera20k_core::sim::seat_input_modes::SeatInputModes;
 use vera20k_core::sim::seat_order_modes::{self, SeatOrderModes};
@@ -162,6 +163,7 @@ pub(crate) fn check_actions_with_options(
         camera,
         &mut input_modes,
         &mut formation_locks,
+        &mut FerryRoutes::default(),
         &mut radar,
         SpatialCameraSetup::stock(),
     )
@@ -190,6 +192,7 @@ pub(crate) fn check_actions_with_interface(
     camera: &mut SeatCamera,
     input_modes: &mut SeatInputModes,
     formation_locks: &mut FormationLocks,
+    ferry: &mut FerryRoutes,
     radar: &mut RadarEvents,
     spatial: SpatialCameraSetup,
 ) -> Result<Vec<CheckedAction>, Vec<proto::ActionResult>> {
@@ -237,6 +240,7 @@ pub(crate) fn check_actions_with_interface(
     let mut draft_camera = camera.clone();
     let mut draft_input_modes = *input_modes;
     let mut draft_locks = formation_locks.clone();
+    let mut draft_ferry = ferry.clone();
     let mut draft_radar = radar.clone();
     let mut outcomes: Vec<Result<CheckedAction, proto::ActionResult>> =
         Vec::with_capacity(actions.len());
@@ -292,6 +296,7 @@ pub(crate) fn check_actions_with_interface(
                 &mut draft_camera,
                 &mut draft_input_modes,
                 &mut draft_locks,
+                &mut draft_ferry,
                 &mut draft_radar,
             )
             .map_err(|(code, details)| result(action.action_id, code, details))
@@ -382,7 +387,21 @@ pub(crate) fn check_actions_with_interface(
     *input_modes = draft_input_modes;
     *formation_locks = draft_locks;
     *radar = draft_radar;
-    Ok(outcomes.drain(..).filter_map(Result::ok).collect())
+    let admitted: Vec<CheckedAction> = outcomes.drain(..).filter_map(Result::ok).collect();
+    // VERA's Stop key ends the stopped transports' ferry routes
+    // (`app::input::ferry::stop_selected`): a Stop the batch admitted ends
+    // its unit's route.
+    let stopped: Vec<u64> = admitted
+        .iter()
+        .flat_map(|checked| &checked.commands)
+        .filter_map(|command| match command {
+            Command::Stop { entity_id } => Some(*entity_id),
+            _ => None,
+        })
+        .collect();
+    draft_ferry.end_for(&stopped);
+    *ferry = draft_ferry;
+    Ok(admitted)
 }
 
 /// The receiver's refusal as the protocol's result (RFC 0002 section 9, as
@@ -474,6 +493,7 @@ fn check_action(
     camera: &mut SeatCamera,
     input_modes: &mut SeatInputModes,
     formation_locks: &mut FormationLocks,
+    ferry: &mut FerryRoutes,
     radar: &mut RadarEvents,
 ) -> Result<CheckedAction, Failure> {
     let Some(kind) = action.action.as_ref() else {
@@ -572,6 +592,7 @@ fn check_action(
                 planning,
                 plan_reservation,
                 formation_locks,
+                ferry,
             },
         ),
         proto::action::Action::FormationLine(line) => spatial::check_formation_line(
@@ -589,6 +610,7 @@ fn check_action(
                 planning,
                 plan_reservation,
                 formation_locks,
+                ferry,
             },
         ),
         proto::action::Action::UnitCommand(command) => {
@@ -806,6 +828,11 @@ fn check_ui_mode(
             ));
         }
         Mode::FormationLine => input_modes.set_formation_line(mode.on),
+        // `ferry::via_key_edge`: the Planning Mode key held while the Ferry
+        // click is armed; it marks clicks only while the click is armed.
+        Mode::FerryWaypoint => {
+            input_modes.set_ferry_waypoint(mode.on);
+        }
         Mode::Ferry => {
             // `ferry::hotkey_pressed`: arming disarms the Guard Zone, and the
             // key arms only when the selection holds a transport.
@@ -3176,6 +3203,7 @@ mod tests {
                 &mut camera,
                 &mut input_modes,
                 &mut locks,
+                &mut FerryRoutes::default(),
                 &mut radar,
                 SpatialCameraSetup::stock(),
             )
@@ -3224,6 +3252,7 @@ mod tests {
                 &mut camera,
                 &mut input_modes,
                 &mut locks,
+                &mut FerryRoutes::default(),
                 &mut radar,
                 SpatialCameraSetup::stock(),
             )
@@ -3259,6 +3288,7 @@ mod tests {
                 &mut camera,
                 &mut input_modes,
                 &mut locks,
+                &mut FerryRoutes::default(),
                 &mut radar,
                 SpatialCameraSetup::stock(),
             )
@@ -4164,6 +4194,7 @@ mod tests {
                 &mut SeatCamera::default(),
                 &mut SeatInputModes::default(),
                 &mut FormationLocks::default(),
+                &mut FerryRoutes::default(),
                 &mut RadarEvents::default(),
                 SpatialCameraSetup::stock(),
             )
@@ -4257,6 +4288,7 @@ mod tests {
                         &mut SeatCamera::default(),
                         &mut SeatInputModes::default(),
                         &mut FormationLocks::default(),
+                        &mut FerryRoutes::default(),
                         &mut RadarEvents::default(),
                         SpatialCameraSetup::stock(),
                     )
@@ -4803,6 +4835,7 @@ mod tests {
             &mut vera20k_core::sim::seat_camera::SeatCamera::default(),
             input_modes,
             locks,
+            &mut FerryRoutes::default(),
             &mut vera20k_core::sim::seat_radar::events::RadarEvents::default(),
             SpatialCameraSetup::stock(),
         )
@@ -5002,6 +5035,7 @@ mod tests {
         planning: SeatPlanningMode,
         targeting: SeatTargeting,
         camera: SeatCamera,
+        ferry: FerryRoutes,
     }
 
     impl ModeSeat {
@@ -5010,6 +5044,7 @@ mod tests {
                 selection: SeatSelection::default(),
                 modes: SeatOrderModes::default(),
                 input_modes: SeatInputModes::default(),
+                ferry: FerryRoutes::default(),
                 planning: SeatPlanningMode::default(),
                 targeting: SeatTargeting::default(),
                 camera: SeatCamera::opening(
@@ -5044,6 +5079,7 @@ mod tests {
                 &mut self.camera,
                 &mut self.input_modes,
                 &mut FormationLocks::default(),
+                &mut self.ferry,
                 &mut RadarEvents::default(),
                 SpatialCameraSetup::stock(),
             )
@@ -5633,6 +5669,7 @@ mod tests {
                 &mut SeatCamera::default(),
                 &mut SeatInputModes::default(),
                 &mut FormationLocks::default(),
+                &mut FerryRoutes::default(),
                 &mut RadarEvents::default(),
                 SpatialCameraSetup::stock(),
             )

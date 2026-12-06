@@ -23,9 +23,11 @@ use vera20k_core::sim::ext_modules::client_reads;
 use vera20k_core::sim::seat_beacons::{self, BeaconRelay, PlacementFeedback};
 use vera20k_core::sim::seat_click::{self, ClickMode, ClickModifiers, ClickTarget, LeftRelease};
 use vera20k_core::sim::seat_cursor::{HoverObject, OrderMode};
+use vera20k_core::sim::seat_ferry::{self, FerryRoutes};
 use vera20k_core::sim::seat_formation_line::{
     FormationPath, LeftPress, LeftPressState, formation_line_orders, left_press,
 };
+use vera20k_core::sim::seat_input_modes;
 use vera20k_core::sim::seat_mode_click;
 use vera20k_core::sim::seat_order_modes::BeaconModeRequest;
 use vera20k_core::sim::seat_pick::{self, SeatWorld};
@@ -344,10 +346,11 @@ pub(super) struct OrderInterface<'a> {
     pub sidebar: &'a mut SeatSidebar,
     pub targeting: &'a mut SeatTargeting,
     pub beacons: &'a mut SeatBeacons,
-    pub input_modes: &'a SeatInputModes,
+    pub input_modes: &'a mut SeatInputModes,
     pub planning: &'a mut SeatPlanningMode,
     pub plan_reservation: &'a mut PlanReservation,
     pub formation_locks: &'a FormationLocks,
+    pub ferry: &'a mut FerryRoutes,
 }
 
 /// `ActionSpatialOrder`: the tactical left release at a screen point
@@ -482,13 +485,27 @@ fn left_release(
             selection_command: None,
         });
     }
-    // VERA's ferry and guard-zone clicks take the click next; their per-frame
-    // drivers are a later chain, so the click is refused rather than
-    // resolved as an ordinary one.
-    if seat.input_modes.ferry() || seat.input_modes.guard_zone() {
+    // VERA's ferry click takes the click next (`dispatch.rs`'s left-button
+    // tools): with no transport left selected it is an ordinary click.
+    if seat.input_modes.ferry()
+        && let Some(checked) = ferry_click(
+            context,
+            action,
+            &control,
+            cell,
+            seat.selection,
+            seat.input_modes,
+            seat.ferry,
+        )
+    {
+        return Ok(checked);
+    }
+    // The guard-zone click's per-frame driver is a later chain, so the click
+    // is refused rather than resolved as an ordinary one.
+    if seat.input_modes.guard_zone() {
         return Err(failure(
             proto::ActionResultCode::ActionResultNotSupported,
-            "the ferry and guard-zone clicks are a later spatial action",
+            "the guard-zone click is a later spatial action",
         ));
     }
     // PlanMgr's release (`0x0063A8E0`): the hover node takes the click.
@@ -1111,6 +1128,62 @@ fn planning_node_click(
 }
 
 /// An admitted action that changed nothing, as the click it stands for.
+/// The armed Ferry click (`app::input::ferry::drop_click`, VERA). With the
+/// waypoint key held it is a waypoint click: a cell one of the selected
+/// transports can move to joins the route and the click stays armed.
+/// Otherwise the click is disarmed and each selected transport that can
+/// ferry there gets a route ([`seat_ferry::drop_routes`]) through the
+/// waypoints; the routes' orders follow from the seat's frames. `None` when
+/// no transport is selected: the click is then an ordinary one.
+fn ferry_click(
+    context: &Context<'_>,
+    action: &proto::Action,
+    control: &ControlProjection<'_>,
+    cell: (u16, u16),
+    selection: &SeatSelection,
+    input_modes: &mut SeatInputModes,
+    ferry: &mut FerryRoutes,
+) -> Option<CheckedAction> {
+    let sim = context.sim;
+    let transports: Vec<u64> = selection
+        .members(sim, context.house, control)
+        .into_iter()
+        .filter(|&id| {
+            seat_input_modes::ferry_candidate(sim, control, context.rules, id, context.house)
+        })
+        .collect();
+    if input_modes.ferry_waypoint() {
+        if seat_ferry::waypoint_accepted(
+            sim,
+            control,
+            context.rules,
+            context.house,
+            &transports,
+            cell,
+        ) {
+            input_modes.push_ferry_via(cell);
+        }
+        return Some(no_change(action));
+    }
+    let via = input_modes.ferry_via().to_vec();
+    input_modes.set_ferry(false);
+    if transports.is_empty() {
+        return None;
+    }
+    for route in seat_ferry::drop_routes(
+        sim,
+        control,
+        context.rules,
+        context.house,
+        &transports,
+        cell,
+        &via,
+    ) {
+        ferry.add(route);
+    }
+    Some(no_change(action))
+}
+
 fn no_change(action: &proto::Action) -> CheckedAction {
     CheckedAction {
         action: action.clone(),
@@ -1410,6 +1483,7 @@ mod tests {
                     &mut camera.clone(),
                     &mut SeatInputModes::default(),
                     &mut FormationLocks::default(),
+                    &mut FerryRoutes::default(),
                     &mut vera20k_core::sim::seat_radar::events::RadarEvents::default(),
                     SpatialCameraSetup::stock(),
                 )
@@ -1502,6 +1576,7 @@ mod tests {
                     camera,
                     &mut SeatInputModes::default(),
                     &mut FormationLocks::default(),
+                    &mut FerryRoutes::default(),
                     &mut vera20k_core::sim::seat_radar::events::RadarEvents::default(),
                     SpatialCameraSetup::stock(),
                 )
