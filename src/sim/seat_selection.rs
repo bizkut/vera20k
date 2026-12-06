@@ -1700,6 +1700,11 @@ mod tests {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct SeatSelection {
     ordered: Vec<u64>,
+    /// An `Unselect_All_With_Mode_Reset 0x0048DC90` ran since the owner last
+    /// took it: its tail clears every beacon's selection (`0x0048DCB8`,
+    /// `BeaconManagerClass 0x00431060`), which the seat's beacon owner
+    /// follows ([`Self::take_unselected_all`]).
+    unselected_all: bool,
 }
 
 impl SeatSelection {
@@ -1761,7 +1766,21 @@ impl SeatSelection {
         self.ordered = valid;
     }
 
+    /// `Unselect_All`: the selection empties and the beacon tail is owed.
     pub fn clear(&mut self) {
         self.ordered.clear();
+        self.unselected_all = true;
+    }
+
+    /// A resolved mutation's `SelectionMutationEffects::unselected_all`: the
+    /// Unselect_All its clear or a draining Select ran.
+    pub fn note_unselected_all(&mut self, unselected_all: bool) {
+        self.unselected_all |= unselected_all;
+    }
+
+    /// Whether an Unselect_All ran since the last take, for the seat's
+    /// beacon owner to clear its selection.
+    pub fn take_unselected_all(&mut self) -> bool {
+        std::mem::take(&mut self.unselected_all)
     }
 }

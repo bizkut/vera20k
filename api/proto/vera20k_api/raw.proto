@@ -304,6 +304,25 @@ message ObservationRaw {
   // with its live members in the team walk's order. Empty for a whole-map
   // reader, an observer and a replay, whose per-seat groups are not recorded.
   repeated ControlGroup control_groups = 9;
+  // The multiplayer beacons the seat sees (protocol 0.22): its own beacon
+  // store's records that `BeaconClass::VisibleToPlayer 0x004308B0` passes
+  // for the seat (active, its house and the beacon's allied both ways, the
+  // beacon's house not defeated), House-major. Empty for a whole-map
+  // reader, an observer and a replay, which hold no beacon store.
+  repeated BeaconMarker beacons = 10;
+}
+
+// One multiplayer beacon (`BeaconClass`, three per house).
+message BeaconMarker {
+  // The beacon's house.
+  uint32 player_id = 1;
+  // Its slot, 0..2, in the house's row.
+  uint32 slot = 2;
+  // The cell it marks.
+  CellPoint cell = 3;
+  // Selected by this seat (`SelectBeacon 0x00430F70`): the Delete key's
+  // beacon.
+  bool selected = 4;
 }
 
 // One of a seat's control-group slots. The windowed game and an API seat keep
@@ -642,6 +661,11 @@ enum AlertKind {
   ALERT_KIND_TIMER = 22;
   // Another EVA announcement; `eva` names it.
   ALERT_KIND_OTHER = 23;
+  // A multiplayer beacon (protocol 0.22): the seat's own placement
+  // (`EVA_BeaconPlaced`), or an allied seat's it may see, which raises radar
+  // event 0xB at `cell` (`EVA_BeaconDetected`). `player_id` is the beacon's
+  // house.
+  ALERT_KIND_BEACON = 24;
 }
 
 // An area effect the screen shows.
@@ -805,9 +829,9 @@ message ActionTaunt {
 }
 
 // Delete (`DeleteCommand731A10`): the seat's retained highlight in Planning
-// Mode, else the selected beacon. The API seat has no beacon store yet, so
-// only the highlighted plan node is deleted here; the beacon half comes with
-// the beacon chain.
+// Mode, else its selected beacon (`DeleteBeacon(-1, -1)` at `0x00731A24`,
+// protocol 0.22): the seat's own is removed from every seat's beacon manager,
+// another house's is hidden from this seat only.
 message ActionDeleteMarked {}
 
 // Phobos' FireTacticalSW1..10: press entry `index` (0..9) of the Phobos
@@ -848,7 +872,8 @@ message ActionCameraMove {
 // release (`DisplayClass::BandBox_LeftUp @ 0x004AB9B0`) at a screen point,
 // through the seat's own pick (`Tactical::PickObjectAtScreenPoint
 // @ 0x006DA380`), so it never picks what the seat cannot see. It selects
-// only: the release's context order is `ActionSpatialOrder`.
+// only: the release's context order is `ActionSpatialOrder`. With nothing
+// selected, a click over a beacon selects the beacon (0x3D; protocol 0.22).
 message ActionSelectPoint {
   enum Mode {
     MODE_UNSPECIFIED = 0;
@@ -892,9 +917,11 @@ message ActionSelectRect {
 // the selection answers (move, attack, enter, capture, harvest, deploy, guard
 // or nothing), and, when the action is Select, the release's selection arm.
 // The chords are the game's: Ctrl force fire, Alt force move, Ctrl+Alt
-// guard area, Ctrl+Shift attack move. The repair, sell and on-line clicks,
-// ferry and guard-zone clicks, Planning Mode's node click and beacon clicks
-// answer NOT_SUPPORTED until their chains. `on_minimap` (the radar's order
+// guard area, Ctrl+Shift attack move. With nothing selected, the beacon mode
+// places the seat's beacon at the clicked cell and leaves the mode (0x3C),
+// else a click over a beacon selects it (0x3D; protocol 0.22). The repair,
+// sell and on-line clicks, ferry and guard-zone clicks and Planning Mode's
+// node click answer NOT_SUPPORTED until their chains. `on_minimap` (the radar's order
 // click) is refused NOT_SUPPORTED until the radar's object pick reaches the
 // seat.
 message ActionSpatialOrder {
@@ -1053,9 +1080,9 @@ message ActionSelection {
 // replay nor the state hash. The transition is the game's own Display setter
 // (`SetRepairMode 0x004AC8C0`, `SetSellMode 0x004AC660`,
 // `SetTogglePowerMode 0x004AC820`), so a toggle means what the key means.
-// Beacon placement is a later spatial action (the beacon store is the
-// client's out-of-band owner); building placement and superweapon targeting
-// are `ActionPlaceBuilding` and `ActionSuperWeaponTarget`. A pending
+// A beacon is placed by `ActionSpatialOrder` in beacon mode; building
+// placement and superweapon targeting are `ActionPlaceBuilding` and
+// `ActionSuperWeaponTarget`. A pending
 // placement refuses the Repair, Sell, on-line and beacon transitions.
 message ActionToggleMode {
   enum Mode {
@@ -1072,8 +1099,8 @@ message ActionToggleMode {
     MODE_PLANNING = 4;
     // The PlaceBeacon key's placement-mode transition
     // (`Enter_Beacon_Placement_Mode 0x00731A30`, refused once the seat's
-    // house is out). The beacon's cell is the beacon chain's spatial action;
-    // the API seat has no selected-beacon store yet.
+    // house is out); entry needs a free slot in the seat's own beacon manager
+    // (`CanPlaceBeacon 0x00430F30`). The beacon's cell is `ActionSpatialOrder`'s.
     MODE_BEACON = 5;
   }
   Mode mode = 1;

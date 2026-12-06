@@ -41,8 +41,10 @@ use vera20k_core::sim::seat_targeting::{self, SeatTargeting, SuperWeaponClick};
 use vera20k_core::sim::world::Simulation;
 use vera20k_wasm_ext::{NAME_SUPER_WEAPON, NAME_TECHNO_TYPE, Order, Status};
 
+use super::beacons::{self, SeatBeacons};
 use super::{Reader, click, ledger, seat_view};
 use crate::proto;
+use vera20k_core::sim::seat_beacons::{BeaconManager, BeaconTarget};
 
 mod spatial;
 
@@ -156,6 +158,7 @@ pub(crate) fn check_actions_with_options(
         plan_reservation,
         sidebar,
         &mut SeatTargeting::default(),
+        &mut SeatBeacons::default(),
         camera,
         &mut input_modes,
         &mut formation_locks,
@@ -183,6 +186,7 @@ pub(crate) fn check_actions_with_interface(
     plan_reservation: &PlanReservation,
     sidebar: &mut SeatSidebar,
     targeting: &mut SeatTargeting,
+    beacons: &mut SeatBeacons,
     camera: &mut SeatCamera,
     input_modes: &mut SeatInputModes,
     formation_locks: &mut FormationLocks,
@@ -229,6 +233,7 @@ pub(crate) fn check_actions_with_interface(
     let mut draft_reservation = plan_reservation.clone();
     let mut draft_sidebar = sidebar.clone();
     let mut draft_targeting = targeting.clone();
+    let mut draft_beacons = beacons.clone();
     let mut draft_camera = camera.clone();
     let mut draft_input_modes = *input_modes;
     let mut draft_locks = formation_locks.clone();
@@ -283,6 +288,7 @@ pub(crate) fn check_actions_with_interface(
                 &mut draft_reservation,
                 &mut draft_sidebar,
                 &mut draft_targeting,
+                &mut draft_beacons,
                 &mut draft_camera,
                 &mut draft_input_modes,
                 &mut draft_locks,
@@ -302,6 +308,8 @@ pub(crate) fn check_actions_with_interface(
                     .expect("the seat has a control projection"),
                 units.iter().copied(),
             );
+            // As boxed: the replacing Select runs Unselect_All first.
+            draft.note_unselected_all(true);
             // OFFLINE it is the client's own selection, so it sends the
             // client's `Command::Select`; a LOCKSTEP seat's selection is
             // per-seat state. A later selection action's own Select follows.
@@ -313,6 +321,11 @@ pub(crate) fn check_actions_with_interface(
                     additive: false,
                 });
             }
+        }
+        // Unselect_All's tail clears every beacon's selection (`0x0048DCB8`),
+        // after every selection change the action made, raw_affects' too.
+        if draft.take_unselected_all() {
+            draft_beacons.store.clear_selection();
         }
         if let Ok(checked) = &checked {
             paid.extend(
@@ -364,6 +377,7 @@ pub(crate) fn check_actions_with_interface(
     *planning = draft_planning;
     *sidebar = draft_sidebar;
     *targeting = draft_targeting;
+    *beacons = draft_beacons;
     *camera = draft_camera;
     *input_modes = draft_input_modes;
     *formation_locks = draft_locks;
@@ -456,6 +470,7 @@ fn check_action(
     plan_reservation: &mut PlanReservation,
     sidebar: &mut SeatSidebar,
     targeting: &mut SeatTargeting,
+    beacons: &mut SeatBeacons,
     camera: &mut SeatCamera,
     input_modes: &mut SeatInputModes,
     formation_locks: &mut FormationLocks,
@@ -518,6 +533,7 @@ fn check_action(
             order_modes,
             planning,
             targeting,
+            &beacons.store,
         ),
         proto::action::Action::SidebarTab(tab) => check_sidebar_tab(context, action, tab, sidebar),
         proto::action::Action::SidebarScroll(scroll) => {
@@ -535,9 +551,9 @@ fn check_action(
         proto::action::Action::CameraMove(move_) => {
             check_camera_move(context, action, move_, camera)
         }
-        proto::action::Action::SelectPoint(select) => {
-            spatial::check_select_point(context, action, select, selection, camera, planning)
-        }
+        proto::action::Action::SelectPoint(select) => spatial::check_select_point(
+            context, action, select, selection, camera, planning, beacons,
+        ),
         proto::action::Action::SelectRect(rect) => {
             spatial::check_select_rect(context, action, rect, selection, camera, planning)
         }
@@ -551,6 +567,7 @@ fn check_action(
                 order_modes,
                 sidebar,
                 targeting,
+                beacons,
                 input_modes,
                 planning,
                 plan_reservation,
@@ -595,7 +612,9 @@ fn check_action(
             input_modes,
             formation_locks,
         ),
-        proto::action::Action::DeleteMarked(_) => check_delete_marked(context, action, planning),
+        proto::action::Action::DeleteMarked(_) => {
+            check_delete_marked(context, action, planning, beacons)
+        }
         proto::action::Action::FireTacticalSw(press) => {
             check_fire_tactical_sw(context, action, press, sidebar)
         }
@@ -861,12 +880,15 @@ fn check_ui_mode(
 }
 
 /// `ActionDeleteMarked` (`DeleteCommand731A10`): the retained Planning Mode
-/// highlight's node. The API seat has no beacon store yet, so the beacon half
-/// comes with the beacon chain. A key with no live highlight does nothing.
+/// highlight's node, else the seat's selected beacon (`DeleteBeacon(-1, -1)`
+/// at `0x00731A24`): its own beacon is removed and the record sent to the
+/// other seats, another house's is hidden from this seat only. A key with
+/// nothing to delete does nothing.
 fn check_delete_marked(
     context: &Context<'_>,
     action: &proto::Action,
     planning: &mut SeatPlanningMode,
+    beacons: &mut SeatBeacons,
 ) -> Result<CheckedAction, Failure> {
     let sim = context.sim;
     let mut commands = Vec::new();
@@ -875,6 +897,12 @@ fn check_delete_marked(
         && let Some(record) = sim.encode_plan_node_delete_record_for_node(context.house, node)
     {
         commands.push(Command::SynchronizedRecord { record });
+    } else if let Some(record) = beacons.store.delete_beacon(
+        BeaconTarget::Selected,
+        sim.houses().index_of(context.house),
+        beacons::network(sim),
+    ) {
+        beacons.outbox.push(record);
     }
     Ok(CheckedAction {
         action: action.clone(),
@@ -1374,6 +1402,7 @@ fn apply_selection_mutation(
         Some(control),
         mutation,
     );
+    owner.note_unselected_all(effects.unselected_all);
     owner.replace_for(sim, house, control, effects.ordered.clone());
     (changes && !sim.session().execution_topology().is_lockstep()).then(|| Command::Select {
         entity_ids: effects.ordered,
@@ -1460,6 +1489,7 @@ fn check_control_group(
                     ..Default::default()
                 },
             );
+            owner.note_unselected_all(effects.unselected_all);
             owner.replace_for(sim, context.house, control, effects.ordered);
             members
         }
@@ -1541,6 +1571,7 @@ fn check_offline_control_group(
                     ..Default::default()
                 },
             );
+            owner.note_unselected_all(effects.unselected_all);
             owner.replace_for(sim, context.house, control, effects.ordered.clone());
             // OFFLINE is the client's own recall, so it sends its
             // `Command::Select`; a LOCKSTEP seat's selection is per-seat.
@@ -1583,6 +1614,7 @@ fn check_offline_control_group(
                             ..Default::default()
                         },
                     );
+                    owner.note_unselected_all(effects.unselected_all);
                     owner.replace_for(sim, context.house, control, effects.ordered.clone());
                     (effects.ordered, selection.clear)
                 }
@@ -1651,6 +1683,7 @@ fn center_on_group(
                 ..Default::default()
             },
         );
+        owner.note_unselected_all(effects.unselected_all);
         owner.replace_for(context.sim, context.house, control, effects.ordered.clone());
         effects.ordered
     } else {
@@ -2029,6 +2062,7 @@ fn check_toggle_mode(
     order_modes: &mut SeatOrderModes,
     planning: &mut SeatPlanningMode,
     targeting: &mut SeatTargeting,
+    beacons: &BeaconManager,
 ) -> Result<CheckedAction, Failure> {
     use proto::action_toggle_mode::Mode;
     // The setters refuse while a placement TYPE is pending (`+0x11A8`).
@@ -2110,9 +2144,9 @@ fn check_toggle_mode(
                 ));
             }
             // Enter_Beacon_Placement_Mode 0x00731A30 refuses once the seat's
-            // house is out. The API seat has no beacon store, so the mode is
-            // admitted without a placement-capacity check; the cell itself is
-            // the phase 6 spatial action.
+            // house is out; entry needs a free slot in the seat's own manager
+            // (`CanPlaceBeacon 0x00430F30` at `0x004AC9AD`). The cell is the
+            // release's (`spatial_order`).
             if sim
                 .houses()
                 .get(&house)
@@ -2123,10 +2157,14 @@ fn check_toggle_mode(
                     "a defeated seat cannot place a beacon",
                 ));
             }
+            let can_place = sim
+                .houses()
+                .index_of(house)
+                .is_some_and(|index| beacons.can_place(index));
             unselect = order_modes.set_beacon_mode(
                 seat_order_modes::BeaconModeRequest::Toggle,
                 placement_armed,
-                true,
+                can_place,
             ) == Some(true);
         }
     }
@@ -3117,6 +3155,7 @@ mod tests {
                 &PlanReservation::default(),
                 &mut sidebar,
                 &mut SeatTargeting::default(),
+                &mut SeatBeacons::default(),
                 &mut camera,
                 &mut input_modes,
                 &mut locks,
@@ -3164,6 +3203,7 @@ mod tests {
                 &PlanReservation::default(),
                 &mut sidebar,
                 &mut SeatTargeting::default(),
+                &mut SeatBeacons::default(),
                 &mut camera,
                 &mut input_modes,
                 &mut locks,
@@ -3198,6 +3238,7 @@ mod tests {
                 &PlanReservation::default(),
                 &mut sidebar,
                 &mut SeatTargeting::default(),
+                &mut SeatBeacons::default(),
                 &mut camera,
                 &mut input_modes,
                 &mut locks,
@@ -4102,6 +4143,7 @@ mod tests {
                 &PlanReservation::default(),
                 &mut sidebar,
                 &mut targeting,
+                &mut SeatBeacons::default(),
                 &mut SeatCamera::default(),
                 &mut SeatInputModes::default(),
                 &mut FormationLocks::default(),
@@ -4194,6 +4236,7 @@ mod tests {
                         &PlanReservation::default(),
                         &mut SeatSidebar::default(),
                         &mut targeting,
+                        &mut SeatBeacons::default(),
                         &mut SeatCamera::default(),
                         &mut SeatInputModes::default(),
                         &mut FormationLocks::default(),
@@ -4739,6 +4782,7 @@ mod tests {
             &PlanReservation::default(),
             &mut SeatSidebar::default(),
             &mut SeatTargeting::default(),
+            &mut SeatBeacons::default(),
             &mut vera20k_core::sim::seat_camera::SeatCamera::default(),
             input_modes,
             locks,
@@ -5109,6 +5153,56 @@ mod tests {
                     .selection
                     .is_selected(),
                 "the sim's selected byte follows the same order"
+            );
+        });
+    }
+
+    /// `raw_affects_selection`'s replacement is a box Select, whose
+    /// Unselect_All clears the seat's beacon selection (`0x0048DCB8`), so a
+    /// later Delete key cannot reach a beacon selected before the order.
+    #[test]
+    #[ignore = "requires the retail install: set RA2_DIR to the game folder"]
+    fn raw_affects_selection_clears_the_selected_beacon() {
+        fixture::on_game_stack(|| {
+            let scenario = fixture::alamo();
+            let (house, mcv, (rx, ry)) = seat_state(&scenario);
+            let index = scenario
+                .sim()
+                .houses()
+                .index_of(house)
+                .expect("the seat's house index");
+            let mut beacons = SeatBeacons::default();
+            let slot = beacons
+                .store
+                .store(index, [128, 128, 0], None)
+                .expect("a free slot");
+            beacons.store.set_selected(index, slot);
+            check_actions_with_interface(
+                &scenario,
+                0,
+                &[OrderAction::new(1, 0).cell(rx, ry).units(&[mcv]).proto()],
+                0,
+                &[],
+                true,
+                &mut SeatSelection::default(),
+                &mut SeatControlGroups::default(),
+                &mut SeatOrderModes::default(),
+                &mut SeatPlanningMode::default(),
+                &PlanReservation::default(),
+                &mut SeatSidebar::default(),
+                &mut SeatTargeting::default(),
+                &mut beacons,
+                &mut SeatCamera::default(),
+                &mut SeatInputModes::default(),
+                &mut FormationLocks::default(),
+                &mut RadarEvents::default(),
+                SpatialCameraSetup::stock(),
+            )
+            .expect("the order is admitted");
+            assert_eq!(
+                beacons.store.selected_of(index),
+                None,
+                "the order's selection replaced the beacon's"
             );
         });
     }

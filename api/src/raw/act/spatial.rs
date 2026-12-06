@@ -19,8 +19,10 @@
 //! LOCKSTEP seat keeps its selection per seat.
 
 use vera20k_core::sim::ext_modules::client_reads;
+use vera20k_core::sim::seat_beacons::{self, BeaconRelay, PlacementFeedback};
 use vera20k_core::sim::seat_click::{self, ClickMode, ClickModifiers, ClickTarget, LeftRelease};
 use vera20k_core::sim::seat_cursor::{HoverObject, OrderMode};
+use vera20k_core::sim::seat_order_modes::BeaconModeRequest;
 use vera20k_core::sim::seat_pick::{self, SeatWorld};
 use vera20k_core::sim::seat_radar::geometry::NativeRadarSurfaceGeometry;
 use vera20k_core::sim::seat_spatial::{self, SpatialProjection};
@@ -34,6 +36,7 @@ use super::{
     seat_selection,
 };
 use crate::proto;
+use crate::raw::beacons::SeatBeacons;
 
 /// Whether `action` is spatial: it names a point of the seat's grid, so a
 /// stale `Action.camera_revision` refuses it (RFC 0002 section 11).
@@ -125,6 +128,7 @@ pub(super) fn check_select_point(
     owner: &mut SeatSelection,
     camera: &SeatCamera,
     planning: &SeatPlanningMode,
+    beacons: &mut SeatBeacons,
 ) -> Result<CheckedAction, Failure> {
     use proto::action_select_point::Mode;
     let no_mode = || {
@@ -143,6 +147,11 @@ pub(super) fn check_select_point(
     let seat_world = SeatWorld::new(sim, rules, control.clone());
     let click_order = PickFrame::of_simulation(sim, rules).order;
     let current = owner.members(sim, context.house, &control);
+    // A click over a beacon with nothing selected answers 0x3D
+    // (`0x006927C5`), whatever the held keys: the release selects the beacon.
+    if current.is_empty() && select_beacon(context, clicked_cell(context, world), owner, beacons) {
+        return Ok(no_change(action));
+    }
     let playfield = sim.playfield_bounds().is_some();
     let terrain = sim.resolved_terrain();
     let fog = sim.fog();
@@ -322,9 +331,10 @@ pub(super) fn check_select_rect(
 pub(super) struct OrderInterface<'a> {
     pub selection: &'a mut SeatSelection,
     pub camera: &'a SeatCamera,
-    pub order_modes: &'a SeatOrderModes,
+    pub order_modes: &'a mut SeatOrderModes,
     pub sidebar: &'a mut SeatSidebar,
     pub targeting: &'a mut SeatTargeting,
+    pub beacons: &'a mut SeatBeacons,
     pub input_modes: &'a SeatInputModes,
     pub planning: &'a SeatPlanningMode,
     pub plan_reservation: &'a mut PlanReservation,
@@ -376,9 +386,8 @@ pub(super) fn check_spatial_order(
     }
     // The release's remaining earlier arms take the click before the context
     // order: a repair, sell or on-line mode, VERA's ferry and guard-zone
-    // clicks, a Planning Mode node and an empty selection's beacon. They are
-    // later spatial actions, so the click is refused rather than resolved as
-    // an ordinary one.
+    // clicks and a Planning Mode node are later spatial actions, so the click
+    // is refused rather than resolved as an ordinary one.
     let armed = if seat.order_modes.repair() || seat.order_modes.sell() || seat.order_modes.power()
     {
         Some("the repair, sell or on-line mode click is a later spatial action")
@@ -386,8 +395,6 @@ pub(super) fn check_spatial_order(
         Some("the ferry and guard-zone clicks are a later spatial action")
     } else if seat.planning.active() {
         Some("Planning Mode's node click is a later spatial action")
-    } else if seat.order_modes.beacon() && current.is_empty() {
-        Some("the beacon click is a later spatial action")
     } else {
         None
     };
@@ -399,6 +406,17 @@ pub(super) fn check_spatial_order(
     }
     let world = screen_world_point(context, seat.camera, order.point.as_ref())?;
     let cell = clicked_cell(context, world);
+    // With nothing selected DetermineAction answers 0x3C in beacon mode
+    // (`0x006929AF`), else 0x3D over a beacon (`0x006927BC..0x006927C5`).
+    if current.is_empty() {
+        if seat.order_modes.beacon() {
+            place_beacon(context, cell, seat.order_modes, seat.beacons);
+            return Ok(no_change(action));
+        }
+        if select_beacon(context, cell, seat.selection, seat.beacons) {
+            return Ok(no_change(action));
+        }
+    }
     let keys = order.modifiers.as_ref();
     let modifiers = ClickModifiers {
         ctrl: keys.is_some_and(|keys| keys.ctrl),
@@ -762,6 +780,61 @@ fn minimap_order_refusal() -> Failure {
     )
 }
 
+/// BandBox_LeftUp's action 0x3C (`0x004AC033..0x004AC0B9`): PlaceBeacon for
+/// the seat's house at the clicked Cell unless it is out (`[0x00A8B538]`),
+/// then the beacon mode is left whatever happened. The seat's own placement
+/// is queued for the other seats (record `0x20`).
+fn place_beacon(
+    context: &Context<'_>,
+    cell: (u16, u16),
+    order_modes: &mut SeatOrderModes,
+    beacons: &mut SeatBeacons,
+) {
+    let sim = context.sim;
+    let defeated = sim
+        .houses()
+        .get(&context.house)
+        .is_none_or(|house| house.is_defeated());
+    if !defeated
+        && let Some(index) = sim.houses().index_of(context.house)
+        && let Some(placement) = beacons.store.place(
+            sim,
+            Some(context.house),
+            crate::raw::beacons::network(sim),
+            index,
+            seat_beacons::cell_coord(sim, cell),
+            None,
+        )
+        && placement.feedback == PlacementFeedback::Local
+    {
+        beacons.outbox.push(BeaconRelay::Placed {
+            house: placement.house,
+            slot: placement.slot,
+            coord: placement.coord,
+        });
+    }
+    // The click's arm already passed a pending placement (`+0x11A8`).
+    order_modes.set_beacon_mode(BeaconModeRequest::Off, false, false);
+}
+
+/// BandBox_LeftUp's action 0x3D (`0x004ABE88..0x004ABED7`): `SelectBeacon
+/// 0x00430F70` at the clicked Cell. Its Unselect_All empties the seat's
+/// (already empty) selection; returns whether a beacon was there.
+fn select_beacon(
+    context: &Context<'_>,
+    cell: (u16, u16),
+    selection: &mut SeatSelection,
+    beacons: &mut SeatBeacons,
+) -> bool {
+    let selected = beacons
+        .store
+        .select_at(seat_beacons::cell_coord(context.sim, cell));
+    if selected {
+        selection.replace(std::iter::empty());
+    }
+    selected
+}
+
 /// An admitted action that changed nothing, as the click it stands for.
 fn no_change(action: &proto::Action) -> CheckedAction {
     CheckedAction {
@@ -1058,6 +1131,7 @@ mod tests {
                     &PlanReservation::default(),
                     &mut sidebar.clone(),
                     &mut targeting,
+                    &mut SeatBeacons::default(),
                     &mut camera.clone(),
                     &mut SeatInputModes::default(),
                     &mut FormationLocks::default(),
@@ -1149,6 +1223,7 @@ mod tests {
                     &PlanReservation::default(),
                     &mut SeatSidebar::default(),
                     targeting,
+                    &mut SeatBeacons::default(),
                     camera,
                     &mut SeatInputModes::default(),
                     &mut FormationLocks::default(),

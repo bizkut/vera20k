@@ -11,6 +11,7 @@
 //! (`0x004ABE88..0x004ABED7`). Right-click (`DisplayClass::RightUp
 //! 0x004AAE47`) and the team keys (`0x00731205`, `0x007313DE`, `0x007314FD`)
 //! turn the mode off. The beacons themselves belong to
+//! [`crate::sim::seat_beacons`], presented by
 //! [`crate::app::match_runtime::beacons`].
 //!
 //! RESIDUAL: DetermineAction answers 0x3D only when the hovered object
@@ -25,8 +26,7 @@
 use crate::app::PlatformState;
 use crate::app::diagnostics::state::DiagnosticsState;
 use crate::app::frontend::state::FrontendState;
-use crate::app::match_runtime::beacons::{self, BeaconTarget};
-use crate::app::match_runtime::sim_host::SimHost;
+use crate::app::match_runtime::beacons;
 use crate::app::match_runtime::state::MatchState;
 use crate::app::persistence::PersistenceState;
 use crate::app::presentation::state::MatchPresentationState;
@@ -140,19 +140,12 @@ pub(crate) fn mode_active(presentation: &MatchPresentationState) -> bool {
     presentation.sidebar_gadget_state.place_beacon_mode_on
 }
 
-/// The coordinate both clicks and DetermineAction build from the Cell: its
-/// centre and level (`Level * 104`, `0x004AC05A..0x004AC09A`).
-fn cell_coord(sim_runtime: &SimHost, cell: (u16, u16)) -> [i32; 3] {
-    let level = sim_runtime
-        .runtime()
-        .and_then(|runtime| runtime.simulation.resolved_terrain())
-        .and_then(|terrain| terrain.cell(cell.0, cell.1))
-        .map_or(0, |cell| i32::from(cell.level as i8));
-    [
-        i32::from(cell.0 as i16) * 256 + 128,
-        i32::from(cell.1 as i16) * 256 + 128,
-        level * crate::util::lepton::GROUND_LEVEL_HEIGHT_LEPTONS,
-    ]
+/// The clicked Cell's beacon coordinate
+/// ([`crate::sim::seat_beacons::cell_coord`]).
+fn cell_coord(match_state: &MatchState, cell: (u16, u16)) -> [i32; 3] {
+    match_state.sim_runtime.runtime().map_or([0; 3], |runtime| {
+        crate::sim::seat_beacons::cell_coord(&runtime.simulation, cell)
+    })
 }
 
 /// DetermineAction's 0x3D test (`0x00431090` at `0x006927BC`).
@@ -160,7 +153,7 @@ pub(crate) fn beacon_at_cell(match_state: &MatchState, cell: (u16, u16)) -> bool
     match_state
         .match_presentation
         .beacons
-        .find_at(cell_coord(&match_state.sim_runtime, cell))
+        .find_at(cell_coord(match_state, cell))
         .is_some()
 }
 
@@ -182,7 +175,7 @@ pub(crate) fn place_at_cell(
         .runtime()
         .is_none_or(|runtime| runtime.simulation.local_player_defeated());
     if !defeated && let Some(house) = beacons::local_house_index(&match_state.sim_runtime) {
-        let coord = cell_coord(&match_state.sim_runtime, cell);
+        let coord = cell_coord(match_state, cell);
         beacons::place_beacon(
             platform,
             renderer,
@@ -222,8 +215,13 @@ pub(crate) fn select_at_cell(
     persistence: &PersistenceState,
     cell: (u16, u16),
 ) {
-    let coord = cell_coord(&match_state.sim_runtime, cell);
-    if let Some((house, slot)) = match_state.match_presentation.beacons.find_at(coord) {
+    let coord = cell_coord(match_state, cell);
+    if match_state
+        .match_presentation
+        .beacons
+        .find_at(coord)
+        .is_some()
+    {
         crate::app::input::dispatch::unselect_all(
             platform,
             renderer,
@@ -234,17 +232,17 @@ pub(crate) fn select_at_cell(
             sfx_player,
             persistence,
         );
-        match_state
-            .match_presentation
-            .beacons
-            .set_selected(house, slot);
+        match_state.match_presentation.beacons.select_at(coord);
     }
 }
 
 /// `DeleteCommand 0x00731A10`'s beacon arm: with no planning node to delete,
 /// `DeleteBeacon(-1, -1)` (`0x00731A24`).
 pub(crate) fn delete_selected(match_state: &mut MatchState) {
-    beacons::delete_beacon(match_state, BeaconTarget::Selected);
+    beacons::delete_beacon(
+        match_state,
+        crate::sim::seat_beacons::BeaconTarget::Selected,
+    );
 }
 
 #[cfg(all(test, tests_app_input_a_c))]

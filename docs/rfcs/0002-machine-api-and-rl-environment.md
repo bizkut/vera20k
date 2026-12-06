@@ -2,7 +2,7 @@
 
 | | |
 | --- | --- |
-| RFC version | 0.25.0 |
+| RFC version | 0.26.0 |
 | Status | Draft. Phases 1 to 3 are implemented as protocol 0.3 (one seat against computers, raw interface, the `pyvera` environment and the mini-games: [protocol](../api/protocol.md), [environment](../api/environment.md), [mini-games](../api/mini_games.md)); each phase's residuals are listed below its as-built section ([2](#phase-2-as-built), [3](#phase-3-as-built)). Phase 4's replay, exchange, observers, chat, interface track and mod launches are built ([as built so far](#phase-4-as-built-so-far)); the LAN comparison is recorded below. The phase 0 budget targets remain to be measured when asked for. |
 | Created | 2026-11-30 |
 | APIs | `vera:api@0.16` (preview) |
@@ -1972,11 +1972,49 @@ hears CannotDeployHere); an API seat's +0x1181 is its shroud at the clicked orig
 resting at the point latches; an API seat's paid-ticket cancellation rides beside its actions,
 untracked like an interface `Select`, and is sealed at its next step. Residuals: the minimap's placement and
 superweapon releases wait for the radar's keep table and pick (the radar placement's visibility
-is the last tactical latch, which a headless seat lacks); beacons (store, routing, observation,
-alert, the Delete key's beacon arm) are the next chain; the repair, sell and on-line clicks,
+is the last tactical latch, which a headless seat lacks); beacons are the next chain (below); the
+repair, sell and on-line clicks,
 ferry, guard-zone and formation-line clicks remain chain 4c; FireTacticalSW is a Phobos residual
 (above). The PowersUpBuilding proximity arm (`0x004ABA64..0x004ABA9D`) stays dormant as in the
 client.
+
+### Phase 6, beacons as built (protocol 0.22)
+
+The multiplayer beacons moved to one core owner, `sim::seat_beacons`: `BeaconManagerClass`
+(`0x0089C3B0`) with its records, `PlaceBeacon 0x00430BA0` (slot, registry bound and the
+presentation gate `0x00430CD4..0x00430CF3`), `CanPlaceBeacon 0x00430F30`, `DeleteBeacon
+0x004311C0` (the search, the hide of another house's beacon, the record it sends),
+`DeleteAllBeacons 0x00431410`, the shared search `0x00431090`, `SelectBeacon 0x00430F70`,
+`EditBeaconMessage`'s record half `0x00431450`, `BeaconClass::VisibleToPlayer 0x004308B0` and the
+clicked Cell's coordinate (`0x004AC05A..0x004AC09A`), out of `app/match_runtime/beacons.rs` and
+`app/input/beacon.rs`. The windowed client keeps the transport (records `0x20`/`0x21`/`0x22`,
+byte-identical), the help lines, the EVA lines, the placement sound, its minimap's radar
+admission, the label editor and the draw; it holds one manager and calls the owner. Each API
+seat holds its own manager in its book, as each client does. A seat's actions write its manager
+in the batch draft and queue its records; once the batch is admitted the session hands them to
+the other seats' managers as received records (`0x0048D798..0x0048D7EF`), with each receiver's
+own radar event `0xB` and alert. The seat's selection owner records each Unselect_All, whose
+tail clears the beacon selection (`0x0048DCB8`). A defeated seat deletes its own beacons by slot
+and leaves the mode (`MPlayer_Defeated 0x004FC1BD..0x004FC1FA`).
+
+Protocol 0.22: the release's beacon arms (`spatial_order` with nothing selected: 0x3C places in
+beacon mode, `0x004AC033..0x004AC0B9`, else 0x3D selects, `0x006927B4..0x006927C5`,
+`0x004ABE88..0x004ABED7`), the same select on `select_point`, the Delete key's beacon arm
+(`0x00731A10`, `0x00731A24`), the mode entry's `CanPlaceBeacon`, `ALERT_KIND_BEACON` and
+`ObservationRaw.beacons` (`BeaconMarker`, only through `VisibleToPlayer` for the seat). Beacons
+stay out of band: no command, frame, hash or replay; an offline match has none, as the key is
+refused there. The network protocol is unchanged: the client's records keep their bytes, and an
+API seat's records travel inside the server.
+
+Ambiguities resolved here: a seat's own placement is reported as `ALERT_KIND_BEACON` with
+`EVA_BeaconPlaced` (the client speaks it and posts help lines a seat cannot read); the records go
+to the other seats when the batch is admitted, the moment the client sends them, not at a frame.
+Residuals: the beacon's label (`ActionBeaconText`, `EditBeaconMessage` and record `0x22`) is not
+offered; the minimap's beacon release waits for the radar pick (as the other minimap releases);
+DetermineAction's 0x3D owner/cloak and type `+0xC9A` gates (`0x00692677..0x006926D9`) are not
+applied, as in the windowed client (a beacon over a cloaked enemy is selected rather than
+nothing); the search compares the exact squared distance with 128² where the game truncates
+`Sqrt_Approx`, which can differ only at the 128-lepton edge.
 
 ## Risks
 
@@ -2021,6 +2059,7 @@ client.
 
 | Version | Date | Change |
 | --- | --- | --- |
+| 0.26.0 | 2026-12-06 | Phase 6 beacons (protocol 0.22). `BeaconManagerClass` and its placement, delete, select and visibility owners moved to `sim::seat_beacons` for the client and every seat; one manager per seat, records relayed between seats as received records; the release's beacon arms, the Delete key's beacon arm, `ALERT_KIND_BEACON` and `ObservationRaw.beacons`. Out of band; the client's records are unchanged. Residuals: the beacon label, the minimap beacon release. |
 | 0.25.0 | 2026-12-06 | Phase 6, chain 4b: building placement and superweapon targeting (protocol 0.21). The armed pointer and placement transaction moved to `sim::seat_targeting` for the client and every seat; `PlaceBuilding`, `SuperWeaponTarget`, `RightClick`, `ObservationUI.targeting`; `Order` routes to the armed mode; raw row 12 takes the client's local refusal; the placement preview takes its viewer (finding 12). FireTacticalSW recorded as a Phobos residual: the Phobos superweapon sidebar is in no build. Residuals: minimap forms, beacons (next chain), chain 4c clicks. |
 | 0.24.0 | 2026-12-06 | Phase 6, chain 4a: the screen spatial actions (protocol 0.20). `SelectPoint`, `SelectRect`, `Order` and `UnitCommand` at a `SpatialPoint` through the seat's pick and the client's own release owners, `CameraMove{minimap_point, screen_point}`, and `ACTION_RESULT_STALE_CAMERA` for a stale stamp. The click-cell resolution has one owner (`seat_pick::world_point_to_cell`) and the headless band preflight registers live buildings in bulk. Residuals: the minimap order forms (radar object pick and keep table), and the mode clicks of chains 4b and 4c. |
 | 0.23.0 | 2026-12-06 | Phase 6, chain 3: the screen object layers (protocol 0.19). `SpatialScreenLayers` gains ground, bridge-deck and air `SpatialObjectBundle`s drawn from exactly the seat's raw units by their display layer (`Simulation::entity_display_layer`), anchored where the pick tests them (`SpatialProjection::screen_world_point_bin`), nearest by the pick's integer score (`seat_pick::pick_distance`) with ties to the lower tag, and building foundations in the bins no anchor won. Residuals: `cargo_ratio`, `storage_ratio`, `placeholder` and enemy cloaked objects. |

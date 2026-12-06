@@ -366,6 +366,30 @@ pub struct ObservationRaw {
     /// reader, an observer and a replay, whose per-seat groups are not recorded.
     #[prost(message, repeated, tag = "9")]
     pub control_groups: ::prost::alloc::vec::Vec<ControlGroup>,
+    /// The multiplayer beacons the seat sees (protocol 0.22): its own beacon
+    /// store's records that `BeaconClass::VisibleToPlayer 0x004308B0` passes
+    /// for the seat (active, its house and the beacon's allied both ways, the
+    /// beacon's house not defeated), House-major. Empty for a whole-map
+    /// reader, an observer and a replay, which hold no beacon store.
+    #[prost(message, repeated, tag = "10")]
+    pub beacons: ::prost::alloc::vec::Vec<BeaconMarker>,
+}
+/// One multiplayer beacon (`BeaconClass`, three per house).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct BeaconMarker {
+    /// The beacon's house.
+    #[prost(uint32, tag = "1")]
+    pub player_id: u32,
+    /// Its slot, 0..2, in the house's row.
+    #[prost(uint32, tag = "2")]
+    pub slot: u32,
+    /// The cell it marks.
+    #[prost(message, optional, tag = "3")]
+    pub cell: ::core::option::Option<CellPoint>,
+    /// Selected by this seat (`SelectBeacon 0x00430F70`): the Delete key's
+    /// beacon.
+    #[prost(bool, tag = "4")]
+    pub selected: bool,
 }
 /// One of a seat's control-group slots. The windowed game and an API seat keep
 /// them per player; the simulation's local group slot is not read here.
@@ -1114,9 +1138,9 @@ pub struct ActionTaunt {
     pub number: u32,
 }
 /// Delete (`DeleteCommand731A10`): the seat's retained highlight in Planning
-/// Mode, else the selected beacon. The API seat has no beacon store yet, so
-/// only the highlighted plan node is deleted here; the beacon half comes with
-/// the beacon chain.
+/// Mode, else its selected beacon (`DeleteBeacon(-1, -1)` at `0x00731A24`,
+/// protocol 0.22): the seat's own is removed from every seat's beacon manager,
+/// another house's is hidden from this seat only.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ActionDeleteMarked {}
 /// Phobos' FireTacticalSW1..10: press entry `index` (0..9) of the Phobos
@@ -1167,7 +1191,8 @@ pub mod action_camera_move {
 /// release (`DisplayClass::BandBox_LeftUp @ 0x004AB9B0`) at a screen point,
 /// through the seat's own pick (`Tactical::PickObjectAtScreenPoint
 /// @ 0x006DA380`), so it never picks what the seat cannot see. It selects
-/// only: the release's context order is `ActionSpatialOrder`.
+/// only: the release's context order is `ActionSpatialOrder`. With nothing
+/// selected, a click over a beacon selects the beacon (0x3D; protocol 0.22).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ActionSelectPoint {
     #[prost(message, optional, tag = "1")]
@@ -1258,9 +1283,11 @@ pub struct ActionSelectRect {
 /// the selection answers (move, attack, enter, capture, harvest, deploy, guard
 /// or nothing), and, when the action is Select, the release's selection arm.
 /// The chords are the game's: Ctrl force fire, Alt force move, Ctrl+Alt
-/// guard area, Ctrl+Shift attack move. The repair, sell and on-line clicks,
-/// ferry and guard-zone clicks, Planning Mode's node click and beacon clicks
-/// answer NOT_SUPPORTED until their chains. `on_minimap` (the radar's order
+/// guard area, Ctrl+Shift attack move. With nothing selected, the beacon mode
+/// places the seat's beacon at the clicked cell and leaves the mode (0x3C),
+/// else a click over a beacon selects it (0x3D; protocol 0.22). The repair,
+/// sell and on-line clicks, ferry and guard-zone clicks and Planning Mode's
+/// node click answer NOT_SUPPORTED until their chains. `on_minimap` (the radar's order
 /// click) is refused NOT_SUPPORTED until the radar's object pick reaches the
 /// seat.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
@@ -1479,9 +1506,9 @@ pub mod action_selection {
 /// replay nor the state hash. The transition is the game's own Display setter
 /// (`SetRepairMode 0x004AC8C0`, `SetSellMode 0x004AC660`,
 /// `SetTogglePowerMode 0x004AC820`), so a toggle means what the key means.
-/// Beacon placement is a later spatial action (the beacon store is the
-/// client's out-of-band owner); building placement and superweapon targeting
-/// are `ActionPlaceBuilding` and `ActionSuperWeaponTarget`. A pending
+/// A beacon is placed by `ActionSpatialOrder` in beacon mode; building
+/// placement and superweapon targeting are `ActionPlaceBuilding` and
+/// `ActionSuperWeaponTarget`. A pending
 /// placement refuses the Repair, Sell, on-line and beacon transitions.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ActionToggleMode {
@@ -1516,8 +1543,8 @@ pub mod action_toggle_mode {
         Planning = 4,
         /// The PlaceBeacon key's placement-mode transition
         /// (`Enter_Beacon_Placement_Mode 0x00731A30`, refused once the seat's
-        /// house is out). The beacon's cell is the beacon chain's spatial action;
-        /// the API seat has no selected-beacon store yet.
+        /// house is out); entry needs a free slot in the seat's own beacon manager
+        /// (`CanPlaceBeacon 0x00430F30`). The beacon's cell is `ActionSpatialOrder`'s.
         Beacon = 5,
     }
     impl Mode {
@@ -2537,6 +2564,11 @@ pub enum AlertKind {
     Timer = 22,
     /// Another EVA announcement; `eva` names it.
     Other = 23,
+    /// A multiplayer beacon (protocol 0.22): the seat's own placement
+    /// (`EVA_BeaconPlaced`), or an allied seat's it may see, which raises radar
+    /// event 0xB at `cell` (`EVA_BeaconDetected`). `player_id` is the beacon's
+    /// house.
+    Beacon = 24,
 }
 impl AlertKind {
     /// String value of the enum field names used in the ProtoBuf definition.
@@ -2569,6 +2601,7 @@ impl AlertKind {
             Self::TriggerText => "ALERT_KIND_TRIGGER_TEXT",
             Self::Timer => "ALERT_KIND_TIMER",
             Self::Other => "ALERT_KIND_OTHER",
+            Self::Beacon => "ALERT_KIND_BEACON",
         }
     }
     /// Creates an enum from field names used in the ProtoBuf definition.
@@ -2598,6 +2631,7 @@ impl AlertKind {
             "ALERT_KIND_TRIGGER_TEXT" => Some(Self::TriggerText),
             "ALERT_KIND_TIMER" => Some(Self::Timer),
             "ALERT_KIND_OTHER" => Some(Self::Other),
+            "ALERT_KIND_BEACON" => Some(Self::Beacon),
             _ => None,
         }
     }
