@@ -3579,6 +3579,8 @@ impl Game {
                 setup,
                 armed,
                 &raw_data.effects,
+                seat.book.selection.ordered(),
+                &raw_data.units,
             );
             Some(proto::SpatialObservation {
                 screen: Some(screen),

@@ -191,6 +191,46 @@ message SpatialObservation {
   SpatialScreenLayers screen = 1;
 }
 
+// One bundle of screen object layers (RFC 0002 section 11): the seat's raw
+// units (`ObservationRaw.units`) that are drawn on one surface, ground,
+// bridge deck or air, each at its screen anchor. A bin shows the object the
+// pick scores nearest its sample point, ties to the lower tag; a ground bin
+// no anchor fell in shows the readable building whose foundation holds its
+// sampled cell. Every value is the raw unit's own gated field: 0 is none or
+// not readable.
+message SpatialObjectBundle {
+  // 32 bits: the type's rules handle + 1, the `UnitTypeData` entry whose
+  // name is the raw unit's `unit_type` (a disguise's worn type).
+  ImageData unit_type = 1;
+  // 8 bits: the owner's house index + 1 (a disguise's worn house).
+  ImageData player_id = 2;
+  // 8 bits: `Alliance`.
+  ImageData player_relative = 3;
+  // 8 bits: `UnitCategory`.
+  ImageData unit_category = 4;
+  // 32 bits: current health.
+  ImageData unit_hit_points = 5;
+  // 8 bits: health as a percentage of strength, 0 to 100.
+  ImageData unit_hit_points_ratio = 6;
+  // 8 bits, own objects: 1 rookie, 2 veteran, 3 elite.
+  ImageData rank = 7;
+  // 8 bits, own objects: 1 iron curtain, 2 EMP, 3 berserk (the first that
+  // holds).
+  ImageData timed_state = 8;
+  // 8 bits: 1 in the seat's selection.
+  ImageData selected = 9;
+  // 8 bits, own objects: 1 cloaked.
+  ImageData cloaked = 10;
+  // 8 bits: the anchors in the bin, saturating at 255.
+  ImageData unit_density = 11;
+  // Ground bundle only. 8 bits, own buildings: build-up, 0 to 100.
+  ImageData build_progress = 12;
+  // Ground bundle only. 8 bits, buildings: 1 in the working animation.
+  ImageData active = 13;
+  // Ground bundle only. 8 bits, own buildings: 1 on-line.
+  ImageData powered = 14;
+}
+
 // The screen terrain layers. All values come through the seat's read gate
 // (RFC 0002 section 6). `height_map`, `land_type` and `buildable` are the
 // live public grid anywhere (their `StartRaw` counterparts are frame 0);
@@ -227,6 +267,12 @@ message SpatialScreenLayers {
   // not in sight, 1 the building's foundation top left may stand here
   // (`Placeable`), 2 blocked.
   ImageData placement = 10;
+  // The seat's objects on the ground.
+  SpatialObjectBundle ground_objects = 11;
+  // The seat's objects on a bridge deck.
+  SpatialObjectBundle bridge_objects = 12;
+  // The seat's objects in the air.
+  SpatialObjectBundle air_objects = 13;
 }
 
 message ObservationRaw {

@@ -83,6 +83,65 @@ fn screen_bins_tile_the_viewport_half_open_and_sample_their_centres() {
     assert_eq!(projection.screen_bin_sample(0, 3), None);
 }
 
+/// A world point falls in the half-open bin whose edges `screen_bin_rect`
+/// reports: an edge belongs to the bin that starts there, every interior
+/// point to its own bin, and nothing outside the viewport has a bin.
+#[test]
+fn a_world_point_falls_in_the_half_open_bin_that_holds_it() {
+    let mut camera = SeatCamera::default();
+    camera.set_position((1000.0, 500.0));
+    let (ox, oy) = camera.world_origin();
+    let projection = projection((3, 7), DEFAULT_TACTICAL_SIZE, &camera);
+    let (vw, vh) = DEFAULT_TACTICAL_SIZE;
+    for i in 0..7 {
+        for j in 0..3 {
+            let edge = |index: u32, extent: u32, resolution: u32| {
+                f64::from(index) * f64::from(extent) / f64::from(resolution)
+            };
+            let (x0, y0) = (edge(j, vw, 3), edge(i, vh, 7));
+            let (x1, y1) = (edge(j + 1, vw, 3), edge(i + 1, vh, 7));
+            let world = |x: f64, y: f64| ((f64::from(ox) + x) as f32, (f64::from(oy) + y) as f32);
+            let (x, y) = world((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+            assert_eq!(projection.screen_world_point_bin(x, y), Some((i, j)));
+        }
+    }
+    // On an exact edge (856 / 4 = 214): the bin that starts there.
+    let quarters = super::SpatialProjection::new(
+        SpatialCameraSetup::new((4, 1), DEFAULT_MINIMAP_SIZE, DEFAULT_TACTICAL_SIZE).unwrap(),
+        &camera,
+    );
+    assert_eq!((ox + 214.0) - ox, 214.0, "an exactly representable edge");
+    assert_eq!(
+        quarters.screen_world_point_bin(ox + 214.0, oy),
+        Some((0, 1))
+    );
+    assert_eq!(
+        quarters.screen_world_point_bin(ox + 213.75, oy),
+        Some((0, 0))
+    );
+    // Outside the viewport: left/top of the origin, and its far edges.
+    assert_eq!(projection.screen_world_point_bin(ox - 0.5, oy), None);
+    assert_eq!(projection.screen_world_point_bin(ox, oy - 0.5), None);
+    assert_eq!(projection.screen_world_point_bin(ox + vw as f32, oy), None);
+    assert_eq!(projection.screen_world_point_bin(ox, oy + vh as f32), None);
+    assert_eq!(
+        projection.screen_world_point_bin(ox + vw as f32 - 0.5, oy + vh as f32 - 0.5),
+        Some((6, 2))
+    );
+    // The edges decide, not one division's estimate: 5·100/19 estimates bin
+    // 4 at its own edge, and just below 100/7 estimates bin 1.
+    let edge = 5.0 * 100.0 / 19.0;
+    assert_eq!(
+        (edge * 19.0 / 100.0_f64).floor(),
+        4.0,
+        "the estimate is off"
+    );
+    assert_eq!(bin_index(edge, 100, 19), Some(5));
+    let below = (100.0_f64 / 7.0).next_down();
+    assert_eq!((below * 7.0 / 100.0).floor(), 1.0, "the estimate is off");
+    assert_eq!(bin_index(below, 100, 7), Some(0));
+}
+
 /// A synthetic 33 × 33 map with one flat vehicle type, a local house and one
 /// spawned tank at cell (10, 5); no retail assets.
 fn unit_fixture() -> (Simulation, crate::rules::ruleset::RuleSet, InternedId) {
