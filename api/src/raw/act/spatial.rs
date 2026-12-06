@@ -18,15 +18,23 @@
 //! other action; an OFFLINE seat commits the client's `Command::Select`, a
 //! LOCKSTEP seat keeps its selection per seat.
 
+use vera20k_core::sim::command::Command;
 use vera20k_core::sim::ext_modules::client_reads;
 use vera20k_core::sim::seat_beacons::{self, BeaconRelay, PlacementFeedback};
 use vera20k_core::sim::seat_click::{self, ClickMode, ClickModifiers, ClickTarget, LeftRelease};
 use vera20k_core::sim::seat_cursor::{HoverObject, OrderMode};
+use vera20k_core::sim::seat_formation_line::{
+    FormationPath, LeftPress, LeftPressState, formation_line_orders, left_press,
+};
+use vera20k_core::sim::seat_mode_click;
 use vera20k_core::sim::seat_order_modes::BeaconModeRequest;
 use vera20k_core::sim::seat_pick::{self, SeatWorld};
+use vera20k_core::sim::seat_planning;
 use vera20k_core::sim::seat_radar::geometry::NativeRadarSurfaceGeometry;
 use vera20k_core::sim::seat_spatial::{self, SpatialProjection};
-use vera20k_core::sim::seat_targeting::{self, PlaceAction, PlacementClick, SeatTargeting};
+use vera20k_core::sim::seat_targeting::{
+    self, PlaceAction, PlacementClick, SeatTargeting, TacticalPointerMode,
+};
 use vera20k_core::sim::world::ControlProjection;
 
 use super::{
@@ -49,7 +57,8 @@ pub(super) fn is_spatial(action: &proto::action::Action) -> bool {
         | Action::SpatialOrder(_)
         | Action::UnitCommand(_)
         | Action::PlaceBuilding(_)
-        | Action::SuperWeaponTarget(_) => true,
+        | Action::SuperWeaponTarget(_)
+        | Action::FormationLine(_) => true,
         Action::CameraMove(move_) => matches!(
             move_.target,
             Some(Target::MinimapPoint(_) | Target::ScreenPoint(_))
@@ -336,7 +345,7 @@ pub(super) struct OrderInterface<'a> {
     pub targeting: &'a mut SeatTargeting,
     pub beacons: &'a mut SeatBeacons,
     pub input_modes: &'a SeatInputModes,
-    pub planning: &'a SeatPlanningMode,
+    pub planning: &'a mut SeatPlanningMode,
     pub plan_reservation: &'a mut PlanReservation,
     pub formation_locks: &'a FormationLocks,
 }
@@ -345,9 +354,11 @@ pub(super) struct OrderInterface<'a> {
 /// (`DisplayClass::BandBox_LeftUp @ 0x004AB9B0`, the windowed client's
 /// `left_up_branches` and `tactical_left_up`): an armed building's placement
 /// whatever the selection (`0x004ABA16`), the selected Super's SPECIAL_PLACE
-/// with nothing selected (`0x00692610..0x00692673`), else the context
-/// dispatch for the seat's selection and, where DetermineAction answers Select
-/// or leaves the click to selection, the release's click selection.
+/// with nothing selected (`0x00692610..0x00692673`), the Repair, Sell or
+/// Power mode's click, Planning Mode's node click, the beacon arms, else the
+/// context dispatch for the seat's selection and, where DetermineAction
+/// answers Select or leaves the click to selection, the release's click
+/// selection.
 pub(super) fn check_spatial_order(
     context: &Context<'_>,
     action: &proto::Action,
@@ -357,6 +368,55 @@ pub(super) fn check_spatial_order(
     if order.on_minimap {
         return Err(minimap_order_refusal());
     }
+    // In Planning Mode PlanMgr's press (`0x0063A5A0`, run before the press
+    // takes the capture at `0x00693187`) may refuse it: the press arms
+    // nothing and its release finds no capture (`0x00693232`), so the click
+    // does nothing.
+    let world = screen_world_point(context, seat.camera, order.point.as_ref())?;
+    if planning_press(context, seat.selection, seat.planning, world)?.0 {
+        return Ok(no_change(action));
+    }
+    left_release(context, action, order, seat)
+}
+
+/// PlanMgr's press at `world` in Planning Mode: whether it refuses the press
+/// (`0x0063A5A0`) and whether it lands on the hover node (`AC4CCC`,
+/// `0x0063A736`). Both are false outside Planning Mode.
+fn planning_press(
+    context: &Context<'_>,
+    selection: &SeatSelection,
+    planning: &SeatPlanningMode,
+    world: (f32, f32),
+) -> Result<(bool, bool), Failure> {
+    if !planning.active() {
+        return Ok((false, false));
+    }
+    let control = seat_control(context)?;
+    let sim = context.sim;
+    let selected = seat_planning::planning_actors(
+        sim,
+        &control,
+        selection.members(sim, context.house, &control),
+    );
+    let point = planning_point(world);
+    if sim.planning_press_refusal(&selected, point).is_some() {
+        return Ok((true, false));
+    }
+    let on_node = sim
+        .planning_input_node_at_screen(context.house, None, point)
+        .and_then(|_| sim.planning_hover_node(context.house, &selected, point))
+        .is_some();
+    Ok((false, on_node))
+}
+
+/// `DisplayClass::BandBox_LeftUp @ 0x004AB9B0` for a release whose press
+/// held the capture and armed no band, at `order`'s point.
+fn left_release(
+    context: &Context<'_>,
+    action: &proto::Action,
+    order: &proto::ActionSpatialOrder,
+    seat: OrderInterface<'_>,
+) -> Result<CheckedAction, Failure> {
     // A pending placement takes the clicked Cell, whatever the action
     // (`0x004ABA16..0x004ABC67`).
     if seat.targeting.armed_building_type().is_some() {
@@ -384,28 +444,66 @@ pub(super) fn check_spatial_order(
             seat.targeting,
         );
     }
-    // The release's remaining earlier arms take the click before the context
-    // order: a repair, sell or on-line mode, VERA's ferry and guard-zone
-    // clicks and a Planning Mode node are later spatial actions, so the click
-    // is refused rather than resolved as an ordinary one.
-    let armed = if seat.order_modes.repair() || seat.order_modes.sell() || seat.order_modes.power()
-    {
-        Some("the repair, sell or on-line mode click is a later spatial action")
-    } else if seat.input_modes.ferry() || seat.input_modes.guard_zone() {
-        Some("the ferry and guard-zone clicks are a later spatial action")
-    } else if seat.planning.active() {
-        Some("Planning Mode's node click is a later spatial action")
-    } else {
-        None
-    };
-    if let Some(reason) = armed {
-        return Err(failure(
-            proto::ActionResultCode::ActionResultNotSupported,
-            reason,
-        ));
-    }
     let world = screen_world_point(context, seat.camera, order.point.as_ref())?;
     let cell = clicked_cell(context, world);
+    // Repair, Sell and Power own the click (`sim::seat_mode_click`): the
+    // target is the seat's own pick, the command the release's; the mode
+    // stays armed and the selection is kept.
+    let pointer = seat
+        .targeting
+        .tactical_pointer_mode(*seat.order_modes, current.is_empty());
+    if matches!(
+        pointer,
+        TacticalPointerMode::RepairSell | TacticalPointerMode::Power
+    ) {
+        let answer = seat_mode_click::mode_click(
+            sim,
+            context.rules,
+            context.rules.overlay_registry(),
+            &control,
+            Some(context.house),
+            pointer,
+            seat.order_modes.repair(),
+            picked_object(context, world)
+                .and_then(HoverObject::techno)
+                .map(|target| target.stable_id),
+            cell,
+            false,
+        );
+        let commands: Vec<_> = answer
+            .and_then(|answer| answer.command(sim))
+            .into_iter()
+            .collect();
+        return Ok(CheckedAction {
+            action: action.clone(),
+            units: Vec::new(),
+            no_commands_ok: commands.is_empty(),
+            commands,
+            selection_command: None,
+        });
+    }
+    // VERA's ferry and guard-zone clicks take the click next; their per-frame
+    // drivers are a later chain, so the click is refused rather than
+    // resolved as an ordinary one.
+    if seat.input_modes.ferry() || seat.input_modes.guard_zone() {
+        return Err(failure(
+            proto::ActionResultCode::ActionResultNotSupported,
+            "the ferry and guard-zone clicks are a later spatial action",
+        ));
+    }
+    // PlanMgr's release (`0x0063A8E0`): the hover node takes the click.
+    if seat.planning.active()
+        && let Some(checked) = planning_node_click(
+            context,
+            action,
+            &control,
+            world,
+            seat.selection,
+            seat.planning,
+        )
+    {
+        return Ok(checked);
+    }
     // With nothing selected DetermineAction answers 0x3C in beacon mode
     // (`0x006929AF`), else 0x3D over a beacon (`0x006927BC..0x006927C5`).
     if current.is_empty() {
@@ -439,9 +537,9 @@ pub(super) fn check_spatial_order(
         ClickMode::Tactical {
             owner: context.house,
             order_mode: OrderMode::Move,
-            planning: false,
+            planning: seat.planning.active(),
             formation_locks: seat.formation_locks,
-            select_friendly_clicks: true,
+            select_friendly_clicks: !seat.planning.active(),
             full_visibility: false,
         },
     );
@@ -463,7 +561,7 @@ pub(super) fn check_spatial_order(
             action,
             current,
             resolution,
-            false,
+            seat.planning.active(),
             seat.plan_reservation,
         )?;
         // A dispatch the receivers admit no command for still consumes the
@@ -489,10 +587,16 @@ pub(super) fn check_spatial_order(
     let Some(mutation) = mutation else {
         return Ok(no_change(action));
     };
-    let commands: Vec<_> =
-        apply_selection_mutation(context, seat.selection, &control, current, &mutation, false)
-            .into_iter()
-            .collect();
+    let commands: Vec<_> = apply_selection_mutation(
+        context,
+        seat.selection,
+        &control,
+        current,
+        &mutation,
+        seat.planning.active(),
+    )
+    .into_iter()
+    .collect();
     Ok(CheckedAction {
         action: action.clone(),
         units: mutation.select,
@@ -500,6 +604,120 @@ pub(super) fn check_spatial_order(
         commands,
         selection_command: None,
     })
+}
+
+/// The most points an `ActionFormationLine` path takes.
+const MAX_FORMATION_PATH: usize = 256;
+
+/// `ActionFormationLine`: VERA's formation line drag (the windowed client's
+/// `begin_formation_line` press and its release, `sim::seat_formation_line`).
+/// Each path point is its bin's sample point, in world pixels, as the
+/// client's cursor trail is, so the client's own spacing and length rules
+/// decide. A line too short to be one, or Planning Mode, is the ordinary
+/// release at the last point.
+pub(super) fn check_formation_line(
+    context: &Context<'_>,
+    action: &proto::Action,
+    line: &proto::ActionFormationLine,
+    seat: OrderInterface<'_>,
+) -> Result<CheckedAction, Failure> {
+    if line.path.is_empty() || line.path.len() > MAX_FORMATION_PATH {
+        return Err(failure(
+            proto::ActionResultCode::ActionResultInvalidArgument,
+            format!("a formation line names 1..={MAX_FORMATION_PATH} points"),
+        ));
+    }
+    let worlds = line
+        .path
+        .iter()
+        .map(|point| screen_world_point(context, seat.camera, Some(point)))
+        .collect::<Result<Vec<_>, _>>()?;
+    let control = seat_control(context)?;
+    let sim = context.sim;
+    let current = seat.selection.members(sim, context.house, &control);
+    // The press at the path's first point decides the drag, as the
+    // client's (`sim::seat_formation_line::left_press`).
+    let (planning_refused, on_planning_node) =
+        planning_press(context, seat.selection, seat.planning, worlds[0])?;
+    let mut units = 0;
+    let press = left_press(
+        LeftPressState {
+            planning_refused,
+            on_planning_node,
+            pointer_armed: seat.targeting.mode().is_some(),
+            modes: *seat.order_modes,
+            ferry_or_guard_armed: seat.input_modes.ferry() || seat.input_modes.guard_zone(),
+            formation_key: seat.input_modes.formation_line(),
+        },
+        || {
+            units = vera20k_core::sim::seat_formation::formation_units(
+                sim,
+                &control,
+                &current,
+                vera20k_core::sim::seat_formation::standing_cell,
+                context.rules.ares(),
+            )
+            .len();
+            units
+        },
+    );
+    let release = proto::ActionSpatialOrder {
+        point: line.path.last().cloned(),
+        ..Default::default()
+    };
+    match press {
+        // The refused press arms nothing and the release finds no capture.
+        LeftPress::Refused => return Ok(no_change(action)),
+        // An armed mode or the Planning hover node keeps no drag: the release
+        // is that click at the release point.
+        LeftPress::Click => return left_release(context, action, &release, seat),
+        LeftPress::BandBox if !seat.input_modes.formation_line() => {
+            return Err(failure(
+                proto::ActionResultCode::ActionResultNotPermitted,
+                "without the Formation Line key held the drag is a band box (select_rect)",
+            ));
+        }
+        LeftPress::BandBox => {
+            return Err(failure(
+                proto::ActionResultCode::ActionResultInvalidArgument,
+                "a formation line needs two or more selected units that take a point; \
+                 the drag is a band box (select_rect)",
+            ));
+        }
+        LeftPress::FormationLine => {}
+    }
+    let mut path = FormationPath::new(worlds[0], units, line.block);
+    for &world in &worlds[1..] {
+        path.push(world);
+    }
+    if path.is_order()
+        && let Some(orders) = formation_line_orders(
+            sim,
+            context.rules,
+            &control,
+            context.house,
+            0,
+            &current,
+            &path,
+            OrderMode::Move,
+            seat.planning.active(),
+        )
+    {
+        return Ok(CheckedAction {
+            action: action.clone(),
+            units: orders.receivers,
+            commands: orders
+                .commands
+                .into_iter()
+                .map(|command| command.payload)
+                .collect(),
+            no_commands_ok: false,
+            selection_command: None,
+        });
+    }
+    // A line too short, or Planning Mode: the release at the last point,
+    // whose press was the path's first.
+    left_release(context, action, &release, seat)
 }
 
 /// `ActionUnitCommand`: one command-table row for the seat's selected units,
@@ -833,6 +1051,63 @@ fn select_beacon(
         selection.replace(std::iter::empty());
     }
     selected
+}
+
+/// The native screen point Planning Mode's node tests read: the world point
+/// under the click, floored (`input_native_screen`, the overlay's hit
+/// point). RESIDUAL: the windowed client rounds its camera before the
+/// inverse; a seat's camera sample is used as is, which can differ by a
+/// pixel at a node rectangle's edge.
+fn planning_point(world: (f32, f32)) -> [i32; 2] {
+    [world.0.floor() as i32, world.1.floor() as i32]
+}
+
+/// PlanMgr's release `0x0063A8E0`: at the hover node (`AC4CCC`,
+/// `0x00638E60`) `Planning__ConnectSelectionToNode 0x0063AD50` retains the
+/// node as the seat's highlight when nothing is selected
+/// (`0x0063AD79 -> 0x0063B02F`), else sends each selected actor's connect
+/// record; a release over a node the selection may not connect to is
+/// swallowed. `None` leaves the click to the release's later arms.
+fn planning_node_click(
+    context: &Context<'_>,
+    action: &proto::Action,
+    control: &ControlProjection<'_>,
+    world: (f32, f32),
+    selection: &SeatSelection,
+    planning: &mut SeatPlanningMode,
+) -> Option<CheckedAction> {
+    let sim = context.sim;
+    let point = planning_point(world);
+    let selected = seat_planning::planning_actors(
+        sim,
+        control,
+        selection.members(sim, context.house, control),
+    );
+    let node = sim
+        .planning_input_node_at_screen(context.house, None, point)
+        .and_then(|_| sim.planning_hover_node(context.house, &selected, point));
+    let Some(node) = node else {
+        return sim
+            .planning_release_refused(&selected, point)
+            .then(|| no_change(action));
+    };
+    if selected.is_empty() {
+        planning.retain_clicked_node(node);
+        return Some(no_change(action));
+    }
+    let commands: Vec<_> = sim
+        .planning_connect_actors(&selected)
+        .into_iter()
+        .filter_map(|actor| sim.encode_plan_connect_record_at_screen(context.house, actor, point))
+        .map(|record| Command::SynchronizedRecord { record })
+        .collect();
+    Some(CheckedAction {
+        action: action.clone(),
+        units: selected,
+        no_commands_ok: true,
+        commands,
+        selection_command: None,
+    })
 }
 
 /// An admitted action that changed nothing, as the click it stands for.

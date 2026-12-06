@@ -11,7 +11,6 @@ use crate::app::persistence::PersistenceState;
 use crate::app::process_assets::ProcessAssets;
 use crate::app::renderer_state::RendererState;
 use crate::audio::sfx::SfxPlayer;
-use crate::map::entities::EntityCategory;
 use crate::sim::command::{Command, CommandEnvelope};
 use crate::sim::intern::InternedId;
 
@@ -134,221 +133,54 @@ pub(crate) fn super_weapon_pointer_target_at_cursor_is_valid(
     )
 }
 
-// RESIDUAL (no retail map starts with a building owned by a PlayerControl
-// house other than the player's): DetermineAction's repair
-// (`0x006927EE`) and sell (`0x006929E5`) tests ask `HouseClass::IsHumanPlayer @
-// 0x0050B6F0`, which in a campaign also passes for a PlayerControl house; VERA
-// takes only the local player's own buildings.
-fn own_building_id(sim_runtime: &SimHost, stable_id: u64) -> Option<u64> {
-    let sim = sim_runtime.runtime().map(|rt| &rt.simulation)?;
-    let control = sim.control_projection();
-    let owner = control.local_command_house()?;
-    let entity = sim.entities().get(stable_id)?;
-    (entity.category() == EntityCategory::Structure
-        && control.can_manage_from(entity.owner(), owner))
-    .then_some(stable_id)
-}
-
-/// The local player's own building under the given world point when the
-/// repair cursor takes it: `DisplayClass::DetermineAction 0x006927CD..
-/// 0x0069280D` needs its owner to be the local player (`IsHumanPlayer`) and
-/// asks the building's `Can_Repair` (`production::can_repair_building`).
-/// Shared by the repair cursor feedback (`input::cursor`) and the repair
-/// click handler below so the two never disagree about the target.
-pub(crate) fn own_repairable_building_under_point(
+/// The mode click under the cursor ([`crate::sim::seat_mode_click`]): what
+/// DetermineAction answers while Repair, Sell or Power mode owns the click,
+/// for the cursor's feedback and the release alike. `pointer` is the
+/// release's [`crate::sim::seat_targeting::SeatTargeting::tactical_pointer_mode`].
+pub(crate) fn mode_click_at_cursor(
     platform: &PlatformState,
     frontend: &FrontendState,
     match_state: &MatchState,
-    world_x: f32,
-    world_y: f32,
-) -> Option<u64> {
-    own_repairable_building_id(
-        frontend,
-        match_state,
-        visible_object_under_point(platform, frontend, match_state, world_x, world_y)?,
-    )
-}
-
-fn own_repairable_building_id(
-    frontend: &FrontendState,
-    match_state: &MatchState,
-    stable_id: u64,
-) -> Option<u64> {
-    let id = own_building_id(&match_state.sim_runtime, stable_id)?;
-    let sim = &match_state.sim_runtime.runtime()?.simulation;
-    crate::sim::production::can_repair_building(
-        sim.entities(),
-        sim.interner(),
-        crate::app::state::active_rules(frontend, match_state)?,
-        id,
-    )
-    .then_some(id)
-}
-
-/// The local player's own building under the given world point when the sell
-/// cursor takes it: `DisplayClass::DetermineAction 0x006929F2` asks the
-/// building's `CanSell` (`production::can_sell_building`).
-pub(crate) fn own_sellable_building_under_point(
-    platform: &PlatformState,
-    frontend: &FrontendState,
-    match_state: &MatchState,
-    world_x: f32,
-    world_y: f32,
-) -> Option<u64> {
-    own_sellable_building_id(
-        frontend,
-        match_state,
-        visible_object_under_point(platform, frontend, match_state, world_x, world_y)?,
-    )
-}
-
-fn own_sellable_building_id(
-    frontend: &FrontendState,
-    match_state: &MatchState,
-    stable_id: u64,
-) -> Option<u64> {
-    let id = own_building_id(&match_state.sim_runtime, stable_id)?;
-    let sim = &match_state.sim_runtime.runtime()?.simulation;
-    crate::sim::production::can_sell_building(
-        sim,
-        crate::app::state::active_rules(frontend, match_state)?,
-        id,
-    )
-    .then_some(id)
-}
-
-/// The local player's own Unit or Aircraft under the given world point when
-/// the sell cursor takes it: Ares 3.0 DisplayClass_ChooseAction_CanSell
-/// (10057E70, hook 0x6929FC) answers SellUnit once `DetermineAction
-/// 0x006929F2` found the object's owner the player and its CanBeSold
-/// (`production::foot_can_be_sold`) true, while Ares plays.
-pub(crate) fn own_sellable_unit_under_point(
-    platform: &PlatformState,
-    frontend: &FrontendState,
-    match_state: &MatchState,
-    world_x: f32,
-    world_y: f32,
-) -> Option<u64> {
-    own_sellable_unit_id(
-        frontend,
-        match_state,
-        visible_object_under_point(platform, frontend, match_state, world_x, world_y)?,
-    )
-}
-
-fn own_sellable_unit_id(
-    frontend: &FrontendState,
-    match_state: &MatchState,
-    stable_id: u64,
-) -> Option<u64> {
-    let rules =
-        crate::app::state::active_rules(frontend, match_state).filter(|rules| rules.ares())?;
-    let sim = &match_state.sim_runtime.runtime()?.simulation;
-    let control = sim.control_projection();
-    let owner = control.local_command_house()?;
-    let entity = sim.entities().get(stable_id)?;
-    (control.can_manage_from(entity.owner(), owner)
-        && crate::sim::production::foot_can_be_sold(
-            sim.entities(),
-            sim.interner(),
-            sim.resolved_terrain(),
-            rules,
-            stable_id,
-        ))
-    .then_some(stable_id)
-}
-
-pub(crate) fn sell_wall_under_cursor_is_eligible(
-    platform: &PlatformState,
-    frontend: &FrontendState,
-    match_state: &MatchState,
-) -> bool {
+    pointer: crate::sim::seat_targeting::TacticalPointerMode<'_>,
+) -> Option<crate::sim::seat_mode_click::ModeClick> {
+    let runtime = match_state.sim_runtime.runtime()?;
+    let sim = &runtime.simulation;
+    let rules = crate::app::state::active_rules(frontend, match_state)?;
+    let overlays = crate::app::state::active_overlay_registry(frontend, match_state)?;
     let (world_x, world_y) = crate::app::match_runtime::sim_tick::screen_point_to_world(
         &match_state.input,
         match_state.input.cursor_x,
         match_state.input.cursor_y,
     );
-    if visible_object_under_point(platform, frontend, match_state, world_x, world_y).is_some() {
-        return false;
-    }
-    let (rx, ry) = crate::app::match_runtime::sim_tick::screen_point_to_world_cell(
+    let cell = crate::app::match_runtime::sim_tick::screen_point_to_world_cell(
         match_state,
         match_state.input.cursor_x,
         match_state.input.cursor_y,
     );
-    let Some(owner) = preferred_local_owner(match_state) else {
-        return false;
-    };
-    match (
-        match_state.sim_runtime.runtime().map(|rt| &rt.simulation),
-        crate::app::state::active_overlay_registry(frontend, match_state),
-    ) {
-        (Some(sim), Some(overlays)) => sell_wall_command_for_cell(
-            sim,
-            overlays,
-            &owner,
-            rx,
-            ry,
-            match_state.sandbox_full_visibility,
-            false,
-        )
-        .is_some(),
-        _ => false,
-    }
+    let viewer = preferred_local_owner(match_state).and_then(|owner| sim.interner().get(&owner));
+    crate::sim::seat_mode_click::mode_click(
+        sim,
+        rules,
+        overlays,
+        &sim.control_projection(),
+        viewer,
+        pointer,
+        match_state
+            .match_presentation
+            .sidebar_gadget_state
+            .repair_mode_on,
+        visible_object_under_point(platform, frontend, match_state, world_x, world_y),
+        cell,
+        match_state.sandbox_full_visibility,
+    )
 }
 
-fn sell_wall_command_for_cell(
-    sim: &crate::sim::world::Simulation,
-    overlays: &crate::rules::overlay_types::OverlayTypeRegistry,
-    local_owner: &str,
-    rx: u16,
-    ry: u16,
-    ignore_visibility: bool,
-    object_under_cursor: bool,
-) -> Option<Command> {
-    if object_under_cursor || (rx, ry) == (0, 0) {
-        return None;
-    }
-    let local_owner_id = sim.interner().get(local_owner)?;
-    if crate::sim::seat_pick::cell_visibility_for_local_owner(
-        Some(local_owner_id),
-        Some(sim.fog()),
-        rx,
-        ry,
-        ignore_visibility,
-        sim.resolved_terrain(),
-    ) != crate::sim::seat_pick::CellVisibilityState::Visible
-    {
-        return None;
-    }
-    let grid = sim.overlay_grid()?;
-    if rx >= grid.width() || ry >= grid.height() {
-        return None;
-    }
-    let cell = grid.cell(rx, ry);
-    let overlay_id = cell.overlay_id?;
-    if !overlays.flags(overlay_id).is_some_and(|flags| flags.wall) {
-        return None;
-    }
-    // The wall's owner must pass `HouseClass::IsHumanPlayer @ 0x0050B6F0`,
-    // asked of the local player's client: its PlayerPtr is the current house
-    // (`scenario_local_owner`).
-    sim.control_projection()
-        .can_manage(cell.wall_owner?)
-        .then_some(Command::SellWallAtCell {
-            x: rx as i16,
-            y: ry as i16,
-        })
-}
-
-/// Handle a tactical left-click while the sidebar Repair or Sell cursor mode is
-/// active. Issues `ToggleRepair` / `SellBuilding` on the own building under the
-/// cursor. The mode stays active afterwards — gamemd repair/sell modes are
-/// sticky: the player keeps repairing/selling until right-click, Esc, or a
-/// second click on the sidebar button clears the mode. Returns `true` when a
-/// repair/sell mode was active (the click is consumed by the mode regardless of
-/// whether it landed on a building), `false` when neither mode is on.
-pub(crate) fn try_repair_sell_mode_click(
+/// The tactical release while Repair, Sell or Power mode owns it
+/// (`BandBox_LeftUp 0x004AB9B0`): the command [`mode_click_at_cursor`]'s
+/// answer queues, as the player's House. The mode stays active afterwards —
+/// gamemd's modes are sticky until right-click, Esc or the sidebar button —
+/// and a click on nothing it takes does nothing.
+pub(crate) fn mode_click(
     platform: &PlatformState,
     renderer: &RendererState,
     diag: &DiagnosticsState,
@@ -357,102 +189,29 @@ pub(crate) fn try_repair_sell_mode_click(
     process_assets: &ProcessAssets,
     sfx_player: &mut Option<SfxPlayer>,
     persistence: &PersistenceState,
-) -> bool {
-    let repair = match_state
-        .match_presentation
-        .sidebar_gadget_state
-        .repair_mode_on;
-    let sell = match_state
-        .match_presentation
-        .sidebar_gadget_state
-        .sell_mode_on;
-    if !repair && !sell {
-        return false;
-    }
-    let (world_x, world_y) = crate::app::match_runtime::sim_tick::screen_point_to_world(
-        &match_state.input,
-        match_state.input.cursor_x,
-        match_state.input.cursor_y,
+    pointer: crate::sim::seat_targeting::TacticalPointerMode<'_>,
+) {
+    let Some(command) = mode_click_at_cursor(platform, frontend, match_state, pointer)
+        .zip(match_state.sim_runtime.runtime())
+        .and_then(|(answer, runtime)| answer.command(&runtime.simulation))
+    else {
+        return;
+    };
+    let Some(owner) = preferred_command_owner(&match_state.sim_runtime) else {
+        return;
+    };
+    schedule_command(
+        platform,
+        renderer,
+        diag,
+        frontend,
+        match_state,
+        process_assets,
+        sfx_player,
+        persistence,
+        &owner,
+        command,
     );
-    let object_under_cursor =
-        visible_object_under_point(platform, frontend, match_state, world_x, world_y);
-    let building = object_under_cursor.and_then(|id| {
-        if repair {
-            own_repairable_building_id(frontend, match_state, id)
-        } else {
-            own_sellable_building_id(frontend, match_state, id)
-        }
-    });
-    // `DisplayClass::BandBox_LeftUp @ 0x004AB9B0`'s action 0xD (SellUnit)
-    // arm: a Unit or Aircraft target queues the same SELL event.
-    let building = building.or_else(|| {
-        object_under_cursor
-            .filter(|_| !repair)
-            .and_then(|id| own_sellable_unit_id(frontend, match_state, id))
-    });
-    if let Some(entity_id) = building {
-        let Some(owner) = preferred_command_owner(&match_state.sim_runtime) else {
-            return true;
-        };
-        let payload = if repair {
-            Command::ToggleRepair { entity_id }
-        } else {
-            Command::SellBuilding { entity_id }
-        };
-        schedule_command(
-            platform,
-            renderer,
-            diag,
-            frontend,
-            match_state,
-            process_assets,
-            sfx_player,
-            persistence,
-            &owner,
-            payload,
-        );
-    } else if sell && object_under_cursor.is_none() {
-        let (rx, ry) = crate::app::match_runtime::sim_tick::screen_point_to_world_cell(
-            match_state,
-            match_state.input.cursor_x,
-            match_state.input.cursor_y,
-        );
-        let Some(owner) = preferred_local_owner(match_state) else {
-            return true;
-        };
-        let payload = match (
-            match_state.sim_runtime.runtime().map(|rt| &rt.simulation),
-            crate::app::state::active_overlay_registry(frontend, match_state),
-        ) {
-            (Some(sim), Some(overlays)) => sell_wall_command_for_cell(
-                sim,
-                overlays,
-                &owner,
-                rx,
-                ry,
-                match_state.sandbox_full_visibility,
-                false,
-            ),
-            _ => None,
-        };
-        if let Some(payload) = payload {
-            if let Some(command_owner) = preferred_command_owner(&match_state.sim_runtime) {
-                schedule_command(
-                    platform,
-                    renderer,
-                    diag,
-                    frontend,
-                    match_state,
-                    process_assets,
-                    sfx_player,
-                    persistence,
-                    &command_owner,
-                    payload,
-                );
-            }
-        }
-    }
-    true
 }
 
 /// BandBox_LeftUp's placement branch (`0x004ABA16..0x004ABC67`) for the

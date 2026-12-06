@@ -908,7 +908,7 @@ pub struct Action {
     pub camera_revision: u64,
     #[prost(
         oneof = "action::Action",
-        tags = "2, 3, 4, 5, 6, 10, 11, 9, 12, 13, 14, 15, 8, 16, 17, 18, 19, 20, 21, 23, 24, 25, 26, 27, 28, 29"
+        tags = "2, 3, 4, 5, 6, 10, 11, 9, 12, 13, 14, 15, 8, 16, 17, 18, 19, 20, 21, 23, 24, 25, 26, 27, 28, 29, 30"
     )]
     pub action: ::core::option::Option<action::Action>,
 }
@@ -972,6 +972,9 @@ pub mod action {
         SuperWeaponTarget(super::ActionSuperWeaponTarget),
         #[prost(message, tag = "29")]
         RightClick(super::ActionRightClick),
+        /// VERA's formation line drag (protocol 0.23).
+        #[prost(message, tag = "30")]
+        FormationLine(super::ActionFormationLine),
     }
 }
 /// One keyboard camera command on the seat's own camera (RFC 0002 section 10,
@@ -1285,9 +1288,14 @@ pub struct ActionSelectRect {
 /// The chords are the game's: Ctrl force fire, Alt force move, Ctrl+Alt
 /// guard area, Ctrl+Shift attack move. With nothing selected, the beacon mode
 /// places the seat's beacon at the clicked cell and leaves the mode (0x3C),
-/// else a click over a beacon selects it (0x3D; protocol 0.22). The repair,
-/// sell and on-line clicks, ferry and guard-zone clicks and Planning Mode's
-/// node click answer NOT_SUPPORTED until their chains. `on_minimap` (the radar's order
+/// else a click over a beacon selects it (0x3D; protocol 0.22). With nothing
+/// selected, Repair, Sell and on-line take the click on the seat's own pick
+/// (protocol 0.23): ToggleRepair, the SELL event (a wall over no object), or
+/// Off/On Line; anything else is an admitted click that sends nothing, and the
+/// mode stays armed. In Planning Mode a refused press does nothing, the hover
+/// node takes the release (connect, or the highlight with nothing selected),
+/// else the click is planned. The ferry and guard-zone clicks answer
+/// NOT_SUPPORTED until their chain. `on_minimap` (the radar's order
 /// click) is refused NOT_SUPPORTED until the radar's object pick reaches the
 /// seat.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
@@ -1354,6 +1362,30 @@ pub struct ActionSuperWeaponTarget {
 /// client's empty `Command::Select`.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ActionRightClick {}
+/// VERA's formation line (not in gamemd; docs/formation-line.md): with the
+/// Formation Line key held (`ActionUiMode.MODE_FORMATION_LINE`), a left drag
+/// along `path`, the cursor's trail in the screen grid, from the press to the
+/// release. Each point is its bin's sample point through the seat's camera,
+/// so the layer's resolution limits the line's precision; the client's pixel
+/// rules then decide as for the mouse (a new node every 4 world pixels, a
+/// line from 30). The selection's units each move to their own point on the
+/// line, or with `block` (Shift) in the rows of a block whose front row is
+/// the drag. The press at the first point decides the drag as the client's
+/// (`LeftDown 0x004AC310`): a refused Planning press does nothing, an armed
+/// mode (placement, superweapon, Repair, Sell, on-line, beacon, ferry, guard
+/// zone) or the Planning hover node keeps it a click released at the last
+/// point. A line too short, or Planning Mode, is the ordinary release at the
+/// last point (`ActionSpatialOrder`). Without the key held the drag is a
+/// band box, NOT_PERMITTED here (use `ActionSelectRect`); fewer than two
+/// selected units that take a point is INVALID_ARGUMENT (the press would arm
+/// a band box too). 1..=256 points.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ActionFormationLine {
+    #[prost(message, repeated, tag = "1")]
+    pub path: ::prost::alloc::vec::Vec<SpatialPoint>,
+    #[prost(bool, tag = "2")]
+    pub block: bool,
+}
 /// The sidebar's four tabs (RFC 0002 section 12). `SidebarTab` changes the
 /// active strip; the Structures and Defense keys' ready-building tail is the
 /// placement action.

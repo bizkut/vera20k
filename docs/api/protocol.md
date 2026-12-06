@@ -1,7 +1,7 @@
 # Machine API protocol
 
 How a program plays VERA20k without the window: the wire, the roles, the match's statuses and
-every request of protocol version 0.22. The design and its later phases are
+every request of protocol version 0.23. The design and its later phases are
 [RFC 0002](../rfcs/0002-machine-api-and-rl-environment.md); the messages are
 [`api/proto/vera20k_api/api.proto`](../../api/proto/vera20k_api/api.proto) and
 [`raw.proto`](../../api/proto/vera20k_api/raw.proto), whose comments describe each field. A
@@ -597,11 +597,40 @@ whole, so a selection and the order that uses it may share a batch.
   earlier arms come first, as `BandBox_LeftUp` takes them: an armed building takes the click
   whatever the selection (`place_building`), and with nothing selected a selected superweapon
   takes it (`super_weapon_target`); with a selection the superweapon stays selected and the click
-  is the selection's. While the seat has a repair, sell or on-line mode, a ferry or guard-zone
-  click or Planning Mode, the release would be that mode's click, which is a later chain: the
-  action answers `ACTION_RESULT_NOT_SUPPORTED`. With nothing selected, the beacon mode places a
-  beacon at the clicked cell and leaves the mode (0x3C), else a click over a beacon selects it
-  (0x3D) ([Beacons](#beacons), 0.22).
+  is the selection's. With nothing selected, Repair, Sell and on-line take the click next
+  (0.23; entering one of them unselects): the seat's own pick under the point is the target
+  (`sim::seat_mode_click`, DetermineAction's arms). Repair sends `ToggleRepair` for an own
+  building that may be repaired (`0x006927CD..0x0069280D`); Sell sends the SELL event for an
+  own building that may be sold (`0x006929F2`), with Ares for an own unit that may be
+  (`SellUnit`, `10057E70`), and over no object the wall sale for an own wall on a cell the seat
+  sees; on-line sends Off Line for an online building and On Line otherwise (Ares' TogglePower,
+  `0x004ABFB3..0x004AC006`). Anything else, another house's building included, is an admitted
+  click that sends nothing. The mode stays armed and the selection is unchanged. A ferry or
+  guard-zone click answers `ACTION_RESULT_NOT_SUPPORTED`: their per-frame drivers are a later
+  chain. In Planning Mode a press PlanMgr refuses (`0x0063A5A0`) arms nothing, so the click does
+  nothing; over the hover node the release connects the selection's actors to it (`0x0063AD50`,
+  one connect record each) or, with nothing selected, keeps the node as the seat's highlight for
+  `delete_marked`; a release over a node the selection may not connect to does nothing; else the
+  click is the Planning Mode click, a planned order. The node tests read the world point under
+  the click, floored. With nothing selected, the beacon mode places a beacon at the clicked cell
+  and leaves the mode (0x3C), else a click over a beacon selects it (0x3D)
+  ([Beacons](#beacons), 0.22).
+- `formation_line` (`ActionFormationLine`, 0.23): VERA's formation line drag (not in the game;
+  [formation lines](../formation-line.md)). With the Formation Line key held
+  (`ui_mode.MODE_FORMATION_LINE`) and two or more selected units that take a point, `path` is the
+  cursor's trail from the press to the release in the screen grid, 1 to 256 points. Each point is
+  its bin's sample point through the seat's camera, so the layer's resolution limits the line's
+  precision; the client's own pixel rules then decide (a new node every 4 world pixels, a line
+  from 30). Each unit moves to its own point on the line, or with `block` (Shift) to its place
+  in the rows of a block whose front row is the drag (`sim::seat_formation_line`). The press at
+  the first point decides the drag as the client's does (`left_press`, `LeftDown 0x004AC310`): a
+  press PlanMgr refuses (`0x0063A5A0`) does nothing; an armed placement or superweapon, a Repair,
+  Sell, on-line or beacon mode, an armed ferry or guard-zone click, or a press on the Planning
+  hover node keeps the drag a click, released at the last point as `spatial_order` releases it.
+  A line too short, or Planning Mode, is that release at the last point too. Without
+  the key the drag is a band box: `ACTION_RESULT_NOT_PERMITTED` (use `select_rect`); fewer than
+  two units: `ACTION_RESULT_INVALID_ARGUMENT`. A point outside the grid answers
+  `ACTION_RESULT_INVALID_ARGUMENT` and a stale stamp `ACTION_RESULT_STALE_CAMERA`.
 - `place_building` (`ActionPlaceBuilding`, 0.21): the release while a ready building is armed
   (`BandBox_LeftUp 0x004ABA16..0x004ABC67`). The foundation's top left is the clicked cell plus
   the type's offset; the house's build area (`Display 0x004A8EB0`) is recomputed there, and the
@@ -640,8 +669,7 @@ The minimap forms of `spatial_order` and `unit_command` (`on_minimap`) answer
 `ACTION_RESULT_NOT_SUPPORTED`: the radar's order click needs the radar's object pick
 (`GetObjectAtRadarPixel 0x00656750`, the dot tracker) and its keep table, which the windowed
 client still owns, so the minimap's placement and superweapon releases are not offered either.
-The repair/sell/on-line clicks, ferry and guard-zone clicks and formation-line drags are later
-chains. Raw `order` row 12 (`PlaceReadyBuilding`) is held to the same local refusal as
+The ferry and guard-zone clicks are a later chain. Raw `order` row 12 (`PlaceReadyBuilding`) is held to the same local refusal as
 `place_building`: outside the build area or over unexplored cells it answers
 `ACTION_RESULT_CANNOT_PLACE` and is never sent.
 
@@ -848,7 +876,10 @@ recording (E12) is not built.
 
 Field numbers and enum values never change meaning. A later version adds fields, enum values and
 request kinds; the numbers of the kinds the RFC plans are reserved in `Request` and `Response`
-now. A server answers a kind it does not know with `Response.error`. Version 0.22 adds lockstep
+now. A server answers a kind it does not know with `Response.error`. Version 0.23 makes
+`spatial_order` take the Repair, Sell and on-line clicks and Planning Mode's node click, and adds
+`formation_line` (`ActionFormationLine`); the ferry and guard-zone clicks still answer
+`ACTION_RESULT_NOT_SUPPORTED`. Version 0.22 adds lockstep
 seats' multiplayer beacons ([Beacons](#beacons)): placement by `spatial_order` in beacon mode,
 selection by an empty selection's click, the Delete key's beacon arm, `ALERT_KIND_BEACON` and
 `ObservationRaw.beacons` (`BeaconMarker`). Version 0.21 adds building

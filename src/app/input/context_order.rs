@@ -17,7 +17,9 @@ use crate::sim::command::Command;
 use crate::sim::command::CommandEnvelope;
 #[cfg(test)]
 use crate::sim::intern::InternedId;
-use crate::sim::seat_interface::{context_order_receiver, move_click_command, push_move_flash};
+use crate::sim::seat_interface::context_order_receiver;
+#[cfg(test)]
+use crate::sim::seat_interface::{move_click_command, push_move_flash};
 #[cfg(test)]
 use crate::sim::seat_interface::*;
 #[cfg(test)]
