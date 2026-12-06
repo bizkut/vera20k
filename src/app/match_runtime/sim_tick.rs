@@ -4299,36 +4299,6 @@ pub(crate) fn tactical_cells(
         .map(|terrain| terrain as &dyn terrain::TacticalCellLookup)
 }
 
-/// Shared owner for world-space point -> map-cell resolution in the app layer.
-///
-/// Any app code that already has world coordinates should use this instead of
-/// re-calling the tactical inverse inline.
-pub(crate) fn world_point_to_cell(
-    world_x: f32,
-    world_y: f32,
-    cells: Option<&dyn terrain::TacticalCellLookup>,
-) -> (u16, u16) {
-    let inverse = terrain::screen_to_cell_tactical_inverse(
-        world_x,
-        world_y,
-        terrain::TacticalInverseContext {
-            cells,
-            viewport_offset_x: 0.0,
-            viewport_offset_y: 0.0,
-        },
-    );
-    let (iso_rx, iso_ry) = match inverse {
-        terrain::TacticalInverseResult::Cell { rx, ry }
-        | terrain::TacticalInverseResult::Fallback { rx, ry } => (rx, ry),
-    };
-    (
-        // Current Rust app callers expect a concrete in-map cell. Keep this
-        // clamp isolated here until off-map sentinel behavior is modeled.
-        iso_rx.round().max(0.0) as u16,
-        iso_ry.round().max(0.0) as u16,
-    )
-}
-
 /// Shared owner for screen-space cursor -> map-cell resolution in the app layer.
 ///
 /// This is the entry point UI/input code should use when starting from screen
@@ -4339,7 +4309,7 @@ pub(crate) fn screen_point_to_world_cell(
     screen_y: f32,
 ) -> (u16, u16) {
     let (world_x, world_y) = screen_point_to_world(&match_state.input, screen_x, screen_y);
-    world_point_to_cell(
+    crate::sim::seat_pick::world_point_to_cell(
         world_x,
         world_y,
         match_state
@@ -4352,10 +4322,10 @@ pub(crate) fn screen_point_to_world_cell(
 mod tests {
     use super::{
         ExactStepError, ExactStepReceipt, upsert_overlay_entries, validate_exact_step_receipt,
-        world_point_to_cell,
     };
     use crate::map::overlay::OverlayEntry;
     use crate::map::resolved_terrain::{ResolvedTerrainCell, ResolvedTerrainGrid};
+    use crate::sim::seat_pick::world_point_to_cell;
     use std::collections::BTreeMap;
 
     fn entry(rx: u16, ry: u16, overlay_id: u8, frame: u8) -> OverlayEntry {

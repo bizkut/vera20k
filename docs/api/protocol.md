@@ -1,7 +1,7 @@
 # Machine API protocol
 
 How a program plays VERA20k without the window: the wire, the roles, the match's statuses and
-every request of protocol version 0.19. The design and its later phases are
+every request of protocol version 0.20. The design and its later phases are
 [RFC 0002](../rfcs/0002-machine-api-and-rl-environment.md); the messages are
 [`api/proto/vera20k_api/api.proto`](../../api/proto/vera20k_api/api.proto) and
 [`raw.proto`](../../api/proto/vera20k_api/raw.proto), whose comments describe each field. A
@@ -344,8 +344,8 @@ comment's RNG draw) through the ordinary frame ingress, and its group writes sen
 per-seat interface state and commit nothing; they never enter the frame, the replay or the
 state hash. The per-seat interface track records the `ActionSelection` entry. The windowed
 client keeps its local ledger and its own `Command::Select` and `Command::AssignControlGroup`
-adapters, unchanged. The spatial
-`SelectPoint` and `SelectRect` are phase 6, not this action. `KIND_GROUP_CENTER` is Alt+digit,
+adapters, unchanged. The spatial point and band selections are `select_point` and
+`select_rect` ([Spatial actions](#spatial-actions)). `KIND_GROUP_CENTER` is Alt+digit,
 a bare recall's double tap, or the command bar's Team release: it walks the group into the
 selection as `CenterCamera 0x007313A0` does and moves the seat's camera onto the result. An
 offline seat commits the client's `Command::Select` when the walk changes the selection; a
@@ -398,10 +398,10 @@ nothing. The revision is monotonic per seat across a restart and a quick load, w
 camera one move past the revision the seat had. It is interface state and is never hashed, replayed or exchanged. `camera`
 carries it beside `x`, `y`, `width` and `height` (the viewport in tactical pixels at zoom 1)
 and the seat's requested `screen_width`/`screen_height` and `minimap_width`/`minimap_height`
-layer sizes. A spatial action will name the revision it was aimed with in
-`Action.camera_revision` and be refused as stale when the camera has moved since; an absent or
-0 stamp names no revision, and a non-spatial action ignores the stamp. The spatial actions
-themselves, the minimap camera form and the feature-layer tensors remain later chains.
+layer sizes. A spatial action names the revision it was aimed with in
+`Action.camera_revision` and is refused `ACTION_RESULT_STALE_CAMERA` when the camera has moved
+since, including by a camera move earlier in its own batch; an absent or 0 stamp names no
+revision, and a non-spatial action ignores the stamp.
 
 ### The spatial setup
 
@@ -540,6 +540,62 @@ A seat plays with a sidebar strip that lists every factory it runs (`StripClass:
 @ 0x006A8DC6`), so production behaves as for a player: completion is announced, a finished
 infantry, vehicle, ship or aircraft leaves its factory by itself, and a finished building waits
 for `PlaceReadyBuilding`.
+
+### Spatial actions
+
+Version 0.20 adds RFC 0002 section 11's screen spatial actions. A point is a
+`SpatialPoint` `(x, y)` in the seat's screen grid (`x` right, `y` down, the layer pixels of its
+`SpatialCameraSetup`); the game sees the bin's sample point through the seat camera's window,
+the clicked cell through the tactical inverse (`ScreenPixelToCell 0x006D6590`) and the object
+through the seat's own pick (`Tactical::PickObjectAtScreenPoint 0x006DA380` over the seat's fog
+and ownership), so a click over an object the seat cannot see resolves as that pick does and
+never reaches the object. A point outside the grid answers `ACTION_RESULT_INVALID_ARGUMENT`.
+Each action is the windowed client's own input, decided by the same core owners: the selection
+arm of the left release (`DisplayClass::BandBox_LeftUp 0x004AB9B0`) in `sim::seat_selection`, and
+the context order in `sim::seat_click::resolve_click`. An OFFLINE seat commits the client's
+`Command::Select` and the orders through the frame ingress; a LOCKSTEP seat keeps its selection
+per seat and commits only the orders. Actions apply in batch order and the batch is admitted
+whole, so a selection and the order that uses it may share a batch.
+
+- `select_point` (`ActionSelectPoint`): `MODE_SELECT` is the click (replace the selection with
+  the pick, clear it over nothing), `MODE_TOGGLE` the Shift click, `MODE_ALL_TYPE_SCREEN` VERA's
+  double-click (every on-screen object of the pick's type the seat controls; otherwise the plain
+  click), and `MODE_ALL_TYPE_MAP` the click with TypeSelect held over the whole map. It only
+  selects; the release's context order is `spatial_order`.
+- `select_rect` (`ActionSelectRect`): the band box over each rectangle in turn, between the two
+  corner bins' sample points; `add` is Shift (adds, never removes). Whether a band caught
+  anything asks the objects the seat's screen draws (a mobile whose visual character for the
+  seat is Hidden, such as a fully cloaked enemy it neither owns nor senses or an `Invisible=`
+  enemy, is not drawn; a mutual ally's cloaked unit outside a campaign draws translucent and is
+  caught) plus the bulk-registered live buildings
+  (`AppendVisibleBuildingSelectables 0x006D9CE0`, no shroud test, never an `InvisibleInGame=`
+  building), so a band over only a visible enemy still clears the selection, as the game's
+  does; a band that caught nothing leaves it. The seat's pick also drops a nonlocal object whose
+  type has `Invisible=` (`0x0069256B`), as the client's pick does.
+- `spatial_order` (`ActionSpatialOrder`, pysc2's `Smart`): the left release with the held keys
+  (`modifiers`: Ctrl force fire, Alt force move, Ctrl+Alt guard area, Ctrl+Shift attack move) by
+  the seat's selection. The game decides whether it moves, attacks, enters, captures, harvests,
+  deploys or does nothing; where it answers Select, or leaves the click to selection, the click
+  selects as `select_point` does (Shift toggles unless the answer was Select). While the seat has
+  a building or superweapon armed, a repair, sell or on-line mode, a ferry or guard-zone click,
+  Planning Mode, or the beacon mode with nothing selected, the release would be that mode's
+  click, which is a later chain: the action answers `ACTION_RESULT_NOT_SUPPORTED`.
+- `unit_command` (`ActionUnitCommand`): one command-table row for the seat's selected units of
+  its own house at the seat's pick: the picked object for a row that takes an object (no object
+  answers `ACTION_RESULT_INVALID_TARGET`), the clicked cell, clamped as the dispatch clamps it,
+  for a row that takes a cell, and the object else the cell for Guard. The row is then checked as
+  `order` checks it. Rows without a target, with a value or without units are refused
+  `ACTION_RESULT_INVALID_ARGUMENT`.
+- `camera_move.screen_point` centres the view on the bin's sample point (VERA; the game has no
+  such input); `camera_move.minimap_point` is the radar's camera click at a minimap layer pixel:
+  the radar inverse, its viewport clamp and the cell's centre, doing nothing while the seat's
+  radar is offline or on the empty Cell (0,0), as the click does.
+
+The minimap forms of `spatial_order` and `unit_command` (`on_minimap`) answer
+`ACTION_RESULT_NOT_SUPPORTED`: the radar's order click needs the radar's object pick
+(`GetObjectAtRadarPixel 0x00656750`, the dot tracker) and its keep table, which the windowed
+client still owns. Building and superweapon placement, beacons, the repair/sell/on-line clicks,
+ferry and guard-zone clicks and formation-line drags are later chains.
 
 ### Timing
 
@@ -711,7 +767,11 @@ recording (E12) is not built.
 
 Field numbers and enum values never change meaning. A later version adds fields, enum values and
 request kinds; the numbers of the kinds the RFC plans are reserved in `Request` and `Response`
-now. A server answers a kind it does not know with `Response.error`. Version 0.19 adds the RFC 0002
+now. A server answers a kind it does not know with `Response.error`. Version 0.20 adds the RFC
+0002 section 11 screen spatial actions ([Spatial actions](#spatial-actions)): `select_point`,
+`select_rect`, `spatial_order`, `unit_command`, the `minimap_point` and `screen_point` forms of
+`camera_move`, and `ACTION_RESULT_STALE_CAMERA` for a stale `Action.camera_revision`.
+Version 0.19 adds the RFC 0002
 section 11 screen object layers: `SpatialScreenLayers.ground_objects`, `bridge_objects` and
 `air_objects` (`SpatialObjectBundle`), the seat's raw units by display layer at their screen
 anchors, nearest anchor by the pick's score per bin, with building foundations behind the

@@ -108,6 +108,7 @@ class ActionResultCode(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     ACTION_RESULT_CANNOT_PLACE: _ClassVar[ActionResultCode]
     ACTION_RESULT_NOT_READY: _ClassVar[ActionResultCode]
     ACTION_RESULT_VETOED: _ClassVar[ActionResultCode]
+    ACTION_RESULT_STALE_CAMERA: _ClassVar[ActionResultCode]
 
 class ChatScope(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     __slots__ = ()
@@ -253,6 +254,7 @@ ACTION_RESULT_QUEUE_FULL: ActionResultCode
 ACTION_RESULT_CANNOT_PLACE: ActionResultCode
 ACTION_RESULT_NOT_READY: ActionResultCode
 ACTION_RESULT_VETOED: ActionResultCode
+ACTION_RESULT_STALE_CAMERA: ActionResultCode
 CHAT_SCOPE_UNSPECIFIED: ChatScope
 CHAT_SCOPE_EVERYONE: ChatScope
 CHAT_SCOPE_ALLIES: ChatScope
@@ -331,6 +333,14 @@ class Point(_message.Message):
     y: int
     z: int
     def __init__(self, x: _Optional[int] = ..., y: _Optional[int] = ..., z: _Optional[int] = ...) -> None: ...
+
+class SpatialPoint(_message.Message):
+    __slots__ = ("x", "y")
+    X_FIELD_NUMBER: _ClassVar[int]
+    Y_FIELD_NUMBER: _ClassVar[int]
+    x: int
+    y: int
+    def __init__(self, x: _Optional[int] = ..., y: _Optional[int] = ...) -> None: ...
 
 class ImageData(_message.Message):
     __slots__ = ("bits_per_pixel", "size", "data")
@@ -1009,7 +1019,7 @@ class RequestAction(_message.Message):
     def __init__(self, actions: _Optional[_Iterable[_Union[Action, _Mapping]]] = ...) -> None: ...
 
 class Action(_message.Message):
-    __slots__ = ("action_id", "camera_revision", "order", "cheer", "resign", "diplomacy", "chat", "smart", "selection", "plan", "mode", "sidebar_tab", "sidebar_scroll", "cameo_click", "camera_move", "camera", "ui_mode", "taunt", "delete_marked", "fire_tactical_sw", "auto_load")
+    __slots__ = ("action_id", "camera_revision", "order", "cheer", "resign", "diplomacy", "chat", "smart", "selection", "plan", "mode", "sidebar_tab", "sidebar_scroll", "cameo_click", "camera_move", "camera", "ui_mode", "taunt", "delete_marked", "fire_tactical_sw", "auto_load", "select_point", "select_rect", "spatial_order", "unit_command")
     ACTION_ID_FIELD_NUMBER: _ClassVar[int]
     CAMERA_REVISION_FIELD_NUMBER: _ClassVar[int]
     ORDER_FIELD_NUMBER: _ClassVar[int]
@@ -1031,6 +1041,10 @@ class Action(_message.Message):
     DELETE_MARKED_FIELD_NUMBER: _ClassVar[int]
     FIRE_TACTICAL_SW_FIELD_NUMBER: _ClassVar[int]
     AUTO_LOAD_FIELD_NUMBER: _ClassVar[int]
+    SELECT_POINT_FIELD_NUMBER: _ClassVar[int]
+    SELECT_RECT_FIELD_NUMBER: _ClassVar[int]
+    SPATIAL_ORDER_FIELD_NUMBER: _ClassVar[int]
+    UNIT_COMMAND_FIELD_NUMBER: _ClassVar[int]
     action_id: int
     camera_revision: int
     order: ActionRawOrder
@@ -1052,7 +1066,11 @@ class Action(_message.Message):
     delete_marked: ActionDeleteMarked
     fire_tactical_sw: ActionFireTacticalSw
     auto_load: ActionAutoLoad
-    def __init__(self, action_id: _Optional[int] = ..., camera_revision: _Optional[int] = ..., order: _Optional[_Union[ActionRawOrder, _Mapping]] = ..., cheer: _Optional[_Union[ActionCheer, _Mapping]] = ..., resign: _Optional[_Union[ActionResign, _Mapping]] = ..., diplomacy: _Optional[_Union[ActionDiplomacy, _Mapping]] = ..., chat: _Optional[_Union[ActionChat, _Mapping]] = ..., smart: _Optional[_Union[ActionSmart, _Mapping]] = ..., selection: _Optional[_Union[ActionSelection, _Mapping]] = ..., plan: _Optional[_Union[ActionRawPlan, _Mapping]] = ..., mode: _Optional[_Union[ActionToggleMode, _Mapping]] = ..., sidebar_tab: _Optional[_Union[ActionSidebarTab, _Mapping]] = ..., sidebar_scroll: _Optional[_Union[ActionSidebarScroll, _Mapping]] = ..., cameo_click: _Optional[_Union[ActionCameoClick, _Mapping]] = ..., camera_move: _Optional[_Union[ActionCameraMove, _Mapping]] = ..., camera: _Optional[_Union[ActionCamera, _Mapping]] = ..., ui_mode: _Optional[_Union[ActionUiMode, _Mapping]] = ..., taunt: _Optional[_Union[ActionTaunt, _Mapping]] = ..., delete_marked: _Optional[_Union[ActionDeleteMarked, _Mapping]] = ..., fire_tactical_sw: _Optional[_Union[ActionFireTacticalSw, _Mapping]] = ..., auto_load: _Optional[_Union[ActionAutoLoad, _Mapping]] = ...) -> None: ...
+    select_point: ActionSelectPoint
+    select_rect: ActionSelectRect
+    spatial_order: ActionSpatialOrder
+    unit_command: ActionUnitCommand
+    def __init__(self, action_id: _Optional[int] = ..., camera_revision: _Optional[int] = ..., order: _Optional[_Union[ActionRawOrder, _Mapping]] = ..., cheer: _Optional[_Union[ActionCheer, _Mapping]] = ..., resign: _Optional[_Union[ActionResign, _Mapping]] = ..., diplomacy: _Optional[_Union[ActionDiplomacy, _Mapping]] = ..., chat: _Optional[_Union[ActionChat, _Mapping]] = ..., smart: _Optional[_Union[ActionSmart, _Mapping]] = ..., selection: _Optional[_Union[ActionSelection, _Mapping]] = ..., plan: _Optional[_Union[ActionRawPlan, _Mapping]] = ..., mode: _Optional[_Union[ActionToggleMode, _Mapping]] = ..., sidebar_tab: _Optional[_Union[ActionSidebarTab, _Mapping]] = ..., sidebar_scroll: _Optional[_Union[ActionSidebarScroll, _Mapping]] = ..., cameo_click: _Optional[_Union[ActionCameoClick, _Mapping]] = ..., camera_move: _Optional[_Union[ActionCameraMove, _Mapping]] = ..., camera: _Optional[_Union[ActionCamera, _Mapping]] = ..., ui_mode: _Optional[_Union[ActionUiMode, _Mapping]] = ..., taunt: _Optional[_Union[ActionTaunt, _Mapping]] = ..., delete_marked: _Optional[_Union[ActionDeleteMarked, _Mapping]] = ..., fire_tactical_sw: _Optional[_Union[ActionFireTacticalSw, _Mapping]] = ..., auto_load: _Optional[_Union[ActionAutoLoad, _Mapping]] = ..., select_point: _Optional[_Union[ActionSelectPoint, _Mapping]] = ..., select_rect: _Optional[_Union[ActionSelectRect, _Mapping]] = ..., spatial_order: _Optional[_Union[ActionSpatialOrder, _Mapping]] = ..., unit_command: _Optional[_Union[ActionUnitCommand, _Mapping]] = ...) -> None: ...
 
 class ActionCamera(_message.Message):
     __slots__ = ("kind", "slot", "dx", "dy")
@@ -1125,10 +1143,70 @@ class ActionAutoLoad(_message.Message):
     def __init__(self) -> None: ...
 
 class ActionCameraMove(_message.Message):
-    __slots__ = ("center",)
+    __slots__ = ("center", "minimap_point", "screen_point")
     CENTER_FIELD_NUMBER: _ClassVar[int]
+    MINIMAP_POINT_FIELD_NUMBER: _ClassVar[int]
+    SCREEN_POINT_FIELD_NUMBER: _ClassVar[int]
     center: Point
-    def __init__(self, center: _Optional[_Union[Point, _Mapping]] = ...) -> None: ...
+    minimap_point: SpatialPoint
+    screen_point: SpatialPoint
+    def __init__(self, center: _Optional[_Union[Point, _Mapping]] = ..., minimap_point: _Optional[_Union[SpatialPoint, _Mapping]] = ..., screen_point: _Optional[_Union[SpatialPoint, _Mapping]] = ...) -> None: ...
+
+class ActionSelectPoint(_message.Message):
+    __slots__ = ("point", "mode")
+    class Mode(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+        __slots__ = ()
+        MODE_UNSPECIFIED: _ClassVar[ActionSelectPoint.Mode]
+        MODE_SELECT: _ClassVar[ActionSelectPoint.Mode]
+        MODE_TOGGLE: _ClassVar[ActionSelectPoint.Mode]
+        MODE_ALL_TYPE_SCREEN: _ClassVar[ActionSelectPoint.Mode]
+        MODE_ALL_TYPE_MAP: _ClassVar[ActionSelectPoint.Mode]
+    MODE_UNSPECIFIED: ActionSelectPoint.Mode
+    MODE_SELECT: ActionSelectPoint.Mode
+    MODE_TOGGLE: ActionSelectPoint.Mode
+    MODE_ALL_TYPE_SCREEN: ActionSelectPoint.Mode
+    MODE_ALL_TYPE_MAP: ActionSelectPoint.Mode
+    POINT_FIELD_NUMBER: _ClassVar[int]
+    MODE_FIELD_NUMBER: _ClassVar[int]
+    point: SpatialPoint
+    mode: ActionSelectPoint.Mode
+    def __init__(self, point: _Optional[_Union[SpatialPoint, _Mapping]] = ..., mode: _Optional[_Union[ActionSelectPoint.Mode, str]] = ...) -> None: ...
+
+class SpatialRect(_message.Message):
+    __slots__ = ("p0", "p1")
+    P0_FIELD_NUMBER: _ClassVar[int]
+    P1_FIELD_NUMBER: _ClassVar[int]
+    p0: SpatialPoint
+    p1: SpatialPoint
+    def __init__(self, p0: _Optional[_Union[SpatialPoint, _Mapping]] = ..., p1: _Optional[_Union[SpatialPoint, _Mapping]] = ...) -> None: ...
+
+class ActionSelectRect(_message.Message):
+    __slots__ = ("rects", "add")
+    RECTS_FIELD_NUMBER: _ClassVar[int]
+    ADD_FIELD_NUMBER: _ClassVar[int]
+    rects: _containers.RepeatedCompositeFieldContainer[SpatialRect]
+    add: bool
+    def __init__(self, rects: _Optional[_Iterable[_Union[SpatialRect, _Mapping]]] = ..., add: _Optional[bool] = ...) -> None: ...
+
+class ActionSpatialOrder(_message.Message):
+    __slots__ = ("point", "on_minimap", "modifiers")
+    POINT_FIELD_NUMBER: _ClassVar[int]
+    ON_MINIMAP_FIELD_NUMBER: _ClassVar[int]
+    MODIFIERS_FIELD_NUMBER: _ClassVar[int]
+    point: SpatialPoint
+    on_minimap: bool
+    modifiers: CursorModifiers
+    def __init__(self, point: _Optional[_Union[SpatialPoint, _Mapping]] = ..., on_minimap: _Optional[bool] = ..., modifiers: _Optional[_Union[CursorModifiers, _Mapping]] = ...) -> None: ...
+
+class ActionUnitCommand(_message.Message):
+    __slots__ = ("command", "point", "on_minimap")
+    COMMAND_FIELD_NUMBER: _ClassVar[int]
+    POINT_FIELD_NUMBER: _ClassVar[int]
+    ON_MINIMAP_FIELD_NUMBER: _ClassVar[int]
+    command: int
+    point: SpatialPoint
+    on_minimap: bool
+    def __init__(self, command: _Optional[int] = ..., point: _Optional[_Union[SpatialPoint, _Mapping]] = ..., on_minimap: _Optional[bool] = ...) -> None: ...
 
 class ActionSidebarTab(_message.Message):
     __slots__ = ("tab",)

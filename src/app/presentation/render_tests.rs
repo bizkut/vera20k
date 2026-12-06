@@ -376,7 +376,7 @@ fn test_hover_target_distinguishes_friendly_and_enemy_categories() {
     // clicked cells, including the building anchor's projection, before the
     // shared ProcessClickCoords gate. Shroud rejection is tested separately.
     for (x, y) in [(friendly_sx, friendly_sy), (enemy_sx, enemy_sy)] {
-        let (rx, ry) = crate::app::match_runtime::sim_tick::world_point_to_cell(x, y, None);
+        let (rx, ry) = crate::sim::seat_pick::world_point_to_cell(x, y, None);
         sim.fog_mut_for_test()
             .mark_visible_for_owner(americans_id, rx, ry);
     }

@@ -36,6 +36,15 @@ message Point {
   int32 z = 3;
 }
 
+// A point in the seat's spatial grid (RFC 0002 section 11): `x` right and
+// `y` down, in the layer pixels of the seat's `SpatialCameraSetup` (the
+// screen grid, or the minimap grid where a field says so). A point names one
+// bin, and the game sees that bin's sample point, its centre.
+message SpatialPoint {
+  uint32 x = 1;
+  uint32 y = 2;
+}
+
 // A grid in the cell frame, row-major: `size.x` columns, `size.y` rows. Each
 // value takes `bits_per_pixel` bits (8 or 32, little endian for 32).
 message ImageData {
@@ -712,6 +721,11 @@ message Action {
     ActionDeleteMarked delete_marked = 19;
     ActionFireTacticalSw fire_tactical_sw = 20;
     ActionAutoLoad auto_load = 21;
+    // RFC 0002 section 11's screen spatial actions (protocol 0.20).
+    ActionSelectPoint select_point = 23;
+    ActionSelectRect select_rect = 24;
+    ActionSpatialOrder spatial_order = 25;
+    ActionUnitCommand unit_command = 26;
   }
   // beacon 7 stays with the client's out-of-band owner.
   reserved 7;
@@ -804,18 +818,91 @@ message ActionFireTacticalSw {
 // exactly as the client's key.
 message ActionAutoLoad {}
 
-// Move the seat's camera so its tactical view is centred on `center`, an
-// absolute lepton coordinate (a unit's or cell's `Point`). The move is
-// clamped to the map's scroll bounds exactly as the game's own centring is:
-// a point off the map lands on the bound, it is never refused. Interface
-// state, not a command: no frame, replay or hash entry. A batch applies it
-// in order, so a later selection action reads the moved camera. Phase 6 adds
-// the spatial `minimap_point` form and the revision to this oneof without
-// renumbering.
+// Move the seat's camera. `center` is an absolute lepton coordinate (a
+// unit's or cell's `Point`): the view is centred on it and clamped to the
+// map's scroll bounds exactly as the game's own centring is, so a point off
+// the map lands on the bound and is never refused. `minimap_point` is the
+// radar's camera click (`RadarClass::Action @ 0x006539D0`, its centring
+// branch `0x00653D7A..0x00653EA0`) at a minimap layer pixel: the radar's
+// inverse, its viewport clamp, the cell's centre, then the camera clamp; it
+// does nothing on the empty Cell (0,0) or while the seat's radar is offline,
+// as the click does. `screen_point` (VERA; the game has no such input)
+// centres the view on the screen bin's sample point. Interface state, not a
+// command: no frame, replay or hash entry. A batch applies it in order, so a
+// later action reads the moved camera. The two point forms are spatial: a
+// stale `Action.camera_revision` refuses them.
 message ActionCameraMove {
   oneof target {
     Point center = 1;
+    SpatialPoint minimap_point = 2;
+    SpatialPoint screen_point = 3;
   }
+}
+
+// `SelectPoint` (RFC 0002 section 11): the selection arm of a tactical left
+// release (`DisplayClass::BandBox_LeftUp @ 0x004AB9B0`) at a screen point,
+// through the seat's own pick (`Tactical::PickObjectAtScreenPoint
+// @ 0x006DA380`), so it never picks what the seat cannot see. It selects
+// only: the release's context order is `ActionSpatialOrder`.
+message ActionSelectPoint {
+  enum Mode {
+    MODE_UNSPECIFIED = 0;
+    // A click: replace the selection with the pick, or clear it on nothing.
+    MODE_SELECT = 1;
+    // Shift+click: add the pick, or remove it when it is selected.
+    MODE_TOGGLE = 2;
+    // VERA's double-click: every on-screen object of the pick's type the
+    // seat controls; a pick it cannot widen is the plain click.
+    MODE_ALL_TYPE_SCREEN = 3;
+    // A click with the TypeSelect key held over the whole map: every object
+    // of the pick's type the seat controls; nothing picked is the plain
+    // click.
+    MODE_ALL_TYPE_MAP = 4;
+  }
+  SpatialPoint point = 1;
+  Mode mode = 2;
+}
+
+// Two corners of a band box in the screen grid; either may be the larger.
+message SpatialRect {
+  SpatialPoint p0 = 1;
+  SpatialPoint p1 = 2;
+}
+
+// `SelectRect` (RFC 0002 section 11): the band box release
+// (`BandBox_LeftUp`'s band arm), each rectangle in turn. A rectangle that
+// catches no drawn object leaves the selection; `add` is Shift, which adds
+// and never removes.
+message ActionSelectRect {
+  repeated SpatialRect rects = 1;
+  bool add = 2;
+}
+
+// `Order` (RFC 0002 section 11, pysc2's `Smart`): the tactical left release
+// at a screen point with the held keys, by the seat's selection, exactly as
+// the windowed game resolves it: the seat's pick, the context action the
+// selection answers (move, attack, enter, capture, harvest, deploy, guard or
+// nothing), and, when the action is Select, the release's selection arm.
+// The chords are the game's: Ctrl force fire, Alt force move, Ctrl+Alt
+// guard area, Ctrl+Shift attack move. `on_minimap` (the radar's order click)
+// is refused NOT_SUPPORTED until the radar's object pick reaches the seat.
+message ActionSpatialOrder {
+  SpatialPoint point = 1;
+  bool on_minimap = 2;
+  CursorModifiers modifiers = 3;
+}
+
+// `UnitCommand` (RFC 0002 section 11): one command-table row
+// (`ActionRawOrder.command`) for the seat's selected units at a screen
+// point. The target is the seat's pick there: its object for a row that
+// takes one (Guard takes the object, else the cell), the clicked cell for a
+// row that takes a cell. Rows that take no target, a type or no units are
+// the raw or interface actions; `on_minimap` is refused NOT_SUPPORTED as for
+// `ActionSpatialOrder`.
+message ActionUnitCommand {
+  uint32 command = 1;
+  SpatialPoint point = 2;
+  bool on_minimap = 3;
 }
 
 // The sidebar's four tabs (RFC 0002 section 12). `SidebarTab` changes the
@@ -856,7 +943,8 @@ enum CameoButton {
 }
 
 // A seat-interface selection action (RFC 0002 section 12, `ActionUI`). The
-// spatial `SelectPoint`/`SelectRect` belong to the phase 6 spatial interface.
+// spatial point and band selections are `ActionSelectPoint` and
+// `ActionSelectRect`.
 message ActionSelection {
   enum Kind {
     KIND_UNSPECIFIED = 0;
@@ -1060,6 +1148,10 @@ enum ActionResultCode {
   ACTION_RESULT_CANNOT_PLACE = 15;
   ACTION_RESULT_NOT_READY = 16;
   ACTION_RESULT_VETOED = 17;
+  // A spatial action stamped with a camera revision the seat's camera has
+  // moved past (RFC 0002 section 11). It is refused at issue; an unstamped
+  // action (revision 0) is never stale.
+  ACTION_RESULT_STALE_CAMERA = 18;
 }
 
 // An action that executed: what was sent, the frame, and the units it

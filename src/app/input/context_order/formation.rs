@@ -103,9 +103,8 @@ pub(crate) fn queue_formation_line(
         .points(units.len())
         .into_iter()
         .map(|(x, y)| {
-            let cell = sim.clamped_click_cell(
-                crate::app::match_runtime::sim_tick::world_point_to_cell(x, y, cells),
-            );
+            let cell =
+                sim.clamped_click_cell(crate::sim::seat_pick::world_point_to_cell(x, y, cells));
             (i32::from(cell.0), i32::from(cell.1))
         })
         .collect();

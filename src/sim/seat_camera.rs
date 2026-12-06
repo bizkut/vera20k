@@ -605,6 +605,50 @@ impl SeatCamera {
             })
             .collect()
     }
+
+    /// The band box's caught-anything list for a headless seat
+    /// (`DisplayClass::BandBox_LeftUp @ 0x004AB9B0`'s preflight): the
+    /// [`Self::screen_order`] of the display members the seat's draw shows,
+    /// plus the live building array, which `AppendVisibleBuildingSelectables
+    /// @ 0x006D9CE0` registers in bulk without a shroud test. A mobile
+    /// registers from its own draw (`UnitClass::DrawIt` `0x0073CF6B`), so one
+    /// whose screen visual character for the seat is Hidden (5) — a fully
+    /// cloaked enemy the seat does not sense, an `Invisible=` enemy — is not
+    /// on it, while a mutually allied cloaked unit draws translucent (3) and
+    /// is, as the windowed client's draw decision has it
+    /// (`tactical_band_preflight_entity_encounter_order`).
+    pub fn band_preflight_order(
+        &self,
+        sim: &Simulation,
+        rules: &crate::rules::ruleset::RuleSet,
+        viewer: InternedId,
+        order: &[u64],
+    ) -> Vec<u64> {
+        use crate::map::entities::EntityCategory;
+        let layers = sim.display_layers();
+        let mut candidates: Vec<u64> = order
+            .iter()
+            .copied()
+            .filter(|&id| {
+                sim.entities().get(id).is_some_and(|entity| {
+                    entity.category() == EntityCategory::Structure
+                        || sim.seat_screen_visual_character(rules, entity, viewer) != 5
+                })
+            })
+            .collect();
+        candidates.extend(
+            sim.entities()
+                .values()
+                .filter(|entity| {
+                    entity.category() == EntityCategory::Structure
+                        && entity.lifecycle.object_alive()
+                        && !entity.lifecycle.in_limbo()
+                        && layers.layer_of(entity.stable_id()).is_none()
+                })
+                .map(|entity| entity.stable_id()),
+        );
+        self.screen_order(sim, &candidates)
+    }
 }
 
 /// The seat's opening view: `CenterCameraOnPlayerTechnos 0x004AC4F0`'s

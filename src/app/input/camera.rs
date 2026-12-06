@@ -949,7 +949,7 @@ pub(crate) fn tactical_centre_cell(
         tactical_h as f32,
         match_state.input.zoom_level,
     );
-    crate::app::match_runtime::sim_tick::world_point_to_cell(
+    crate::sim::seat_pick::world_point_to_cell(
         world_x,
         world_y,
         match_state.sim_view().and_then(|view| {

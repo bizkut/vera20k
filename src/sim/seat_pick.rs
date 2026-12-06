@@ -276,6 +276,40 @@ impl PickSource for SeatWorld<'_> {
     ) -> bool {
         owned_by_viewer(self.sim, entity, viewer)
     }
+    fn type_invisible(&self, entity: &crate::sim::game_entity::GameEntity) -> bool {
+        object_type_invisible(self.sim, self.rules, entity)
+    }
+    fn invisible_in_game_building(&self, entity: &crate::sim::game_entity::GameEntity) -> bool {
+        object_invisible_in_game_building(self.sim, self.rules, entity)
+    }
+}
+
+/// The object's type has `Invisible=` (Type+0xC9A): `ProcessClickCoords
+/// @ 0x00692300` drops a nonlocal pick of it (`0x0069256B..0x0069257F`). One
+/// rule for every pick source that has rules: the windowed client's
+/// presented world and a named seat's.
+pub fn object_type_invisible(
+    sim: &crate::sim::world::Simulation,
+    rules: Option<&RuleSet>,
+    entity: &crate::sim::game_entity::GameEntity,
+) -> bool {
+    rules
+        .and_then(|rules| sim.object_type(entity.type_ref(), rules))
+        .is_some_and(|object| object.invisible)
+}
+
+/// A Building whose type has `InvisibleInGame=` (Type+0x1701), which
+/// `AppendVisibleBuildingSelectables @ 0x006D9CE0` never registers
+/// (`0x006D9D5E..0x006D9D6C`). One rule for every pick source with rules.
+pub fn object_invisible_in_game_building(
+    sim: &crate::sim::world::Simulation,
+    rules: Option<&RuleSet>,
+    entity: &crate::sim::game_entity::GameEntity,
+) -> bool {
+    entity.category() == EntityCategory::Structure
+        && rules
+            .and_then(|rules| sim.object_type(entity.type_ref(), rules))
+            .is_some_and(|object| object.invisible_in_game)
 }
 
 impl PickWorld for SeatWorld<'_> {
@@ -484,7 +518,7 @@ pub fn band_rect_contains_drawn_object(
 /// `Techno+0x41A` for a viewer: the network callback classifies ownership by
 /// the viewer's house; the offline current house keeps its retained byte, and
 /// another offline house falls back to exact ownership.
-fn owned_by_viewer(
+pub(crate) fn owned_by_viewer(
     sim: &crate::sim::world::Simulation,
     entity: &crate::sim::game_entity::GameEntity,
     viewer: InternedId,
@@ -906,9 +940,13 @@ pub(crate) fn is_local_band_candidate(
     }) && static_selection_gate(entity, entity_type, rules, require_playfield_membership)
 }
 
-/// `MapClass` point -> cell as the tactical inverse resolves it, clamped into
-/// the map the way the app's input owner does.
-fn world_point_to_cell(
+/// `MapClass` point -> cell as the tactical inverse resolves it
+/// (`ScreenPixelToCell @ 0x006D6590`), rounded and clamped at zero the way
+/// every tactical click owner takes it: the windowed client's cursor and an
+/// API seat's screen action name the clicked cell through this one owner.
+/// Off-map sentinel behaviour is not modelled: a click above or left of the
+/// map lands on row or column 0.
+pub fn world_point_to_cell(
     world_x: f32,
     world_y: f32,
     cells: Option<&dyn crate::map::terrain::TacticalCellLookup>,
@@ -1111,6 +1149,180 @@ mod tests {
             assert_eq!(picked, Some(CellObjectMember::Entity(id)));
             let empty = pick_object_at_point(&sim, [id].iter(), None, None, x + 5000.0, y, None);
             assert_eq!(empty, None);
+        });
+    }
+
+    /// Two human houses on flat ground: `Local` (the seat) and `Enemy`, with
+    /// a cloakable infantry, an `Invisible=` infantry and an `InvisibleInGame=`
+    /// lamp for `Enemy`.
+    fn seat_scene() -> (Simulation, RuleSet, InternedId, [u64; 3]) {
+        let rules = RuleSet::from_ini_with_fixed_art_for_test(
+            &crate::rules::ini_parser::IniFile::from_str(
+                "[AircraftTypes]\n[VehicleTypes]\n\
+                 [InfantryTypes]\n0=SPOOK\n1=GHOST\n\
+                 [SPOOK]\nStrength=100\nCloakable=yes\n\
+                 [GHOST]\nStrength=100\nInvisible=yes\n\
+                 [BuildingTypes]\n0=LAMP\n[LAMP]\nStrength=100\nInvisibleInGame=yes\nInvisible=yes\n\
+                 [Clear]\nBuildable=yes\n",
+            ),
+            &crate::rules::ini_parser::IniFile::from_str("[LAMP]\nFoundation=1x1\n"),
+        )
+        .expect("test rules");
+        let mut sim = Simulation::new();
+        crate::sim::arena_fixture::flat_ground(&mut sim, &rules);
+        let mut house = InternedId::default();
+        for (index, name) in ["Local", "Enemy"].into_iter().enumerate() {
+            let id = sim.interner.intern(name);
+            let country = sim.interner.intern("Americans");
+            sim.houses
+                .register(crate::sim::house_state::HouseState::new(
+                    id,
+                    index as u8,
+                    Some(country),
+                    true,
+                    10_000,
+                    10,
+                ));
+            if index == 0 {
+                house = id;
+            }
+        }
+        let spook = sim
+            .spawn_object("SPOOK", "Enemy", 10, 10, 0, &rules)
+            .expect("spook");
+        let ghost = sim
+            .spawn_object("GHOST", "Enemy", 20, 10, 0, &rules)
+            .expect("ghost");
+        let lamp = sim
+            .spawn_object("LAMP", "Enemy", 10, 20, 0, &rules)
+            .expect("lamp");
+        (sim, rules, house, [spook, ghost, lamp])
+    }
+
+    fn anchor(sim: &Simulation, id: u64) -> (f32, f32) {
+        crate::sim::visual_position::screen_position(sim.entities().get(id).unwrap())
+    }
+
+    /// A fully cloaked enemy the seat does not sense is not drawn, so a band
+    /// over only it catches nothing and leaves the selection; uncloaked, the
+    /// same band clears it (the native clear before the owner filter).
+    #[test]
+    fn a_band_over_only_a_cloaked_enemy_catches_nothing_for_a_seat() {
+        crate::test_fixture::on_game_stack(|| {
+            let (mut sim, rules, house, [spook, ..]) = seat_scene();
+            let (x, y) = anchor(&sim, spook);
+            let band = |sim: &Simulation| {
+                let mut camera = crate::sim::seat_camera::SeatCamera::default();
+                camera.focus_on_world((x, y));
+                let order = PickFrame::of_simulation(sim, Some(&rules)).order;
+                let control =
+                    ControlProjection::for_seat(sim.session(), sim.houses(), house, None).unwrap();
+                let preflight = camera.band_preflight_order(sim, &rules, house, &order);
+                crate::sim::seat_selection::compute_box_selection_snapshot_with_playfield(
+                    SeatWorld::new(sim, Some(&rules), control),
+                    &preflight,
+                    &camera.screen_order(sim, &order),
+                    &[7],
+                    Some((sim.fog(), sim.house_alliances().as_map())),
+                    Some("Local"),
+                    x - 10.0,
+                    y - 10.0,
+                    x + 10.0,
+                    y + 10.0,
+                    false,
+                    Some(&rules),
+                    Some(sim.houses()),
+                    Some(sim.interner()),
+                    false,
+                )
+            };
+            assert!(band(&sim).is_some(), "an uncloaked enemy is caught");
+            sim.entities_mut_for_test()
+                .get_mut(spook)
+                .and_then(|entity| entity.cloak_mut_for_test())
+                .expect("a cloakable type")
+                .set_state_for_test(2);
+            assert_eq!(band(&sim), None, "a cloaked, unsensed enemy is not drawn");
+        });
+    }
+
+    /// Outside a campaign a mutually allied, fully cloaked unit draws
+    /// translucent for the seat (visual character 3), so a band over only it
+    /// catches it, as the client's draw-registered band list does.
+    #[test]
+    fn a_band_over_only_an_allied_cloaked_unit_catches_it_for_a_seat() {
+        crate::test_fixture::on_game_stack(|| {
+            let (mut sim, rules, house, _) = seat_scene();
+            sim.session.set_game_mode(
+                crate::sim::scenario_session::ScenarioGameMode::from_legacy_nonzero(true),
+            );
+            let friend = sim.interner.intern("Friend");
+            let country = sim.interner.intern("Americans");
+            sim.houses
+                .register(crate::sim::house_state::HouseState::new(
+                    friend,
+                    2,
+                    Some(country),
+                    true,
+                    10_000,
+                    10,
+                ));
+            for (a, b) in [("Local", "Friend"), ("Friend", "Local")] {
+                sim.house_alliances_mut_for_test()
+                    .entry(crate::map::houses::normalize_house_name(a))
+                    .or_default()
+                    .insert(crate::map::houses::normalize_house_name(b));
+            }
+            let spook = sim
+                .spawn_object("SPOOK", "Friend", 30, 30, 0, &rules)
+                .expect("allied spook");
+            sim.entities_mut_for_test()
+                .get_mut(spook)
+                .and_then(|entity| entity.cloak_mut_for_test())
+                .expect("a cloakable type")
+                .set_state_for_test(2);
+            let (x, y) = anchor(&sim, spook);
+            let mut camera = crate::sim::seat_camera::SeatCamera::default();
+            camera.focus_on_world((x, y));
+            let order = PickFrame::of_simulation(&sim, Some(&rules)).order;
+            assert!(
+                camera
+                    .band_preflight_order(&sim, &rules, house, &order)
+                    .contains(&spook),
+                "an allied cloaked unit draws translucent and is caught"
+            );
+        });
+    }
+
+    /// A seat's pick reads the type gates the windowed client's pick reads:
+    /// a nonlocal `Invisible=` object is dropped (`0x0069256B`), and an
+    /// `InvisibleInGame=` building is never registered (`0x006D9D5E`), so
+    /// neither a click nor a band reaches the lamp.
+    #[test]
+    fn a_seat_pick_reads_the_invisible_type_gates() {
+        crate::test_fixture::on_game_stack(|| {
+            let (sim, rules, house, [_, ghost, lamp]) = seat_scene();
+            let control =
+                ControlProjection::for_seat(sim.session(), sim.houses(), house, None).unwrap();
+            let world = SeatWorld::new(&sim, Some(&rules), control);
+            let order = PickFrame::of_simulation(&sim, Some(&rules)).order;
+            for id in [ghost, lamp] {
+                let (x, y) = anchor(&sim, id);
+                assert_eq!(
+                    pick_object_at_point(world, &order, None, None, x, y, sim.resolved_terrain()),
+                    None,
+                    "object {id} is not picked"
+                );
+            }
+            let (x, y) = anchor(&sim, lamp);
+            assert!(!band_rect_contains_drawn_object(
+                world,
+                &[lamp],
+                x - 10.0,
+                y - 10.0,
+                x + 10.0,
+                y + 10.0
+            ));
         });
     }
 }

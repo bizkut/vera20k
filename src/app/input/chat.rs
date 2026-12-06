@@ -913,7 +913,7 @@ fn place_skirmish_spawn(state: &mut AppState) -> Result<String, &'static str> {
         .ok_or("VERA:CheatUnavailable")?
         .simulation;
     let terrain = sim_tick::tactical_cells(sim).ok_or("VERA:CheatPointAtMap")?;
-    let cell = sim_tick::world_point_to_cell(x, y, Some(terrain));
+    let cell = crate::sim::seat_pick::world_point_to_cell(x, y, Some(terrain));
     let order = state
         .match_state
         .input

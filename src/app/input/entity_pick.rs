@@ -12,6 +12,7 @@ use crate::app::PlatformState;
 use crate::app::frontend::state::FrontendState;
 use crate::app::match_runtime::state::MatchState;
 use crate::app::presentation::unit_motion::UnitMotion;
+#[cfg(test)]
 use crate::map::entities::EntityCategory;
 use crate::rules::ruleset::RuleSet;
 use crate::sim::entity_store::EntityStore;
@@ -41,16 +42,10 @@ impl PickSource for PresentedWorld<'_> {
         self.unit_motion?.painted_anchor(id)
     }
     fn type_invisible(&self, entity: &crate::sim::game_entity::GameEntity) -> bool {
-        self.rules
-            .and_then(|rules| self.sim.object_type(entity.type_ref(), rules))
-            .is_some_and(|object| object.invisible)
+        crate::sim::seat_pick::object_type_invisible(self.sim, self.rules, entity)
     }
     fn invisible_in_game_building(&self, entity: &crate::sim::game_entity::GameEntity) -> bool {
-        entity.category() == EntityCategory::Structure
-            && self
-                .rules
-                .and_then(|rules| self.sim.object_type(entity.type_ref(), rules))
-                .is_some_and(|object| object.invisible_in_game)
+        crate::sim::seat_pick::object_invisible_in_game_building(self.sim, self.rules, entity)
     }
     fn entities(&self) -> &EntityStore {
         self.sim.entities()
@@ -888,7 +883,7 @@ mod tests {
         // dx = 20 scores 400, outside the anchor ellipse's 200.
         let (x, y) = (x + 20., y);
         assert_eq!(
-            crate::app::match_runtime::sim_tick::world_point_to_cell(x, y, None),
+            crate::sim::seat_pick::world_point_to_cell(x, y, None),
             (10, 10)
         );
         let pick = |sim: &Simulation, x, y| {

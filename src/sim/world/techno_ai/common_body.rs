@@ -1968,6 +1968,30 @@ fn screen_visual_character_for(
     )
 }
 
+impl crate::sim::world::Simulation {
+    /// GetVisualState(0, NULL) (`0x00703860`) for a named seat's screen: the
+    /// visual character `viewer`'s draw reads, with the `+0x41A` byte that
+    /// house would hold. 5 is Hidden: the object is not drawn, so it never
+    /// registers for that house's band (`UnitClass::DrawIt 0x0073CF6B`).
+    pub fn seat_screen_visual_character(
+        &self,
+        rules: &RuleSet,
+        entity: &crate::sim::game_entity::GameEntity,
+        viewer: crate::sim::intern::InternedId,
+    ) -> u8 {
+        screen_visual_character_for(
+            self.interner(),
+            self.session(),
+            self.fog(),
+            self.house_alliances(),
+            entity,
+            rules,
+            Some(viewer),
+            crate::sim::seat_pick::owned_by_viewer(self, entity, viewer),
+        )
+    }
+}
+
 /// Whether `viewer` sees the object at this moment as that house's
 /// screen would show it (RFC 0001 `Visible`): alive and out of limbo;
 /// the viewer's own or an ally's, or on a cell the viewer's fog shows
