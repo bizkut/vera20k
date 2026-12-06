@@ -426,7 +426,7 @@ pub(crate) fn tactical_mouse(
     match button {
         MouseButton::Left => {
             if btn_state.is_pressed() {
-                if crate::app::input::planning_mode::refuse_press_at_cursor(
+                let planning_refused = crate::app::input::planning_mode::refuse_press_at_cursor(
                     platform,
                     renderer,
                     diag,
@@ -434,22 +434,50 @@ pub(crate) fn tactical_mouse(
                     match_state,
                     process_assets,
                     persistence,
-                ) {
-                    return;
-                }
+                );
                 // PlanMgr's press 0x0063A5A0 also takes a press inside the
                 // hover node's rectangle (AC4CCC), arming AC4C38 and returning
                 // 1 (0x0063A736), so LeftDown never arms a band. RESIDUAL:
                 // natively it skips the capture too; here the capture is kept
                 // so the release still reaches `connect_at_cursor`.
-                let press_on_hover_node = crate::app::input::planning_mode::hover_node(
-                    platform,
-                    renderer,
-                    frontend,
-                    match_state,
-                    persistence,
-                )
-                .is_some();
+                let on_planning_node = !planning_refused
+                    && crate::app::input::planning_mode::hover_node(
+                        platform,
+                        renderer,
+                        frontend,
+                        match_state,
+                        persistence,
+                    )
+                    .is_some();
+                // The press's decision is the seat interface's
+                // (`sim::seat_formation_line::left_press`): LeftDown 0x004AC310
+                // refuses the band in an armed mode, and VERA's formation
+                // line takes it with its key held over a group.
+                let mut units = 0;
+                let press = crate::sim::seat_formation_line::left_press(
+                    crate::sim::seat_formation_line::LeftPressState {
+                        planning_refused,
+                        on_planning_node,
+                        pointer_armed: match_state.input.targeting.mode().is_some(),
+                        modes: match_state
+                            .match_presentation
+                            .sidebar_gadget_state
+                            .order_modes(),
+                        ferry_or_guard_armed: match_state.input.ferry.armed()
+                            || match_state.input.guard_zone.armed(),
+                        formation_key: match_state.input.formation_line.key_held(),
+                    },
+                    || {
+                        units = crate::app::input::context_order::formation_unit_count(
+                            frontend,
+                            match_state,
+                        );
+                        units
+                    },
+                );
+                if press == crate::sim::seat_formation_line::LeftPress::Refused {
+                    return;
+                }
                 // gamemd takes the mouse capture on the press edge whether or
                 // not the band drag arms: the modal gates live inside the
                 // drag-arm helper 0x004AC310, not around the capture. The
@@ -461,47 +489,17 @@ pub(crate) fn tactical_mouse(
                 if !match_state.input.tactical_mouse.begin_left_press() {
                     return;
                 }
-                // LeftDown 0x004AC310 has no planning test, so a drag off the
-                // hover node in Planning Mode makes a band box.
-                if press_on_hover_node
-                    || match_state.input.targeting.mode().is_some()
-                    || match_state
-                        .match_presentation
-                        .sidebar_gadget_state
-                        .repair_mode_on
-                    || match_state
-                        .match_presentation
-                        .sidebar_gadget_state
-                        .sell_mode_on
-                    // LeftDown 0x004AC310 also refuses the band in power mode
-                    // (+0x11B2, 0x004AC31A).
-                    || match_state
-                        .match_presentation
-                        .sidebar_gadget_state
-                        .power_mode_on
-                    // The held-drag 4AC380 never starts a band in beacon
-                    // mode (4AC3A3). RESIDUAL (kept by the maintainer): past
-                    // 4 px it raises the band flag (0x004AC496..0x004AC4B7), so
-                    // the release takes the band path over the last band's
-                    // rectangle and places no beacon when that stale rectangle
-                    // catches an object.
-                    || crate::app::input::beacon::mode_active(&match_state.match_presentation)
-                    // VERA ferry: the armed click names the drop spot.
-                    || match_state.input.ferry.armed()
-                    // VERA guard zone: the armed click names the area to guard.
-                    || match_state.input.guard_zone.armed()
-                {
-                    return; // suppress selection drag while a targeting / repair / sell / power / beacon mode is active
+                match press {
+                    crate::sim::seat_formation_line::LeftPress::Refused
+                    | crate::sim::seat_formation_line::LeftPress::Click => {}
+                    crate::sim::seat_formation_line::LeftPress::FormationLine => {
+                        begin_formation_line(match_state, units);
+                    }
+                    crate::sim::seat_formation_line::LeftPress::BandBox => match_state
+                        .input
+                        .selection_state
+                        .begin_drag(match_state.input.cursor_x, match_state.input.cursor_y),
                 }
-                // VERA formation line: with its key held and a group
-                // selected, the drag draws a line and no band box.
-                if begin_formation_line(frontend, match_state) {
-                    return;
-                }
-                match_state
-                    .input
-                    .selection_state
-                    .begin_drag(match_state.input.cursor_x, match_state.input.cursor_y);
             } else {
                 // Case 0x202 gates the whole release on the same shared capture
                 // byte and does NOT test which button set it. With the byte
@@ -600,17 +598,9 @@ pub(crate) fn tactical_mouse(
 }
 
 /// VERA formation line (`input::formation_line`): start one at the cursor
-/// when its key is held and at least two units that take a point are
-/// selected ([`crate::app::input::context_order::formation_unit_count`]). Fewer leave
-/// the press to the band box, so the key alone never blocks selecting.
-fn begin_formation_line(frontend: &FrontendState, match_state: &mut MatchState) -> bool {
-    if !match_state.input.formation_line.key_held() {
-        return false;
-    }
-    let selected = crate::app::input::context_order::formation_unit_count(frontend, match_state);
-    if selected < 2 {
-        return false;
-    }
+/// for the `units` selected units that take a point, once the press chose it
+/// ([`crate::sim::seat_formation_line::left_press`]).
+fn begin_formation_line(match_state: &mut MatchState, units: usize) {
     let world = crate::app::match_runtime::sim_tick::screen_point_to_world(
         &match_state.input,
         match_state.input.cursor_x,
@@ -618,11 +608,7 @@ fn begin_formation_line(frontend: &FrontendState, match_state: &mut MatchState) 
     );
     // Shift held as well: the drag is a block's front row.
     let block = match_state.input.hotkey_modifiers.shift_key();
-    match_state
-        .input
-        .formation_line
-        .begin(world, selected, block);
-    true
+    match_state.input.formation_line.begin(world, units, block);
 }
 
 /// What reaches `DisplayClass::BandBox_LeftUp @ 0x004AB9B0`.
@@ -827,8 +813,17 @@ fn tactical_left_up(
             );
             return;
         }
-        crate::sim::seat_targeting::TacticalPointerMode::RepairSell => {
-            crate::app::input::commands::try_repair_sell_mode_click(
+        // Repair, Sell and Power own the click (`sim::seat_mode_click`):
+        // the Off/On Line arm is `0x004ABFB3..0x004AC006`.
+        mode @ (crate::sim::seat_targeting::TacticalPointerMode::RepairSell
+        | crate::sim::seat_targeting::TacticalPointerMode::Power) => {
+            let mode = match mode {
+                crate::sim::seat_targeting::TacticalPointerMode::Power => {
+                    crate::sim::seat_targeting::TacticalPointerMode::Power
+                }
+                _ => crate::sim::seat_targeting::TacticalPointerMode::RepairSell,
+            };
+            crate::app::input::commands::mode_click(
                 platform,
                 renderer,
                 diag,
@@ -837,19 +832,7 @@ fn tactical_left_up(
                 process_assets,
                 sfx_player,
                 persistence,
-            );
-            return;
-        }
-        crate::sim::seat_targeting::TacticalPointerMode::Power => {
-            crate::app::input::power_mode::click(
-                platform,
-                renderer,
-                diag,
-                frontend,
-                match_state,
-                process_assets,
-                sfx_player,
-                persistence,
+                mode,
             );
             return;
         }

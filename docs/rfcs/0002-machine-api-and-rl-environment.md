@@ -2,7 +2,7 @@
 
 | | |
 | --- | --- |
-| RFC version | 0.26.0 |
+| RFC version | 0.27.0 |
 | Status | Draft. Phases 1 to 3 are implemented as protocol 0.3 (one seat against computers, raw interface, the `pyvera` environment and the mini-games: [protocol](../api/protocol.md), [environment](../api/environment.md), [mini-games](../api/mini_games.md)); each phase's residuals are listed below its as-built section ([2](#phase-2-as-built), [3](#phase-3-as-built)). Phase 4's replay, exchange, observers, chat, interface track and mod launches are built ([as built so far](#phase-4-as-built-so-far)); the LAN comparison is recorded below. The phase 0 budget targets remain to be measured when asked for. |
 | Created | 2026-11-30 |
 | APIs | `vera:api@0.16` (preview) |
@@ -1974,7 +1974,7 @@ untracked like an interface `Select`, and is sealed at its next step. Residuals:
 superweapon releases wait for the radar's keep table and pick (the radar placement's visibility
 is the last tactical latch, which a headless seat lacks); beacons are the next chain (below); the
 repair, sell and on-line clicks,
-ferry, guard-zone and formation-line clicks remain chain 4c; FireTacticalSW is a Phobos residual
+ferry, guard-zone and formation-line clicks remain chain 4c (below); FireTacticalSW is a Phobos residual
 (above). The PowersUpBuilding proximity arm (`0x004ABA64..0x004ABA9D`) stays dormant as in the
 client.
 
@@ -2015,6 +2015,41 @@ DetermineAction's 0x3D owner/cloak and type `+0xC9A` gates (`0x00692677..0x00692
 applied, as in the windowed client (a beacon over a cloaked enemy is selected rather than
 nothing); the search compares the exact squared distance with 128² where the game truncates
 `Sqrt_Approx`, which can differ only at the 128-lepton edge.
+
+### Phase 6, chain 4c as built (protocol 0.23)
+
+The clicks a mode owns. The Repair, Sell and Power decision moved to one core owner,
+`sim::seat_mode_click`: DetermineAction's repair (`0x006927CD..0x0069280D`), sell (`0x006929F2`),
+Ares SellUnit (`10057E70`, hook `0x6929FC`), wall sale (a visible own wall Cell, not (0,0)) and
+power arms (`0x00692815..0x00692893`, Ares `1005C790` hook `0x0069281E`), with the commands
+`BandBox_LeftUp 0x004AB9B0` queues for them (ToggleRepair, SELL, SellWall, Off/On Line
+`0x004ABFB3..0x004AC006`), out of `app/input/commands.rs` and `app/input/power_mode.rs`. The
+windowed client's cursor feedback and release and an API seat's `spatial_order` call it with
+their own pick, Cell, control projection and viewer. VERA's formation line moved to
+`sim::seat_formation_line`: the drawn trail (`FormationPath`, its 4-pixel node spacing and
+30-pixel line length), the block rows, the least-travel matching and the orders (each unit's
+plain Cell click, its move flash first), out of `app/input/formation_line.rs` and
+`app/input/context_order/formation.rs`; the client keeps the held key and the drag. Planning
+Mode's node click uses the simulation's PlanMgr owners already in core (press refusal
+`0x0063A5A0`, hover node `0x00638E60`, release `0x0063A8E0`, connect `0x0063AD50`); the
+selection's planning actors moved to `seat_planning::planning_actors`.
+
+Protocol 0.23: `spatial_order` takes the Repair, Sell and on-line clicks and Planning Mode's node
+click; `ActionFormationLine` is the formation line drag, its path in screen-layer bins, each
+mapped to its bin's sample point before the client's pixel rules, so the layer's resolution
+limits the line's precision. Commands are the client's, through the batch: offline through the
+frame ingress, lockstep through the exchange. The mode click's target is the seat's own pick
+(fog and VisualCharacter as chain 4a), only the seat's own objects take it, and a wall needs a
+Cell the seat sees, so a click reveals nothing the player would not see.
+
+Ambiguities resolved here: a mode click over nothing it takes is an admitted click with no
+command, as the client's; a refused Planning press is an admitted no-op; a formation line
+without the key held is `NOT_PERMITTED` (it would be a band box, `select_rect`), and with fewer
+than two units `INVALID_ARGUMENT` (the press would arm a band box too). Residuals: the ferry and
+guard-zone clicks need their per-frame drivers in core, run per seat (chain 4d); the Planning
+node tests read the seat camera's world sample where the client rounds its camera first, which
+can differ by a pixel at a node's edge; a formation line uses the plain Move order mode, as the
+API has no attack-move mode key.
 
 ## Risks
 
@@ -2059,6 +2094,7 @@ nothing); the search compares the exact squared distance with 128² where the ga
 
 | Version | Date | Change |
 | --- | --- | --- |
+| 0.27.0 | 2026-12-06 | Phase 6, chain 4c (protocol 0.23): the Repair, Sell and Power click decision moved to `sim::seat_mode_click` for the client cursor, the client release and the API; the formation line moved to `sim::seat_formation_line`; `spatial_order` takes the mode clicks and Planning Mode's node click; `ActionFormationLine`. Residuals: ferry and guard-zone clicks with their drivers (chain 4d). |
 | 0.26.0 | 2026-12-06 | Phase 6 beacons (protocol 0.22). `BeaconManagerClass` and its placement, delete, select and visibility owners moved to `sim::seat_beacons` for the client and every seat; one manager per seat, records relayed between seats as received records; the release's beacon arms, the Delete key's beacon arm, `ALERT_KIND_BEACON` and `ObservationRaw.beacons`. Out of band; the client's records are unchanged. Residuals: the beacon label, the minimap beacon release. |
 | 0.25.0 | 2026-12-06 | Phase 6, chain 4b: building placement and superweapon targeting (protocol 0.21). The armed pointer and placement transaction moved to `sim::seat_targeting` for the client and every seat; `PlaceBuilding`, `SuperWeaponTarget`, `RightClick`, `ObservationUI.targeting`; `Order` routes to the armed mode; raw row 12 takes the client's local refusal; the placement preview takes its viewer (finding 12). FireTacticalSW recorded as a Phobos residual: the Phobos superweapon sidebar is in no build. Residuals: minimap forms, beacons (next chain), chain 4c clicks. |
 | 0.24.0 | 2026-12-06 | Phase 6, chain 4a: the screen spatial actions (protocol 0.20). `SelectPoint`, `SelectRect`, `Order` and `UnitCommand` at a `SpatialPoint` through the seat's pick and the client's own release owners, `CameraMove{minimap_point, screen_point}`, and `ACTION_RESULT_STALE_CAMERA` for a stale stamp. The click-cell resolution has one owner (`seat_pick::world_point_to_cell`) and the headless band preflight registers live buildings in bulk. Residuals: the minimap order forms (radar object pick and keep table), and the mode clicks of chains 4b and 4c. |

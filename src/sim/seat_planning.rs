@@ -370,6 +370,21 @@ pub fn admit_plan_selection_reserved(
     Ok(())
 }
 
+/// The selection a Planning Mode node click acts for: with custom control
+/// grants, only the actors the seat may order
+/// ([`crate::sim::seat_interface::projected_actor_can_order`]).
+pub fn planning_actors(
+    sim: &crate::sim::world::Simulation,
+    control: &crate::sim::world::ControlProjection<'_>,
+    mut selected: Vec<u64>,
+) -> Vec<u64> {
+    if sim.session().has_custom_control_grants() {
+        selected
+            .retain(|&id| crate::sim::seat_interface::projected_actor_can_order(sim, control, id));
+    }
+    selected
+}
+
 /// The 16-node path bound over the appends `reserved` holds: every actor an
 /// append touches (the selected actors and every live member of the tail
 /// nodes they extend, plus every actor a reserved record fans out to) must

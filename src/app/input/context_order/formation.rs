@@ -1,7 +1,7 @@
 //! VERA formation orders: the formation line drag, formation lock toggling and
 //! the locked units' move cells.
 
-use super::{context_order_receiver, finish_order, move_click_command, push_move_flash};
+use super::finish_order;
 use crate::app::PlatformState;
 use crate::app::diagnostics::state::DiagnosticsState;
 use crate::app::frontend::state::FrontendState;
@@ -12,9 +12,6 @@ use crate::app::persistence::PersistenceState;
 use crate::app::process_assets::ProcessAssets;
 use crate::app::renderer_state::RendererState;
 use crate::audio::sfx::SfxPlayer;
-use crate::sim::combat::TargetKind;
-use crate::sim::command::CommandEnvelope;
-use crate::sim::intern::InternedId;
 use crate::sim::seat_formation::standing_cell;
 
 
@@ -40,20 +37,12 @@ pub(crate) fn formation_unit_count(frontend: &FrontendState, match_state: &Match
     .len()
 }
 
-
-
-/// VERA formation line (`input::formation_line`), not gamemd: the selection's
-/// units each take their own point on the drawn line or in the dragged block;
-/// [`crate::app::input::formation_line::assign`] decides who takes which.
-///
-/// Every order is the plain Cell click's own, as if that unit had been
-/// clicked there alone: its destination from
-/// [`crate::sim::seat_interface::ordinary_cell_move_goal`] and its Move, or
-/// attack-move in that mode, from [`move_click_command`]. Buildings take no
-/// point. The first selected object flashes and speaks, as for one click.
-///
-/// Returns `false`, having ordered nothing, in Planning Mode and when fewer
-/// than two units can take a point; the release is then an ordinary click.
+/// VERA formation line, not gamemd: queue the orders the seat interface
+/// gives the selection for the drawn `path`
+/// ([`crate::sim::seat_formation_line::formation_line_orders`]); the first
+/// receiver flashes and speaks, as for one click. Returns `false`, having
+/// ordered nothing, in Planning Mode and when fewer than two units can take
+/// a point; the release is then an ordinary click.
 pub(crate) fn queue_formation_line(
     platform: &PlatformState,
     renderer: &RendererState,
@@ -63,94 +52,34 @@ pub(crate) fn queue_formation_line(
     process_assets: &ProcessAssets,
     sfx_player: &mut Option<SfxPlayer>,
     persistence: &PersistenceState,
-    path: &crate::app::input::formation_line::FormationPath,
+    path: &crate::sim::seat_formation_line::FormationPath,
 ) -> bool {
-    let order_mode = match_state.input.queued_order_mode;
     let Some(owner) = preferred_local_owner(match_state) else {
         return false;
     };
-    let current_objects = selected_stable_ids_in_order(
+    let selected = selected_stable_ids_in_order(
         match_state.sim_runtime.runtime().map(|rt| &rt.simulation),
         crate::app::state::active_rules(frontend, match_state),
         &match_state.input.selection_order,
         match_state.input.selection_order_pending,
     );
-    if match_state.input.planning.active() {
-        return false;
-    }
     let Some(rt) = match_state.sim_runtime.runtime() else {
         return false;
     };
-    let resources = &rt.resources;
     let sim = &rt.simulation;
-    let owner_id: InternedId = sim.interner().get(&owner).unwrap_or_default();
-    let execute_tick = sim.session().tick();
-    let control = sim.control_projection();
-    let mut current_objects = current_objects;
-    current_objects.retain(|&actor| context_order_receiver(sim, &control, actor));
-    let units = crate::sim::seat_formation::formation_units(
+    let Some(orders) = crate::sim::seat_formation_line::formation_line_orders(
         sim,
-        &control,
-        &current_objects,
-        standing_cell,
-        resources.rules.ares(),
-    );
-    if units.len() < 2 {
+        &rt.resources.rules,
+        &sim.control_projection(),
+        sim.interner().get(&owner).unwrap_or_default(),
+        sim.session().tick(),
+        &selected,
+        path,
+        match_state.input.queued_order_mode,
+        match_state.input.planning.active(),
+    ) else {
         return false;
-    }
-    let cells = crate::app::match_runtime::sim_tick::tactical_cells(sim);
-    let points: Vec<(i32, i32)> = path
-        .points(units.len())
-        .into_iter()
-        .map(|(x, y)| {
-            let cell =
-                sim.clamped_click_cell(crate::sim::seat_pick::world_point_to_cell(x, y, cells));
-            (i32::from(cell.0), i32::from(cell.1))
-        })
-        .collect();
-    let mut queued: Vec<CommandEnvelope> = Vec::new();
-    for (stable_id, cell) in crate::app::input::formation_line::assign(&units, &points) {
-        let (Ok(rx), Ok(ry)) = (u16::try_from(cell.0), u16::try_from(cell.1)) else {
-            continue;
-        };
-        push_move_flash(
-            &mut queued,
-            sim,
-            &control,
-            &resources.rules,
-            owner_id,
-            execute_tick,
-            &current_objects,
-            stable_id,
-            (rx, ry),
-            false,
-        );
-        let Some(goal) = crate::sim::seat_interface::ordinary_cell_move_goal_with(
-            sim,
-            &control,
-            &resources.rules,
-            owner_id,
-            stable_id,
-            (rx, ry),
-            false,
-        ) else {
-            continue;
-        };
-        queued.push(CommandEnvelope::new(
-            owner_id,
-            execute_tick,
-            move_click_command(
-                sim,
-                &resources.rules,
-                order_mode,
-                stable_id,
-                TargetKind::Cell(goal.0, goal.1),
-            ),
-        ));
-    }
-    if queued.is_empty() {
-        return false;
-    }
+    };
     finish_order(
         platform,
         renderer,
@@ -160,8 +89,8 @@ pub(crate) fn queue_formation_line(
         process_assets,
         sfx_player,
         persistence,
-        queued,
-        current_objects.first().copied(),
+        orders.commands,
+        orders.receivers.first().copied(),
         false,
         None,
     )

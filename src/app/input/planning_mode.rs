@@ -636,16 +636,15 @@ fn queue_orders_in_sim(
 }
 
 fn selected_planning_actors(frontend: &FrontendState, match_state: &MatchState) -> Vec<u64> {
-    let mut selected = selected_in_order(frontend, match_state);
-    if let Some(rt) = match_state.sim_runtime.runtime()
-        && rt.simulation.session().has_custom_control_grants()
-    {
-        let sim = &rt.simulation;
-        let control = sim.control_projection();
-        selected
-            .retain(|&id| crate::sim::seat_interface::projected_actor_can_order(sim, &control, id));
+    let selected = selected_in_order(frontend, match_state);
+    match match_state.sim_runtime.runtime() {
+        Some(rt) => crate::sim::seat_planning::planning_actors(
+            &rt.simulation,
+            &rt.simulation.control_projection(),
+            selected,
+        ),
+        None => selected,
     }
-    selected
 }
 
 /// The hover node AC4CCC (0x00638E60): an own node under the cursor the

@@ -367,79 +367,56 @@ fn find_cursor_feedback_kind(
     // DetermineAction's no-selection path keeps Repair/Sell only when no
     // armed Super overrides it. Use the same priority as the release owner;
     // its target admission still supplies wrench/dollar or refusal feedback.
+    // Repair, Sell and Power keep the click only when no armed Super
+    // overrides them (the release owner's priority); the mode click's answer
+    // (`sim::seat_mode_click`) draws the wrench/dollar, SellUnit or the
+    // Ares TogglePower/NoTogglePower entries (10057F10), or the refusal.
     if matches!(
         pointer_mode,
         crate::sim::seat_targeting::TacticalPointerMode::RepairSell
+            | crate::sim::seat_targeting::TacticalPointerMode::Power
     ) {
-        let repair = match_state
-            .match_presentation
-            .sidebar_gadget_state
-            .repair_mode_on;
-        let (wx, wy) = crate::app::match_runtime::sim_tick::screen_point_to_world(
-            &match_state.input,
-            match_state.input.cursor_x,
-            match_state.input.cursor_y,
+        let power = matches!(
+            pointer_mode,
+            crate::sim::seat_targeting::TacticalPointerMode::Power
         );
-        // Ares 3.0 10057E70 (hook 0x6929FC): an own sellable Unit or
-        // Aircraft answers SellUnit.
-        if !repair
-            && crate::app::input::commands::own_sellable_unit_under_point(
-                platform,
-                frontend,
-                match_state,
-                wx,
-                wy,
-            )
-            .is_some()
-        {
-            return Some(CursorFeedbackKind::SellUnit);
-        }
-        let valid = if repair {
-            crate::app::input::commands::own_repairable_building_under_point(
-                platform,
-                frontend,
-                match_state,
-                wx,
-                wy,
-            )
-            .is_some()
+        let pointer = if power {
+            crate::sim::seat_targeting::TacticalPointerMode::Power
         } else {
-            crate::app::input::commands::own_sellable_building_under_point(
-                platform,
-                frontend,
-                match_state,
-                wx,
-                wy,
-            )
-            .is_some()
-                || crate::app::input::commands::sell_wall_under_cursor_is_eligible(
-                    platform,
-                    frontend,
-                    match_state,
-                )
+            crate::sim::seat_targeting::TacticalPointerMode::RepairSell
         };
-        return Some(if repair {
-            CursorFeedbackKind::RepairMode(valid)
-        } else {
-            CursorFeedbackKind::SellMode(valid)
-        });
-    }
-    // DetermineAction's power arm (`0x00692815`, Ares `1005C790`): the
-    // Ares cursor table (10057F10) draws its TogglePower/NoTogglePower
-    // entries.
-    if matches!(
-        pointer_mode,
-        crate::sim::seat_targeting::TacticalPointerMode::Power
-    ) {
-        let kind = CursorFeedbackKind::TogglePower(
-            super::power_mode::building_under_cursor(platform, frontend, match_state).is_some(),
+        let answer = crate::app::input::commands::mode_click_at_cursor(
+            platform,
+            frontend,
+            match_state,
+            pointer,
         );
-        return Some(super::ares_cursor::tactical(
-            kind,
-            &crate::sim::seat_cursor::ares_cursor::CursorOverrides::default(),
-            0,
-            crate::app::state::active_rules(frontend, match_state),
-        ));
+        use crate::sim::seat_mode_click::ModeClick;
+        return Some(match answer {
+            Some(ModeClick::SellUnit(_)) => CursorFeedbackKind::SellUnit,
+            Some(ModeClick::Repair(target)) => CursorFeedbackKind::RepairMode(target.is_some()),
+            Some(ModeClick::Sell(command)) => CursorFeedbackKind::SellMode(command.is_some()),
+            Some(ModeClick::Power(target)) => super::ares_cursor::tactical(
+                CursorFeedbackKind::TogglePower(target.is_some()),
+                &crate::sim::seat_cursor::ares_cursor::CursorOverrides::default(),
+                0,
+                crate::app::state::active_rules(frontend, match_state),
+            ),
+            None if power => super::ares_cursor::tactical(
+                CursorFeedbackKind::TogglePower(false),
+                &crate::sim::seat_cursor::ares_cursor::CursorOverrides::default(),
+                0,
+                crate::app::state::active_rules(frontend, match_state),
+            ),
+            None if match_state
+                .match_presentation
+                .sidebar_gadget_state
+                .repair_mode_on =>
+            {
+                CursorFeedbackKind::RepairMode(false)
+            }
+            None => CursorFeedbackKind::SellMode(false),
+        });
     }
     // No early return for an empty selection here. `242c79ad0` carried
     // `if selected.is_empty() { return None; }` (no comment, no native

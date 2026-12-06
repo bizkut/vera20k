@@ -574,6 +574,23 @@ fn check_action(
                 formation_locks,
             },
         ),
+        proto::action::Action::FormationLine(line) => spatial::check_formation_line(
+            context,
+            action,
+            line,
+            spatial::OrderInterface {
+                selection,
+                camera,
+                order_modes,
+                sidebar,
+                targeting,
+                beacons,
+                input_modes,
+                planning,
+                plan_reservation,
+                formation_locks,
+            },
+        ),
         proto::action::Action::UnitCommand(command) => {
             spatial::check_unit_command(context, action, command, selection, camera)
         }
@@ -4972,6 +4989,427 @@ mod tests {
                 scenario.sim().projected_control_groups()[3],
                 before,
                 "a refused batch commits no command"
+            );
+        });
+    }
+
+    /// The seat's interface for one chain-4c batch: the click's modes and the
+    /// seat's opening camera.
+    struct ModeSeat {
+        selection: SeatSelection,
+        modes: SeatOrderModes,
+        input_modes: SeatInputModes,
+        planning: SeatPlanningMode,
+        targeting: SeatTargeting,
+        camera: SeatCamera,
+    }
+
+    impl ModeSeat {
+        fn new(scenario: &HeadlessScenario, house: InternedId) -> Self {
+            Self {
+                selection: SeatSelection::default(),
+                modes: SeatOrderModes::default(),
+                input_modes: SeatInputModes::default(),
+                planning: SeatPlanningMode::default(),
+                targeting: SeatTargeting::default(),
+                camera: SeatCamera::opening(
+                    scenario.sim(),
+                    house,
+                    vera20k_core::sim::seat_camera::CameraView::stock(),
+                    scenario.runtime.view().playfield_authority().0,
+                ),
+            }
+        }
+
+        fn check(
+            &mut self,
+            scenario: &HeadlessScenario,
+            actions: &[proto::Action],
+        ) -> Result<Vec<CheckedAction>, Vec<proto::ActionResult>> {
+            check_actions_with_interface(
+                scenario,
+                0,
+                actions,
+                0,
+                &[],
+                false,
+                &mut self.selection,
+                &mut SeatControlGroups::default(),
+                &mut self.modes,
+                &mut self.planning,
+                &PlanReservation::default(),
+                &mut SeatSidebar::default(),
+                &mut self.targeting,
+                &mut SeatBeacons::default(),
+                &mut self.camera,
+                &mut self.input_modes,
+                &mut FormationLocks::default(),
+                &mut RadarEvents::default(),
+                SpatialCameraSetup::stock(),
+            )
+        }
+
+        /// The stock screen bin holding `id`'s pick anchor.
+        fn bin_of(&self, scenario: &HeadlessScenario, id: u64) -> proto::SpatialPoint {
+            let entity = scenario.sim().entities().get(id).expect("the object");
+            let (x, y) = vera20k_core::sim::visual_position::screen_position(entity);
+            let (i, j) = vera20k_core::sim::seat_spatial::SpatialProjection::new(
+                SpatialCameraSetup::stock(),
+                &self.camera,
+            )
+            .screen_world_point_bin(x, y)
+            .expect("the object is on screen");
+            proto::SpatialPoint { x: j, y: i }
+        }
+
+        fn order(&self, id: u32, point: proto::SpatialPoint) -> proto::Action {
+            proto::Action {
+                action_id: id,
+                camera_revision: self.camera.revision(),
+                action: Some(proto::action::Action::SpatialOrder(
+                    proto::ActionSpatialOrder {
+                        point: Some(point),
+                        ..Default::default()
+                    },
+                )),
+            }
+        }
+    }
+
+    /// Spawn `type_id` for `owner` on the first free cell near `(mx, my)`.
+    fn spawn_near(
+        scenario: &mut HeadlessScenario,
+        type_id: &str,
+        owner: InternedId,
+        (mx, my): (u16, u16),
+        offsets: &[(i16, i16)],
+    ) -> u64 {
+        let owner = scenario.sim().interner().resolve(owner).to_owned();
+        let rules = scenario.runtime.resources.rules.clone();
+        offsets
+            .iter()
+            .find_map(|&(dx, dy)| {
+                let x = mx.checked_add_signed(dx)?;
+                let y = my.checked_add_signed(dy)?;
+                scenario
+                    .runtime
+                    .simulation
+                    .spawn_object(type_id, &owner, x, y, 0, &rules)
+            })
+            .unwrap_or_else(|| panic!("a free cell for {type_id}"))
+    }
+
+    /// Chain 4c: Sell and Repair own an empty selection's release
+    /// (`sim::seat_mode_click`; entering the mode unselects): the seat's own
+    /// building under its pick takes the SELL or REPAIR event, another
+    /// house's takes nothing, and the mode stays armed.
+    #[test]
+    #[ignore = "requires the retail install: set RA2_DIR to the game folder"]
+    fn sell_and_repair_clicks_take_only_the_seats_own_building() {
+        fixture::on_game_stack(|| {
+            let mut scenario = fixture::alamo();
+            let (house, _, cell) = seat_state(&scenario);
+            let enemy = scenario.sim().houses().order()[1];
+            let around = [(3, 0), (0, 3), (-3, 0), (0, -3), (4, 4), (-4, 4)];
+            let own = spawn_near(&mut scenario, "GAPOWR", house, cell, &around);
+            let theirs = spawn_near(&mut scenario, "NAPOWR", enemy, cell, &around[1..]);
+            fixture::run(&mut scenario, 1);
+            let mut seat = ModeSeat::new(&scenario, house);
+            seat.modes.toggle_selection_mode(
+                vera20k_core::sim::seat_order_modes::SelectionMode::Sell,
+                false,
+                1,
+            );
+            let at_own = seat.bin_of(&scenario, own);
+            let checked = seat
+                .check(&scenario, &[seat.order(1, at_own.clone())])
+                .expect("the sell click is admitted");
+            assert_eq!(
+                checked[0].commands,
+                vec![Command::SellBuilding { entity_id: own }]
+            );
+            assert!(seat.modes.sell(), "the mode is sticky");
+            assert!(seat.selection.ordered().is_empty(), "no selection change");
+            let at_theirs = seat.bin_of(&scenario, theirs);
+            let checked = seat
+                .check(&scenario, &[seat.order(2, at_theirs)])
+                .expect("a refused target is an admitted click");
+            assert!(
+                checked[0].commands.is_empty(),
+                "another house's building: {:?}",
+                checked[0].commands
+            );
+
+            scenario
+                .runtime
+                .simulation
+                .entity_mut_for_test(own)
+                .expect("the plant")
+                .health
+                .set_for_test(100);
+            seat.modes.toggle_selection_mode(
+                vera20k_core::sim::seat_order_modes::SelectionMode::Repair,
+                false,
+                1,
+            );
+            let checked = seat
+                .check(&scenario, &[seat.order(3, at_own)])
+                .expect("the repair click is admitted");
+            assert_eq!(
+                checked[0].commands,
+                vec![Command::ToggleRepair { entity_id: own }]
+            );
+        });
+    }
+
+    /// Chain 4c: Planning Mode's node click (PlanMgr `0x0063A8E0`): with
+    /// nothing selected it retains the node as the seat's highlight; with the
+    /// node's unit selected it sends the connect record.
+    #[test]
+    #[ignore = "requires the retail install: set RA2_DIR to the game folder"]
+    fn a_planning_node_click_highlights_or_connects() {
+        fixture::on_game_stack(|| {
+            let mut scenario = fixture::alamo();
+            let (house, mcv, (mx, my)) = seat_state(&scenario);
+            let plan = plan_action(
+                1,
+                &[mcv],
+                proto::ActionRawPlan {
+                    nodes: vec![
+                        plan_node(0, mx + 2, my),
+                        plan_node(0, mx + 2, my + 3),
+                        plan_node(0, mx + 5, my + 3),
+                    ],
+                    ..Default::default()
+                },
+            );
+            let checked = check_actions(&scenario, 0, &[plan]).expect("the plan is admitted");
+            let commands: Vec<_> = checked.iter().flat_map(|c| c.commands.clone()).collect();
+            run_commands(&mut scenario, house, &commands);
+            let mut seat = ModeSeat::new(&scenario, house);
+            seat.planning.set_active(true);
+            // The screen bin whose sample point hits a node.
+            let projection = vera20k_core::sim::seat_spatial::SpatialProjection::new(
+                SpatialCameraSetup::stock(),
+                &seat.camera,
+            );
+            let (width, height) = SpatialCameraSetup::stock().screen();
+            let (point, node) = (0..height)
+                .flat_map(|y| (0..width).map(move |x| (x, y)))
+                .find_map(|(x, y)| {
+                    let world = projection.screen_bin_world_sample(y, x)?;
+                    let native = [world.0.floor() as i32, world.1.floor() as i32];
+                    let node = scenario
+                        .sim()
+                        .planning_input_node_at_screen(house, None, native)?;
+                    Some((proto::SpatialPoint { x, y }, node))
+                })
+                .expect("a planned node on screen");
+            let checked = seat
+                .check(&scenario, &[seat.order(2, point.clone())])
+                .expect("the node click is admitted");
+            assert!(checked[0].commands.is_empty());
+            assert_eq!(
+                seat.planning.highlighted_node(),
+                Some(node),
+                "the node is retained"
+            );
+
+            seat.selection.replace([mcv]);
+            let checked = seat
+                .check(&scenario, &[seat.order(3, point)])
+                .expect("the connect is admitted");
+            assert!(
+                matches!(
+                    checked[0].commands.as_slice(),
+                    [Command::SynchronizedRecord { .. }]
+                ),
+                "the connect record: {:?}",
+                checked[0].commands
+            );
+            // A press PlanMgr refuses (`0x0063A5A0`) arms nothing: the
+            // release over that node does nothing.
+            let refused = (0..height)
+                .flat_map(|y| (0..width).map(move |x| (x, y)))
+                .find_map(|(x, y)| {
+                    let world = projection.screen_bin_world_sample(y, x)?;
+                    let native = [world.0.floor() as i32, world.1.floor() as i32];
+                    scenario
+                        .sim()
+                        .planning_press_refusal(&[mcv], native)
+                        .map(|_| proto::SpatialPoint { x, y })
+                })
+                .expect("a node the MCV's press is refused at");
+            let checked = seat
+                .check(&scenario, &[seat.order(4, refused.clone())])
+                .expect("the refused press is an admitted no-op");
+            assert!(checked[0].commands.is_empty(), "{:?}", checked[0].commands);
+            // A formation drag pressed there is refused too, though it is
+            // released over open ground: the press point decides.
+            let ground = seat.bin_of(&scenario, mcv);
+            let second = spawn_near(
+                &mut scenario,
+                "E1",
+                house,
+                (mx, my),
+                &[(-2, 0), (0, -2), (-2, -2), (2, -2)],
+            );
+            seat.selection.replace([mcv, second]);
+            seat.input_modes.set_formation_line(true);
+            let drag = proto::Action {
+                action_id: 6,
+                camera_revision: seat.camera.revision(),
+                action: Some(proto::action::Action::FormationLine(
+                    proto::ActionFormationLine {
+                        path: vec![refused.clone(), ground.clone()],
+                        block: false,
+                    },
+                )),
+            };
+            let checked = seat
+                .check(&scenario, &[drag])
+                .expect("the refused press is an admitted no-op");
+            assert!(checked[0].commands.is_empty(), "{:?}", checked[0].commands);
+            seat.input_modes.set_formation_line(false);
+            // A building selected: the press refuses it anywhere (NoBuildings),
+            // so a click on open ground does nothing either.
+            let plant = spawn_near(
+                &mut scenario,
+                "GAPOWR",
+                house,
+                (mx, my),
+                &[(-3, 0), (0, -3), (-4, -4), (4, -4)],
+            );
+            seat.selection.replace([plant]);
+            let ground = seat.bin_of(&scenario, mcv);
+            let checked = seat
+                .check(&scenario, &[seat.order(5, ground)])
+                .expect("the refused press is an admitted no-op");
+            assert!(checked[0].commands.is_empty(), "{:?}", checked[0].commands);
+        });
+    }
+
+    /// Chain 4c: VERA's formation line. With the key held, a drag over the
+    /// selection's units gives each its own point; without the key it is a
+    /// band box, refused; a drag too short is the ordinary release.
+    #[test]
+    #[ignore = "requires the retail install: set RA2_DIR to the game folder"]
+    fn a_formation_line_spreads_the_selection_along_the_drag() {
+        fixture::on_game_stack(|| {
+            let mut scenario = fixture::alamo();
+            let (house, mcv, cell) = seat_state(&scenario);
+            let around = [(2, 0), (2, 1), (2, 2), (3, 0), (3, 1), (3, 2), (4, 0)];
+            let units: Vec<u64> = (0..3)
+                .map(|index| spawn_near(&mut scenario, "E1", house, cell, &around[index..]))
+                .collect();
+            fixture::run(&mut scenario, 1);
+            let mut seat = ModeSeat::new(&scenario, house);
+            seat.selection.replace(units.iter().copied());
+            let start = seat.bin_of(&scenario, mcv);
+            let path: Vec<_> = (0..6)
+                .map(|step| proto::SpatialPoint {
+                    x: start.x + step * 2,
+                    y: start.y + 4,
+                })
+                .collect();
+            let revision = seat.camera.revision();
+            let line = |id, path: Vec<proto::SpatialPoint>| proto::Action {
+                action_id: id,
+                camera_revision: revision,
+                action: Some(proto::action::Action::FormationLine(
+                    proto::ActionFormationLine { path, block: false },
+                )),
+            };
+            let refused = seat
+                .check(&scenario, &[line(1, path.clone())])
+                .expect_err("without the key the drag is a band box");
+            assert_eq!(
+                refused[0].code,
+                proto::ActionResultCode::ActionResultNotPermitted as i32
+            );
+            seat.input_modes.set_formation_line(true);
+            let checked = seat
+                .check(&scenario, &[line(2, path.clone())])
+                .expect("the line is admitted");
+            let destinations: std::collections::BTreeSet<_> = checked[0]
+                .commands
+                .iter()
+                .filter_map(|command| match command {
+                    Command::Move {
+                        entity_id,
+                        target_rx,
+                        target_ry,
+                        ..
+                    } if units.contains(entity_id) => Some((*target_rx, *target_ry)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                destinations.len(),
+                3,
+                "each unit its own point: {:?}",
+                checked[0].commands
+            );
+            // One bin is no line: the ordinary release, everyone to one cell.
+            let checked = seat
+                .check(&scenario, &[line(3, path[..1].to_vec())])
+                .expect("a click is admitted");
+            assert!(
+                checked[0]
+                    .commands
+                    .iter()
+                    .any(|command| matches!(command, Command::Move { .. })),
+                "the ordinary release orders: {:?}",
+                checked[0].commands
+            );
+        });
+    }
+
+    /// The formation line's press is the client's (`left_press`): an armed
+    /// placement keeps the drag a click, so its release places at the last
+    /// point and orders no line.
+    #[test]
+    #[ignore = "requires the retail install: set RA2_DIR to the game folder"]
+    fn an_armed_placement_turns_a_formation_drag_into_its_click() {
+        fixture::on_game_stack(|| {
+            let mut scenario = fixture::alamo();
+            let (house, mcv, cell) = seat_state(&scenario);
+            let around = [(2, 0), (2, 1), (2, 2), (3, 0), (3, 1)];
+            let units: Vec<u64> = (0..2)
+                .map(|index| spawn_near(&mut scenario, "E1", house, cell, &around[index..]))
+                .collect();
+            fixture::run(&mut scenario, 1);
+            let mut seat = ModeSeat::new(&scenario, house);
+            seat.selection.replace(units.iter().copied());
+            seat.input_modes.set_formation_line(true);
+            assert!(seat.targeting.begin_building_placement("GAPOWR", 1, house));
+            let start = seat.bin_of(&scenario, mcv);
+            let path: Vec<_> = (0..6)
+                .map(|step| proto::SpatialPoint {
+                    x: start.x + step * 2,
+                    y: start.y + 4,
+                })
+                .collect();
+            let drag = proto::Action {
+                action_id: 1,
+                camera_revision: seat.camera.revision(),
+                action: Some(proto::action::Action::FormationLine(
+                    proto::ActionFormationLine { path, block: false },
+                )),
+            };
+            let outcome = seat.check(&scenario, &[drag]);
+            let moves = outcome.as_ref().map_or(0, |checked| {
+                checked[0]
+                    .commands
+                    .iter()
+                    .filter(|command| matches!(command, Command::Move { .. }))
+                    .count()
+            });
+            assert_eq!(moves, 0, "the placement takes the release: {outcome:?}");
+            assert_eq!(
+                seat.targeting.armed_building_type(),
+                Some("GAPOWR"),
+                "the placement's click, not a line"
             );
         });
     }
