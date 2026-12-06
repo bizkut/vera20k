@@ -1,7 +1,7 @@
 # Machine API protocol
 
 How a program plays VERA20k without the window: the wire, the roles, the match's statuses and
-every request of protocol version 0.24. The design and its later phases are
+every request of protocol version 0.25. The design and its later phases are
 [RFC 0002](../rfcs/0002-machine-api-and-rl-environment.md); the messages are
 [`api/proto/vera20k_api/api.proto`](../../api/proto/vera20k_api/api.proto) and
 [`raw.proto`](../../api/proto/vera20k_api/raw.proto), whose comments describe each field. A
@@ -481,8 +481,11 @@ keys do; `MODE_FORMATION_LOCK` runs the client's toggle (`sim::seat_formation`):
 selection's places or unlocks it when it is one locked formation already, fewer than two units
 do nothing, and `off` unlocks. `MODE_FERRY_WAYPOINT` (0.24) is the Planning Mode key held while
 the Ferry click is armed: while it is on, each `spatial_order` is a waypoint click. It holds only
-while the Ferry click is armed, and dropping the click lets go of it and its waypoints. The
-tactical point each armed mode completes is the phase 6 spatial action. `delete_marked` is the Delete key: it deletes the seat's retained Planning Mode
+while the Ferry click is armed, and dropping the click lets go of it and its waypoints.
+`MODE_GUARD_SUPPORT` (0.25) is the Guard key on support buildings: `on` arms the Support click
+when no selected object takes the retail Guard key's AreaGuard and a selected building has a
+guard-compatible superweapon (it disarms the Ferry click), `off` drops an armed Support click.
+The tactical point each armed mode completes is the phase 6 spatial action. `delete_marked` is the Delete key: it deletes the seat's retained Planning Mode
 highlight (`DeleteCommand731A10`), else the seat's selected beacon (`DeleteBeacon(-1, -1)` at
 `0x00731A24`, 0.22; [Beacons](#beacons)). `fire_tactical_sw` is Phobos'
 FireTacticalSW1..10, which press Phobos' superweapon sidebar. That sidebar, its keys and its
@@ -608,8 +611,8 @@ whole, so a selection and the order that uses it may share a batch.
   sees; on-line sends Off Line for an online building and On Line otherwise (Ares' TogglePower,
   `0x004ABFB3..0x004AC006`). Anything else, another house's building included, is an admitted
   click that sends nothing. The mode stays armed and the selection is unchanged. With the Ferry
-  click armed the click is its drop click next (0.24, [Ferry](#ferry)); a guard-zone click
-  answers `ACTION_RESULT_NOT_SUPPORTED`: its per-frame driver is a later chain. In Planning Mode a press PlanMgr refuses (`0x0063A5A0`) arms nothing, so the click does
+  click armed the click is its drop click next (0.24, [Ferry](#ferry)), and with a Guard click
+  armed its zone click (0.25, [Guard zone](#guard-zone)). In Planning Mode a press PlanMgr refuses (`0x0063A5A0`) arms nothing, so the click does
   nothing; over the hover node the release connects the selection's actors to it (`0x0063AD50`,
   one connect record each) or, with nothing selected, keeps the node as the seat's highlight for
   `delete_marked`; a release over a node the selection may not connect to does nothing; else the
@@ -671,7 +674,7 @@ The minimap forms of `spatial_order` and `unit_command` (`on_minimap`) answer
 `ACTION_RESULT_NOT_SUPPORTED`: the radar's order click needs the radar's object pick
 (`GetObjectAtRadarPixel 0x00656750`, the dot tracker) and its keep table, which the windowed
 client still owns, so the minimap's placement and superweapon releases are not offered either.
-The guard-zone click is a later chain. Raw `order` row 12 (`PlaceReadyBuilding`) is held to the same local refusal as
+Raw `order` row 12 (`PlaceReadyBuilding`) is held to the same local refusal as
 `place_building`: outside the build area or over unexplored cells it answers
 `ACTION_RESULT_CANNOT_PLACE` and is never sent.
 
@@ -738,6 +741,39 @@ owner, `sim::seat_ferry`, that both hold.
   a unit the seat cannot see.
 
 Routes are interface state: never hashed or exchanged, carried by a quick save with the seat's
+book, and not in a save game.
+
+### Guard zone
+
+VERA's guard zone ([guard zone](../guard-zone.md), 0.25; not in the game) is the windowed
+client's, from one core owner, `sim::seat_guard_zone`, that both hold.
+
+- **The click.** `ui_mode.MODE_GUARD_ZONE` arms the Guard click with an armed, orderable unit or a
+  production building selected; `ui_mode.MODE_GUARD_SUPPORT` arms the Support click for support
+  buildings. `spatial_order` is then the zone click: it is disarmed, each selected unit guards the
+  clicked cell (ground area defense, or an aircraft's patrol), each selected production building
+  enrolls its new units there, and each selected support building's guard-compatible
+  superweapons deploy there; the assigned units' ferry routes end. The zones' first look is the
+  action's own commands, as the client sends it at once. With nothing selected that the mode
+  takes it is an ordinary click.
+- **The zones' orders.** After each frame's events, and after the ferry's, the zones take one look
+  every fourth game loop for the seat's own house, with the seat's control: Move, AttackMove,
+  Guard, Attack, Enter (rearm) and LaunchSuperWeapon, the seat's ordinary commands, offline into
+  the next frame, lockstep with the seat's next step in issue order. A detached seat's zones wait.
+  Replay playback runs none.
+- **Sight.** Every target is chosen through the seat's own house's sight: shroud, fog, cloak and
+  sensors, `InvisibleInGame`, alliances and passive houses, as the client aims with its own
+  player's. Friendly-fire clearance reads the seat's own and allied objects only.
+- **The end.** A manual order at its place in the batch ends the zones of the units and buildings
+  it names and drops an armed Guard click: Move, Attack, AttackMove, Guard, Stop, Scatter,
+  Deploy, a mission, Sell, Unload, Capture or C4; a rally point ends only a production binding.
+  A ferry drop click ends its transports' zones. Losing the unit, an owner change or boarding a
+  transport ends it too.
+- **Observation.** `ObservationRaw.guard_zones` (`GuardZone`: tag, centre, kind) lists the seat's
+  zones: units, then production buildings, then support buildings. A whole-map reader, an
+  observer and a replay hold none.
+
+Zones are interface state: never hashed or exchanged, carried by a quick save with the seat's
 book, and not in a save game.
 
 ### Timing
@@ -910,7 +946,10 @@ recording (E12) is not built.
 
 Field numbers and enum values never change meaning. A later version adds fields, enum values and
 request kinds; the numbers of the kinds the RFC plans are reserved in `Request` and `Response`
-now. A server answers a kind it does not know with `Response.error`. Version 0.24 adds VERA's
+now. A server answers a kind it does not know with `Response.error`. Version 0.25 adds VERA's
+guard zone for a seat ([Guard zone](#guard-zone)): `spatial_order` is the armed Guard click,
+`ui_mode.MODE_GUARD_SUPPORT` the Guard key on support buildings, `ObservationRaw.guard_zones`
+(`GuardZone`) the zones, whose orders the seat's frames send. Version 0.24 adds VERA's
 ferry for a seat ([Ferry](#ferry)): `spatial_order` is the armed Ferry click,
 `ui_mode.MODE_FERRY_WAYPOINT` its waypoint key, `ObservationRaw.ferry_routes` (`FerryRoute`) the
 routes, whose orders the seat's frames send; the guard-zone click still answers

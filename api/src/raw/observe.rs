@@ -71,6 +71,7 @@ pub(crate) fn observe(
             control_groups: Vec::new(),
             beacons: Vec::new(),
             ferry_routes: Vec::new(),
+            guard_zones: Vec::new(),
         },
     )
 }

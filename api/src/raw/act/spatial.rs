@@ -23,10 +23,11 @@ use vera20k_core::sim::ext_modules::client_reads;
 use vera20k_core::sim::seat_beacons::{self, BeaconRelay, PlacementFeedback};
 use vera20k_core::sim::seat_click::{self, ClickMode, ClickModifiers, ClickTarget, LeftRelease};
 use vera20k_core::sim::seat_cursor::{HoverObject, OrderMode};
-use vera20k_core::sim::seat_ferry::{self, FerryRoutes};
+use vera20k_core::sim::seat_ferry;
 use vera20k_core::sim::seat_formation_line::{
     FormationPath, LeftPress, LeftPressState, formation_line_orders, left_press,
 };
+use vera20k_core::sim::seat_guard_zone;
 use vera20k_core::sim::seat_input_modes;
 use vera20k_core::sim::seat_mode_click;
 use vera20k_core::sim::seat_order_modes::BeaconModeRequest;
@@ -40,10 +41,10 @@ use vera20k_core::sim::seat_targeting::{
 use vera20k_core::sim::world::ControlProjection;
 
 use super::{
-    CheckedAction, Context, Failure, FormationLocks, PickFrame, PlanReservation, SeatCamera,
-    SeatInputModes, SeatOrderModes, SeatPlanningMode, SeatSelection, SeatSidebar, TargetSpec,
-    ValueSpec, apply_selection_mutation, check_raw_order, dispatch_click, failure, row_spec,
-    seat_selection,
+    CheckedAction, Context, Failure, FormationLocks, PickFrame, PlanReservation, SeatAutomation,
+    SeatCamera, SeatInputModes, SeatOrderModes, SeatPlanningMode, SeatSelection, SeatSidebar,
+    TargetSpec, ValueSpec, apply_selection_mutation, check_raw_order, dispatch_click, failure,
+    row_spec, seat_selection,
 };
 use crate::proto;
 use crate::raw::beacons::SeatBeacons;
@@ -350,7 +351,7 @@ pub(super) struct OrderInterface<'a> {
     pub planning: &'a mut SeatPlanningMode,
     pub plan_reservation: &'a mut PlanReservation,
     pub formation_locks: &'a FormationLocks,
-    pub ferry: &'a mut FerryRoutes,
+    pub automation: &'a mut SeatAutomation,
 }
 
 /// `ActionSpatialOrder`: the tactical left release at a screen point
@@ -495,18 +496,25 @@ fn left_release(
             cell,
             seat.selection,
             seat.input_modes,
-            seat.ferry,
+            seat.automation,
         )
     {
         return Ok(checked);
     }
-    // The guard-zone click's per-frame driver is a later chain, so the click
-    // is refused rather than resolved as an ordinary one.
-    if seat.input_modes.guard_zone() {
-        return Err(failure(
-            proto::ActionResultCode::ActionResultNotSupported,
-            "the guard-zone click is a later spatial action",
-        ));
+    // VERA's guard-zone click takes it next (`dispatch.rs`): with nothing
+    // selected that the armed mode takes it is an ordinary click.
+    if seat.input_modes.guard_zone()
+        && let Some(checked) = guard_zone_click(
+            context,
+            action,
+            &control,
+            cell,
+            seat.selection,
+            seat.input_modes,
+            seat.automation,
+        )
+    {
+        return Ok(checked);
     }
     // PlanMgr's release (`0x0063A8E0`): the hover node takes the click.
     if seat.planning.active()
@@ -1142,7 +1150,7 @@ fn ferry_click(
     cell: (u16, u16),
     selection: &SeatSelection,
     input_modes: &mut SeatInputModes,
-    ferry: &mut FerryRoutes,
+    automation: &mut SeatAutomation,
 ) -> Option<CheckedAction> {
     let sim = context.sim;
     let transports: Vec<u64> = selection
@@ -1179,9 +1187,70 @@ fn ferry_click(
         cell,
         &via,
     ) {
-        ferry.add(route);
+        // A ferry order overrides the transport's guard zone
+        // (`ferry::drop_click`).
+        automation.guard_zones.end_for(&[route.transport()]);
+        automation.ferry.add(route);
     }
     Some(no_change(action))
+}
+
+/// The armed Guard click (`app::input::guard_zone::zone_click`, VERA): the
+/// click is disarmed, and the selected objects the armed mode takes get their
+/// zones at the clicked cell ([`seat_guard_zone::GuardZones::assign`]); the
+/// assigned units' ferry routes end, and the zones' first look, aimed with
+/// the seat's own sight, is the action's commands, as the client sends it at
+/// once. `None` when nothing selected is taken: the click is then an
+/// ordinary one.
+fn guard_zone_click(
+    context: &Context<'_>,
+    action: &proto::Action,
+    control: &ControlProjection<'_>,
+    cell: (u16, u16),
+    selection: &SeatSelection,
+    input_modes: &mut SeatInputModes,
+    automation: &mut SeatAutomation,
+) -> Option<CheckedAction> {
+    let sim = context.sim;
+    let mode = input_modes.guard_mode()?;
+    input_modes.set_guard_zone(false);
+    let candidates: Vec<_> = selection
+        .members(sim, context.house, control)
+        .into_iter()
+        .filter_map(|id| seat_guard_zone::candidate(sim, control, context.rules, id, context.house))
+        .filter(|candidate| candidate.matches(mode))
+        .collect();
+    if candidates.is_empty() {
+        return None;
+    }
+    let Some(units) = automation.guard_zones.assign(
+        sim,
+        context.rules,
+        control,
+        context.house,
+        mode,
+        &candidates,
+        cell,
+    ) else {
+        return Some(no_change(action));
+    };
+    automation.ferry.end_for(&units);
+    let commands = automation.guard_zones.check(
+        sim,
+        context.rules,
+        control,
+        context.house,
+        context.house,
+        sim.session().tick(),
+    );
+    automation.zone_clicked = true;
+    Some(CheckedAction {
+        action: action.clone(),
+        units: Vec::new(),
+        no_commands_ok: true,
+        commands,
+        selection_command: None,
+    })
 }
 
 fn no_change(action: &proto::Action) -> CheckedAction {
@@ -1483,7 +1552,7 @@ mod tests {
                     &mut camera.clone(),
                     &mut SeatInputModes::default(),
                     &mut FormationLocks::default(),
-                    &mut FerryRoutes::default(),
+                    &mut super::super::SeatAutomation::default(),
                     &mut vera20k_core::sim::seat_radar::events::RadarEvents::default(),
                     SpatialCameraSetup::stock(),
                 )
@@ -1576,7 +1645,7 @@ mod tests {
                     camera,
                     &mut SeatInputModes::default(),
                     &mut FormationLocks::default(),
-                    &mut FerryRoutes::default(),
+                    &mut super::super::SeatAutomation::default(),
                     &mut vera20k_core::sim::seat_radar::events::RadarEvents::default(),
                     SpatialCameraSetup::stock(),
                 )

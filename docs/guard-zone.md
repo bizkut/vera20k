@@ -103,6 +103,17 @@ ground.
 - Assignments are local to the match, not saved in save games, and not used by
   computer houses.
 
+## Machine API
+
+A seat of the machine API ([protocol](api/protocol.md), 0.25) has the same
+guard zone: `ui_mode.MODE_GUARD_ZONE` is the Guard Zone key,
+`MODE_GUARD_SUPPORT` the Guard key on support buildings, and `spatial_order`
+the click. The seat's zones run from its own frames for its own house, aim
+with its own house's sight, and are listed in `ObservationRaw.guard_zones`;
+the seat's manual orders end the zones of the objects they name (the
+player's Stop, Guard, Scatter and Deploy keys end those of every selected
+object).
+
 ## Keys
 
 The key is **Guard Zone** (`GuardZone`) in the VERA category of Keyboard
@@ -111,5 +122,7 @@ buildings reuse the standard **Guard** key (**G** by default).
 
 ## Code
 
-`src/app/input/guard_zone.rs` (with `guard_zone/targeting.rs` and
-`guard_zone/buildings.rs`) and `src/app/presentation/render/guard_zone_lines.rs`.
+The zones and their orders: `src/sim/seat_guard_zone.rs` (with
+`seat_guard_zone/targeting.rs` and `seat_guard_zone/buildings.rs`). The keys,
+click and marks: `src/app/input/guard_zone.rs` and
+`src/app/presentation/render/guard_zone_lines.rs`.
