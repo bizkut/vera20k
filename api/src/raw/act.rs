@@ -296,10 +296,6 @@ pub(crate) fn check_actions_with_interface(
             )
             .map_err(|(code, details)| result(action.action_id, code, details))
         };
-        // Unselect_All's tail clears every beacon's selection (`0x0048DCB8`).
-        if draft.take_unselected_all() {
-            draft_beacons.store.clear_selection();
-        }
         if raw_affects_at == Some(index)
             && let Ok(checked) = &mut checked
             && !checked.units.is_empty()
@@ -312,6 +308,8 @@ pub(crate) fn check_actions_with_interface(
                     .expect("the seat has a control projection"),
                 units.iter().copied(),
             );
+            // As boxed: the replacing Select runs Unselect_All first.
+            draft.note_unselected_all(true);
             // OFFLINE it is the client's own selection, so it sends the
             // client's `Command::Select`; a LOCKSTEP seat's selection is
             // per-seat state. A later selection action's own Select follows.
@@ -323,6 +321,11 @@ pub(crate) fn check_actions_with_interface(
                     additive: false,
                 });
             }
+        }
+        // Unselect_All's tail clears every beacon's selection (`0x0048DCB8`),
+        // after every selection change the action made, raw_affects' too.
+        if draft.take_unselected_all() {
+            draft_beacons.store.clear_selection();
         }
         if let Ok(checked) = &checked {
             paid.extend(
@@ -5150,6 +5153,56 @@ mod tests {
                     .selection
                     .is_selected(),
                 "the sim's selected byte follows the same order"
+            );
+        });
+    }
+
+    /// `raw_affects_selection`'s replacement is a box Select, whose
+    /// Unselect_All clears the seat's beacon selection (`0x0048DCB8`), so a
+    /// later Delete key cannot reach a beacon selected before the order.
+    #[test]
+    #[ignore = "requires the retail install: set RA2_DIR to the game folder"]
+    fn raw_affects_selection_clears_the_selected_beacon() {
+        fixture::on_game_stack(|| {
+            let scenario = fixture::alamo();
+            let (house, mcv, (rx, ry)) = seat_state(&scenario);
+            let index = scenario
+                .sim()
+                .houses()
+                .index_of(house)
+                .expect("the seat's house index");
+            let mut beacons = SeatBeacons::default();
+            let slot = beacons
+                .store
+                .store(index, [128, 128, 0], None)
+                .expect("a free slot");
+            beacons.store.set_selected(index, slot);
+            check_actions_with_interface(
+                &scenario,
+                0,
+                &[OrderAction::new(1, 0).cell(rx, ry).units(&[mcv]).proto()],
+                0,
+                &[],
+                true,
+                &mut SeatSelection::default(),
+                &mut SeatControlGroups::default(),
+                &mut SeatOrderModes::default(),
+                &mut SeatPlanningMode::default(),
+                &PlanReservation::default(),
+                &mut SeatSidebar::default(),
+                &mut SeatTargeting::default(),
+                &mut beacons,
+                &mut SeatCamera::default(),
+                &mut SeatInputModes::default(),
+                &mut FormationLocks::default(),
+                &mut RadarEvents::default(),
+                SpatialCameraSetup::stock(),
+            )
+            .expect("the order is admitted");
+            assert_eq!(
+                beacons.store.selected_of(index),
+                None,
+                "the order's selection replaced the beacon's"
             );
         });
     }
