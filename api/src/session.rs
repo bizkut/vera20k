@@ -4087,6 +4087,51 @@ fn pending_control_groups(commands: &[CommandEnvelope]) -> Vec<(usize, Vec<u64>)
         .collect()
 }
 
+/// The input tail of `PlanMgr_Process_Frame 0x00637270` for an API seat,
+/// once per frame after the frame's events, as the windowed client runs it
+/// (`app::input::planning_mode::frame_pass` after `Main_Tick`'s events,
+/// `0x0055DEA4`): a planned terminal order or fifteenth node of the seat's
+/// house queues `AC4C90` (append `0x006383BF`); then a selection drops the
+/// retained highlight (`0x0063727B..0x0063728F`), and a queued message
+/// deselects everything (`Tactical::Unselect_All 0x006DA740` at
+/// `0x00637463`), the offline client's empty `Select`; `AC4C08` resets
+/// (`0x0063753F`). Only this pass clears the highlight, so a Delete key in
+/// the same batch as a new selection still deletes the retained node, as
+/// the client's key does before its next frame. Replay playback runs none.
+fn planning_frame_pass(scenario: &HeadlessScenario, seat: &mut Seat, output: &SimFrameOutput) {
+    let sim = scenario.sim();
+    let book = &mut seat.book;
+    for fact in &output.lifecycle_outputs {
+        if let vera20k_core::sim::world::LifecycleOutput::PlanningFramePassQueued { owner, message } =
+            fact
+            && *owner == seat.house
+        {
+            book.planning.queue_frame_pass_message(*message);
+        }
+    }
+    let empty = raw::click::control(sim, seat.player_id, seat.house).is_none_or(|control| {
+        vera20k_core::sim::seat_planning::planning_actors(
+            sim,
+            &control,
+            book.selection.members(sim, seat.house, &control),
+        )
+        .is_empty()
+    });
+    if book.planning.begin_frame_pass(empty).is_some() {
+        // VERA's shared unselect owner also clears the beacon selection.
+        book.selection.clear();
+        book.selection.take_unselected_all();
+        book.beacons.store.clear_selection();
+        if !sim.session().execution_topology().is_lockstep() {
+            book.ledger.stage_interface_command(Command::Select {
+                entity_ids: Vec::new(),
+                additive: false,
+            });
+        }
+    }
+    book.planning.end_frame_pass();
+}
+
 /// The windowed client's `reconcile_paid_super_weapon_cursor` for an API
 /// seat, after a batch is staged and after each frame its own Super pointer
 /// followed: a paid two-click ticket the seat's pointer no longer holds is
@@ -4407,6 +4452,7 @@ fn advance_offline(game: &mut Game, frames: u64) -> Result<u64, String> {
             errors,
             reached,
         );
+        planning_frame_pass(&game.scenario, seat, &output);
         reconcile_paid_pointer(&game.scenario, seat);
         game.end = game.ended();
         for type_id in cleared.drain(..) {
@@ -4525,6 +4571,7 @@ fn advance_lockstep(game: &mut Game, frames: u64) -> Result<u64, String> {
                 errors,
                 reached,
             );
+            planning_frame_pass(&game.scenario, seat, &output);
             // A detached seat sends nothing, as a disconnected client: its
             // ticket is reconciled once it rejoins and steps again.
             if !seat.detached {
@@ -10413,6 +10460,35 @@ mod tests {
                 ally.beacons.is_empty(),
                 "a defeated house's beacon is hidden"
             );
+        });
+    }
+
+    /// PlanMgr's frame pass (`0x0063727B..0x0063728F`) runs for an API seat
+    /// each frame, after the frame's events: a selection drops the retained
+    /// Planning highlight. Selecting alone does not, as in the client, whose
+    /// Delete key before the next frame still reaches the node.
+    #[test]
+    #[ignore = "requires the retail install: a stock map and its assets"]
+    fn a_selection_drops_the_planning_highlight_at_the_next_frame() {
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            let seat = start(&mut session, 3);
+            step(&mut session, 1);
+            session.game.as_mut().unwrap().seats[0]
+                .book
+                .planning
+                .retain_clicked_node(7);
+            let mcv = seat_mcv(&observe(&mut session), seat);
+            select_on(&mut session, ADMIN, 1, mcv);
+            let highlight = |session: &Session| {
+                session.game.as_ref().unwrap().seats[0]
+                    .book
+                    .planning
+                    .highlighted_node()
+            };
+            assert_eq!(highlight(&session), Some(7), "the selection alone keeps it");
+            step(&mut session, 1);
+            assert_eq!(highlight(&session), None, "the frame pass drops it");
         });
     }
 
