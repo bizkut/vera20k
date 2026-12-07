@@ -4,6 +4,8 @@
         --agent pyvera.agents.random_agent.RandomAgent --max-episodes 1
     python -m pyvera.bin.agent --map MoveToBeacon \
         --agent pyvera.agents.scripted_agent.MoveToBeacon --max-episodes 5
+    python -m pyvera.bin.agent --map MoveToBeacon --action-space features \
+        --agent pyvera.agents.scripted_agent.MoveToBeaconFeatures --max-episodes 5
 
 Prints each episode's reward and final score, then the scores' mean, max
 and min.
@@ -18,6 +20,7 @@ from pyvera import maps
 from pyvera.env import run_loop
 from pyvera.env.enums import Difficulty
 from pyvera.env.vera_env import Agent, Bot, VeraEnv
+from pyvera.lib import features
 from pyvera.lib.features import ScoreCumulative
 
 
@@ -42,7 +45,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--max-episodes', type=int, default=1)
     parser.add_argument('--max-agent-steps', type=int, default=0)
     parser.add_argument('--seed', type=int, default=None)
+    parser.add_argument('--action-space', choices=('raw', 'features'), default='raw')
+    parser.add_argument('--feature-screen', type=int, default=64,
+                        help='the feature layers\' side (features)')
+    parser.add_argument('--feature-minimap', type=int, default=64)
     args = parser.parse_args(argv)
+    interface = features.AgentInterfaceFormat(
+        action_space=features.FEATURES if args.action_space == 'features' else features.RAW,
+        screen=(args.feature_screen, args.feature_screen),
+        minimap=(args.feature_minimap, args.feature_minimap))
 
     agent = load(args.agent)()
     spec = maps.get(args.map)
@@ -50,7 +61,7 @@ def main(argv: list[str] | None = None) -> int:
                Bot(country=args.bot_country, difficulty=Difficulty[args.difficulty.upper()])]
     with VeraEnv(map_name=spec, players=players, step_mul=args.step_mul,
                  game_steps_per_episode=args.game_steps_per_episode,
-                 random_seed=args.seed) as env:
+                 random_seed=args.seed, agent_interface_format=interface) as env:
         episode_reward = 0.0
         scores = []
         for timesteps, _ in run_loop.run_loop(

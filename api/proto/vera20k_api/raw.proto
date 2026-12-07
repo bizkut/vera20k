@@ -1596,6 +1596,10 @@ message SuperWeaponData {
   int32 recharge_time = 4;
   bool is_powered = 5;
   bool shows_timer = 6;
+  // A left press on its cameo fires it at once instead of selecting it for
+  // a target click: it has no target `Action=`, or Ares' `SW.UseAITargeting`
+  // picks the cell (`SelectClass::Action 0x006AAF10`, protocol 0.26).
+  bool fires_on_press = 7;
 }
 
 message NameTable {

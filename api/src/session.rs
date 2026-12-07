@@ -132,6 +132,13 @@ impl Drop for Ra2Selection {
 /// Yuri's Revenge's string table, which holds the official maps' titles.
 const STRING_TABLE: &str = "ra2md.csf";
 
+/// `assets`' string table (`ra2md.csf`), if it reads.
+fn string_table(assets: &mut AssetManager) -> Option<CsfFile> {
+    assets
+        .get_with_source(STRING_TABLE)
+        .and_then(|(bytes, _)| CsfFile::from_bytes(&bytes).ok())
+}
+
 /// Where a server reads the game and keeps what clients send it.
 #[derive(Debug, Clone)]
 pub struct SessionConfig {
@@ -981,6 +988,12 @@ impl Session {
 
     // --- maps ------------------------------------------------------------
 
+    /// The game's string table (`ra2md.csf`), which names and orders a
+    /// seat's cameos; none when the archives cannot be opened.
+    fn string_table(&mut self) -> Option<CsfFile> {
+        self.assets().ok().and_then(string_table)
+    }
+
     /// The game's archives, opened once.
     fn assets(&mut self) -> Result<&mut AssetManager, String> {
         if self.assets.is_none() {
@@ -1114,9 +1127,7 @@ impl Session {
         data_dir: &Path,
         assets: &mut AssetManager,
     ) -> Result<Vec<proto::MapEntry>, String> {
-        let strings = assets
-            .get_with_source(STRING_TABLE)
-            .and_then(|(bytes, _)| CsfFile::from_bytes(&bytes).ok());
+        let strings = string_table(assets);
         let records =
             list_skirmish_scenario_records_with_assets(data_dir, assets, strings.as_ref())
                 .map_err(|error| format!("list the game's maps: {error:#}"))?;
@@ -1585,11 +1596,7 @@ impl Session {
             .lockstep_timing
             .map(|timing| SeatExchange::new(timing.policy, timing.max_ahead_frames));
         let frame = raw::start::cell_frame(&scenario);
-        let csf = self
-            .assets()
-            .ok()
-            .and_then(|assets| assets.get_with_source(STRING_TABLE))
-            .and_then(|(bytes, _)| CsfFile::from_bytes(&bytes).ok());
+        let csf = self.string_table();
         let mut start_raw = raw::start::start_raw(&scenario, frame);
         if let Some(listing) = &setup.listing {
             start_raw.map_name = listing.display_name.clone();
@@ -3679,12 +3686,56 @@ impl Game {
         };
         raw_data.events = delivery.events;
         raw_data.alerts = delivery.alerts;
-        let ui = if self.playback.is_none() {
-            view.and_then(|index| self.seats.get(index))
-                .and_then(|seat| sidebar_ui(&self.scenario, seat))
-        } else {
-            None
+        let mut ui = match &self.playback {
+            None => view
+                .and_then(|index| self.seats.get(index))
+                .and_then(|seat| sidebar_ui(&self.scenario, seat)),
+            // A replay shows the recording house's own strip to its own
+            // view alone, as its interface track is its own (protocol
+            // 0.27); its pointer is not replayed, so no targeting panel.
+            Some(playback) => match reader {
+                Reader::Seat(player_id) if player_id == playback.recording_player_id => {
+                    sidebar_panel(
+                        &self.scenario,
+                        &playback.sidebar,
+                        playback.recording_house,
+                        &Default::default(),
+                    )
+                    .map(|sidebar| proto::ObservationUi {
+                        sidebar: Some(sidebar),
+                        ..Default::default()
+                    })
+                }
+                _ => None,
+            },
         };
+        // A live seat's selection panel: its members in selection order,
+        // gated as the raw units it reads (protocol 0.26). A whole-map
+        // reader, an observer and a replay hold no selection.
+        if self.playback.is_none()
+            && let (Some(index), Reader::Seat(_)) = (view, reader)
+            && let Some(seat) = self.seats.get(index)
+        {
+            let sim = self.scenario.sim();
+            let readable: std::collections::HashSet<u64> =
+                raw_data.units.iter().map(|unit| unit.tag).collect();
+            let members = sim
+                .houses()
+                .order()
+                .get(seat.player_id as usize)
+                .copied()
+                .and_then(|house| {
+                    let control = raw::click::control(sim, seat.player_id, house)?;
+                    Some(seat.book.selection.members(sim, house, &control))
+                })
+                .unwrap_or_default();
+            ui.get_or_insert_with(Default::default).selection = Some(proto::SelectionPanel {
+                unit_tags: members
+                    .into_iter()
+                    .filter(|tag| readable.contains(tag))
+                    .collect(),
+            });
+        }
         // `Observation.abilities`: what the current selection can do now,
         // the union of each selected unit's `abilities{unit}` answer with the
         // duplicates by command removed, in command-table row order.
@@ -3974,11 +4025,18 @@ fn seat_strip_visits(
     sim: &vera20k_core::sim::world::Simulation,
     seat: &Seat,
 ) -> Vec<vera20k_core::sim::production::ProductionFactoryVisit> {
-    let mut visits = seat
-        .book
-        .sidebar
-        .production_factory_visits(sim, Some(seat.house));
-    for visit in sim.production().factories().strip_visits(seat.house) {
+    strip_visits(sim, &seat.book.sidebar, seat.house)
+}
+
+/// The factory visits `house`'s strip `sidebar` lends a frame: its cameo
+/// order first, then any factory the strip does not hold.
+pub(super) fn strip_visits(
+    sim: &vera20k_core::sim::world::Simulation,
+    sidebar: &vera20k_core::sim::seat_sidebar::SeatSidebar,
+    house: InternedId,
+) -> Vec<vera20k_core::sim::production::ProductionFactoryVisit> {
+    let mut visits = sidebar.production_factory_visits(sim, Some(house));
+    for visit in sim.production().factories().strip_visits(house) {
         if !visits.iter().any(|found| {
             found.type_id == visit.type_id
                 && found.category == visit.category
@@ -4005,14 +4063,48 @@ pub(crate) fn sidebar_tab_proto(
 /// The seat's sidebar panel (RFC 0002 section 12) from its own retained
 /// strip.
 fn sidebar_ui(scenario: &HeadlessScenario, seat: &Seat) -> Option<proto::ObservationUi> {
+    Some(proto::ObservationUi {
+        sidebar: Some(sidebar_panel(
+            scenario,
+            &seat.book.sidebar,
+            seat.house,
+            &seat.book.targeting,
+        )?),
+        targeting: Some(proto::TargetingPanel {
+            placement_type: seat
+                .book
+                .targeting
+                .armed_building_type()
+                .unwrap_or_default()
+                .to_owned(),
+            super_weapon_type: seat
+                .book
+                .targeting
+                .armed_super_weapon_type()
+                .unwrap_or_default()
+                .to_owned(),
+        }),
+        // Filled beside the raw units it is gated by.
+        selection: None,
+    })
+}
+
+/// `house`'s strip `sidebar` as the observation's panel, its cameos armed
+/// as `targeting` arms them.
+fn sidebar_panel(
+    scenario: &HeadlessScenario,
+    sidebar: &vera20k_core::sim::seat_sidebar::SeatSidebar,
+    house: InternedId,
+    targeting: &vera20k_core::sim::seat_targeting::SeatTargeting,
+) -> Option<proto::SidebarPanel> {
     let sim = scenario.sim();
     let rules = &scenario.runtime.resources.rules;
-    let observed = seat.book.sidebar.observe(
+    let observed = sidebar.observe(
         sim,
         rules,
-        seat.house,
+        house,
         vera20k_core::sim::seat_sidebar::DEFAULT_VISIBLE_ROWS,
-        &seat.book.targeting,
+        targeting,
     )?;
     let active = observed.active_tab.tab_index();
     let strips = observed
@@ -4042,27 +4134,11 @@ fn sidebar_ui(scenario: &HeadlessScenario, seat: &Seat) -> Option<proto::Observa
                 .collect(),
         })
         .collect();
-    Some(proto::ObservationUi {
-        sidebar: Some(proto::SidebarPanel {
-            active_tab: sidebar_tab_proto(observed.active_tab) as i32,
-            scroll_row: observed.scroll_rows[active] as u32,
-            max_scroll_rows: observed.max_scroll_rows[active] as u32,
-            strips,
-        }),
-        targeting: Some(proto::TargetingPanel {
-            placement_type: seat
-                .book
-                .targeting
-                .armed_building_type()
-                .unwrap_or_default()
-                .to_owned(),
-            super_weapon_type: seat
-                .book
-                .targeting
-                .armed_super_weapon_type()
-                .unwrap_or_default()
-                .to_owned(),
-        }),
+    Some(proto::SidebarPanel {
+        active_tab: sidebar_tab_proto(observed.active_tab) as i32,
+        scroll_row: observed.scroll_rows[active] as u32,
+        max_scroll_rows: observed.max_scroll_rows[active] as u32,
+        strips,
     })
 }
 
@@ -6600,6 +6676,70 @@ mod tests {
                     .expect("the replay verifies");
             assert_eq!(verified.final_tick, saved.game_loop);
             assert!(verified.checked_hashes > 0);
+        });
+    }
+
+    /// A replay observed as its recording house shows that seat's own strip,
+    /// the one the played frames lend, cameo for cameo as the live seat saw
+    /// it; another house and the whole map get no panel (protocol 0.27).
+    #[test]
+    #[ignore = "requires the retail install: plays the first frames of a stock map"]
+    fn a_replay_shows_the_recording_seat_its_own_strip_and_no_one_else() {
+        fn strips(observation: &proto::ResponseObservation) -> Option<Vec<(i32, Vec<String>)>> {
+            let ui = observation.observation.as_ref()?.ui.as_ref()?;
+            Some(
+                ui.sidebar
+                    .as_ref()?
+                    .strips
+                    .iter()
+                    .map(|strip| {
+                        let types = strip.cameos.iter().map(|c| c.r#type.clone()).collect();
+                        (strip.tab, types)
+                    })
+                    .collect(),
+            )
+        }
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            let seat = start(&mut session, 9);
+            step(&mut session, 10);
+            let mcv = mcv(&mut session);
+            deploy(&mut session, mcv);
+            step(&mut session, 300);
+            let live = strips(&observe(&mut session)).expect("the live seat's strip");
+            assert!(live.iter().any(|(_, types)| !types.is_empty()));
+            let saved = save_replay(&mut session, true);
+            send(
+                &mut session,
+                true,
+                request::Request::LeaveGame(proto::RequestLeaveGame {}),
+            );
+            let other = 1 - seat;
+            for observed in [Some(seat), Some(other), None] {
+                start_replay(&mut session, saved.data.clone(), observed);
+                // The live seat's string table, whose names break the
+                // cameos' sort ties.
+                assert!(session.game.as_ref().expect("a replay").csf.is_some());
+                step(&mut session, 310);
+                let shown = strips(&observe(&mut session));
+                if observed == Some(seat) {
+                    assert_eq!(
+                        shown.as_ref(),
+                        Some(&live),
+                        "the recording seat's own strip"
+                    );
+                } else {
+                    assert_eq!(
+                        shown, None,
+                        "{observed:?} holds no strip of the recording seat"
+                    );
+                }
+                send(
+                    &mut session,
+                    true,
+                    request::Request::LeaveGame(proto::RequestLeaveGame {}),
+                );
+            }
         });
     }
 
@@ -11288,6 +11428,103 @@ mod tests {
             // Sealed by this step, it executes after the exchange's latency.
             step_both(&mut session, 15);
             assert!(boarding(&session), "the next step sent the Enter");
+        });
+    }
+
+    /// `ObservationUI.selection` (protocol 0.26) is each seat's own selection,
+    /// in selection order: seat A's two units in the order selected, and
+    /// nothing of it in seat B's panel.
+    #[test]
+    #[ignore = "requires the retail install: a stock map and its assets"]
+    fn the_selection_panel_is_the_seats_own_selection_in_order() {
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            let created = create_lockstep(&mut session, 7, 0, None);
+            let (first, _second) = join_two(&mut session, &created);
+            step_both(&mut session, 1);
+            let mcv = seat_mcv(&observe_on(&mut session, SEAT_A), first);
+            let gi = {
+                let game = session.game.as_mut().unwrap();
+                let sim = game.scenario.sim();
+                let owner = sim.interner().resolve(game.seats[0].house).to_owned();
+                let entity = sim.entities().get(mcv).unwrap();
+                let (mx, my) = (entity.position.rx(), entity.position.ry());
+                let runtime = &mut game.scenario.runtime;
+                runtime
+                    .simulation
+                    .spawn_object("E1", &owner, mx + 3, my, 0, &runtime.resources.rules)
+                    .expect("an infantry")
+            };
+            step_both(&mut session, 1);
+            for (action_id, tag, additive) in [(1, gi, false), (2, mcv, true)] {
+                let answer = action_on(
+                    &mut session,
+                    SEAT_A,
+                    proto::Action {
+                        action_id,
+                        camera_revision: 0,
+                        action: Some(proto::action::Action::Selection(proto::ActionSelection {
+                            kind: proto::action_selection::Kind::Tags as i32,
+                            unit_tags: vec![tag],
+                            additive,
+                            group: 0,
+                        })),
+                    },
+                );
+                assert_eq!(
+                    answer.result[0].code(),
+                    proto::ActionResultCode::ActionResultSuccess,
+                    "{}",
+                    answer.result[0].details
+                );
+            }
+            let panel = |session: &mut Session, connection| {
+                observe_on(session, connection)
+                    .observation
+                    .and_then(|observation| observation.ui)
+                    .and_then(|ui| ui.selection)
+                    .map(|selection| selection.unit_tags)
+            };
+            assert_eq!(panel(&mut session, SEAT_A), Some(vec![gi, mcv]));
+            assert_eq!(panel(&mut session, SEAT_B), Some(Vec::new()));
+        });
+    }
+
+    /// A whole-map read is no seat's: it carries no selection panel, while
+    /// the seat's own read does (protocol 0.26).
+    #[test]
+    #[ignore = "requires the retail install: a stock map and its assets"]
+    fn a_whole_map_read_carries_no_selection_panel() {
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            let request::Request::CreateGame(mut create) = skirmish(3) else {
+                unreachable!("skirmish builds a create_game request");
+            };
+            create.allow_whole_map_view = true;
+            let seat = start_request(&mut session, request::Request::CreateGame(create));
+            step(&mut session, 1);
+            let mcv = seat_mcv(&observe(&mut session), seat);
+            select_on(&mut session, ADMIN, 1, mcv);
+            let panel = |session: &mut Session, disable_fog: bool| {
+                let observation = request::Request::Observation(proto::RequestObservation {
+                    disable_fog,
+                    ..Default::default()
+                });
+                match send(session, false, observation).response {
+                    Some(response::Response::Observation(observation)) => observation
+                        .observation
+                        .and_then(|observation| observation.ui)
+                        .and_then(|ui| ui.selection)
+                        .map(|selection| selection.unit_tags),
+                    other => panic!("observation was answered with {other:?}"),
+                }
+            };
+            assert_eq!(panel(&mut session, false), Some(vec![mcv]));
+            assert_eq!(
+                panel(&mut session, true),
+                None,
+                "the whole map holds no selection"
+            );
         });
     }
 

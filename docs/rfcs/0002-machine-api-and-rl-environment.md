@@ -2,7 +2,7 @@
 
 | | |
 | --- | --- |
-| RFC version | 0.29.0 |
+| RFC version | 0.30.2 |
 | Status | Draft. Phases 1 to 3 are implemented as protocol 0.3 (one seat against computers, raw interface, the `pyvera` environment and the mini-games: [protocol](../api/protocol.md), [environment](../api/environment.md), [mini-games](../api/mini_games.md)); each phase's residuals are listed below its as-built section ([2](#phase-2-as-built), [3](#phase-3-as-built)). Phase 4's replay, exchange, observers, chat, interface track and mod launches are built ([as built so far](#phase-4-as-built-so-far)); the LAN comparison is recorded below. The phase 0 budget targets remain to be measured when asked for. |
 | Created | 2026-11-30 |
 | APIs | `vera:api@0.16` (preview) |
@@ -878,7 +878,7 @@ The plan:
 
 SC2's `upgrades` and `radar` rings have no counterpart.
 
-**Actions.** `FUNCTIONS` (spatial and interface) and `RAW_FUNCTIONS` are id- and name-indexed with typed arguments: `screen`, `minimap`, `screen2`, `control_group_act`, `control_group_id`, `select_point_act`, `select_add`, `select_unit_act`, `select_unit_id`, `sidebar_tab`, `cameo_id`; raw: `world`, `unit_tags`, `target_unit_tag`. Both have `no_op`. There is no `queued` argument: queuing is the plan functions. Function families:
+**Actions.** `FUNCTIONS` (spatial and interface) and `RAW_FUNCTIONS` are id- and name-indexed with typed arguments: `screen`, `minimap`, `screen2`, `control_group_act`, `control_group_id`, `select_point_act`, `select_add`, `sidebar_tab`, `cameo_id`; raw: `world`, `unit_tags`, `target_unit_tag`. SC2's `select_unit_act` and `select_unit_id` have no counterpart: they click the multi-select panel, and the game has none. Both have `no_op`. There is no `queued` argument: queuing is the plan functions. Function families:
 
 | Family | Functions |
 | --- | --- |
@@ -886,7 +886,7 @@ SC2's `upgrades` and `radar` rings have no counterpart.
 | Orders | `Move`, `Attack`, `AttackMove`, `ForceFire`, `Guard`, `GuardArea`, `Stop`, `Scatter`, `Deploy`, `Enter`, `Capture`, `PlantC4`, `Harvest`, `Unload`, each as `_quick`, `_screen`, `_minimap` where it takes a point, and raw `_quick`, `_pt`, `_unit` |
 | Production | per type: `Build_<Type>_quick`, `Hold_<Type>_quick`, `Cancel_<Type>_quick`, `Place_<Type>_screen`; `TakeProduct_quick`; `Rally_screen`, `Rally_minimap`; `SetPrimary_quick`; `Sell_quick`, `Repair_quick`, `SetOnline_quick` |
 | Superweapons | per type: `Launch_<SuperWeapon>_screen`, `_minimap` |
-| Selection and groups | `select_point`, `select_rect`, `select_control_group`, `select_unit`, `select_type`, `select_combatants`, `select_next`, `select_previous` |
+| Selection and groups | `select_point`, `select_rect`, `select_control_group`, `select_type`, `select_combatants`, `select_next`, `select_previous` |
 | Interface | `sidebar_tab`, `sidebar_scroll`, `cameo_click`, `toggle_mode`, `plan_node`, `plan_commit`, `plan_delete`, `move_camera`, `diplomacy`, `cheer`, `beacon` |
 
 Per-type functions are generated from static data, with ids frozen for a rules hash. Where SC2's families map onto something the game has, the game's own input is used: morphing is `Deploy` and `UndeployBuilding`, a harvester's return is `Enter` on a refinery, and a building upgrade is placed like a building. SC2's patrol, hold position, halt, lift and land, burrow, research, cloak toggles, load-all and unload-one have no counterpart; `Guard` and `GuardArea` are the game's nearest to hold and patrol and are not the same.
@@ -2119,6 +2119,112 @@ client's Stop, Guard, Scatter and Deploy keys end the zones of every selected ob
 API seat's orders end those of the objects their commands name; a lockstep seat's orders go
 out up to one step later than a windowed client's.
 
+### Phase 6, chain 5a as built (protocol 0.26)
+
+The feature-layer interface in `pyvera`. The wire adds one panel, `ObservationUI.selection`
+(`SelectionPanel`): the seat's selection in selection order, gated as its raw units (a member the
+seat cannot read is left out), only for a live seat's own read; and
+`SuperWeaponData.fires_on_press`, from the press's one rule (`seat_targeting::fires_on_press`:
+no target `Action=` or Ares' `SW.UseAITargeting`, `0x006AAF10`). Everything else is `pyvera`:
+
+- `actions.feature_functions`: a general block whose ids are pinned by a golden test
+  (`GENERAL_FUNCTIONS`: `no_op`, `move_camera` (minimap) and `move_camera_screen`, `select_point`,
+  `select_rect`, `select_control_group`, the selection keys, `Smart_screen`, `formation_line`,
+  the sidebar's tab, scroll and cameo presses, `toggle_mode`, the camera keys, the input-mode
+  keys, `right_click`, `delete_marked`, `auto_load`, `cheer`, `diplomacy`), then a block
+  generated from `RequestData.abilities` in ability order: each row the seat's units take as
+  `<Row>_screen` (`ActionUnitCommand` at the point) and `<Row>_quick` (the row with the
+  selection's tags), the production rows as `Build_`, `Hold_`, `Cancel_` and
+  `CancelAll_<Type>_quick`, and `Place_<Type>_screen` / `Launch_<SuperWeapon>_screen`, which
+  press the type's ready cameo (dropping another armed pointer with the right button first) and
+  release at the point in one batch; a superweapon its press fires is `Launch_<Type>_quick`,
+  the press alone. The generated ids are deterministic for the rules hash,
+  which the table carries (`Functions.rules_hash`); a client compares it with the match's
+  `ResponseData.rules_hash` before reusing ids. The table also carries its argument sizes
+  (`Functions.argument_sizes`): the enum-like ones are the lowering tables' and wire enums'
+  lengths, and the match sizes `player_id` (its houses, from `ResponseGameInfo.player_info`) and
+  `cameo_id` (its buildable types and superweapons); without a match they are the engine's
+  bounds, a one-byte house index (256) and the native strip's 76 entries (`AddCameo` refuses past 75).
+- `features`: `AgentInterfaceFormat` (layer sizes, viewport, speed type, `action_space`
+  RAW|FEATURES, `ensure_available_actions`); `feature_screen` as int32 [plane, y, x] in the pinned
+  order of `SCREEN_FEATURES` (ten terrain planes, then the ground, bridge-deck and air object
+  planes, each with its type and scale; the type, owner and health scales are the match's,
+  `VeraEnv.screen_features`, and resources and radiation are capped at 65536 because their
+  rules are not on the wire); `available_actions`, `camera_position`/`camera_size`,
+  `control_groups`, `single_select`/`multi_select`.
+- `available_actions` projects the server's own answers in the observation (the general block,
+  the rows `Observation.abilities` lists, both forms of a row whose target may be a point or
+  none, the production rows the sidebar's cameos allow, ready
+  superweapons): no Python copy of the admission rules. The server stays the judge, an
+  available function may still be refused at issue, and `VeraEnv` reports an issue-time
+  refusal in the next observation's `action_result`.
+- `VeraEnv(agent_interface_format=...)` joins with the format's `SpatialCameraSetup`, observes
+  with `spatial_layers`, and lowers a step's calls through the observation the step starts
+  from into one batch, all admitted or none, so a selection and the order the server gives to
+  its current selection share a step (section 8's batch rule). `actions.check_step` refuses,
+  before sending, a call whose lowering reads state an earlier call of the step changes, from
+  one table (`STATE_EFFECTS`: what each lowering kind changes and reads of the selection, the
+  armed pointer and the camera); a call after a state change skips the local
+  `ensure_available_actions` check. An issue-time refusal is reported with the order's row, or
+  -1 for an interface action.
+
+Ambiguities resolved here: `_quick` orders send the row with the selection's tags (option A); the
+alternative, the client's own Stop, Scatter, Deploy and Guard keys acting on the server-side
+selection (moving `app/input/dispatch/unit_orders.rs`'s key owners to core behind a target-less
+`ActionUnitCommand`), stays a possible later chain. A point is its bin's centre through
+`screen_to_cell_tactical_inverse`: at the stock grid an object's anchor bin names the object's
+own cell (a GI, a car, a tank and a power plant on The Alamo each did). `MoveToBeacon`'s marker
+is a parked car: a GI sent to its cell stops in a free cell beside it, and a diagonal stop
+(452 leptons from the car) lies outside the mini-game's 384-lepton reach until the car makes
+way, for the raw scripted agent as for a screen one. `select_unit` is dropped (above). Residuals: the minimap forms of the orders and
+`feature_minimap` (chain 6), `feature_units` (a per-unit screen anchor from the server), the
+Gymnasium feature environment, feature agents and the action-count tool (chain 5b, below).
+
+### Phase 6, chain 5b as built (protocol 0.27)
+
+The learner's side of the feature-layer interface, all in `pyvera`:
+
+- `env.gym.VeraFeatureGymEnv`: a `Dict` observation of `feature_screen` (int32, each plane's
+  bound its match scale minus one, from `VeraEnv.screen_features`), `available_actions`
+  (`MultiBinary(len(FUNCTIONS))`) and the fixed-size non-spatial keys (`FEATURE_KEYS`: `player`,
+  `game_loop`, `score_cumulative`, `camera_position`, `camera_size`, `control_groups`,
+  `single_select` padded to one row; the variable tables stay with `VeraEnv`); a
+  `MultiDiscrete([function, slots…])` action whose slots (`feature_action_slots`) are each
+  point's x and y and each other argument type, sized by `Functions.sizes()` (the interface's
+  layer sizes and the match's `argument_sizes`), the slots a function does not take ignored. A
+  function the observation does not offer is a no-op; `info['action_mask']` is the offer. Its
+  episode ending is `VeraGymEnv`'s.
+- Agents: `random_agent.RandomFeatureAgent` (one offered function a step, arguments uniform over
+  their sizes) and `scripted_agent.MoveToBeaconFeatures` (`select_point` on the GI and
+  `Move_screen` at the beacon's bin in one step; `camera_center_view` when the beacon is off the
+  screen), run by `bin.agent --action-space features`; the scripted one scores on `MoveToBeacon`
+  as the raw one does.
+- `bin.valid_actions --action-space features`: each function's flattened count, the product of
+  its arguments' sizes (`feature_counts`).
+- `bin.replay_actions --action-space features`: each label names its feature function or why
+  it has none, by `actions.label_functions`, the inverse of `to_actions` in one table
+  (`actions.INVERSE`, by `Action` kind) read against the sample's observation. A feature
+  session's tracked labels carry the interface actions themselves: `unit_command` is its
+  `<Row>_screen` at the point, `cameo_click` `cameo_click`/`cameo_cancel` by button (a Super its
+  press fires, its `Launch_<Type>_quick`), the selection, camera, sidebar, mode, key and spatial
+  kinds their general functions; a cameo press followed in its batch by `place_building` or
+  `super_weapon_target` (and a right click just before it) is one `Place_<Type>_screen` /
+  `Launch_<Type>_screen` call on the release, the type read from the recording seat's strip
+  (protocol 0.27), the press `function_merged`; a release alone is the armed type's. A raw
+  order with no target is its `_quick` function (the label's units the selection); a raw order
+  with a cell or unit target, chat, taunt, resign, Planning Mode nodes, a selection by tags,
+  the minimap forms and FireTacticalSW have none, each with its reason.
+- Protocol 0.27: a replay observed as its recording house shows that seat's sidebar strip, the
+  one owner the played frames lend (the replay's own `SeatSidebar`, reconciled before each
+  played frame with the live seat's string table, whose names break the cameos' sort ties, and
+  following its House and Sidebar facts as `keep_seat_frame` does for a live seat; it was the
+  factories' bare visits before), and no one else's view gets it. The pointer
+  is not replayed, so no targeting panel.
+- `actions.match_feature_functions` builds one match's table (abilities, rules hash,
+  superweapons, houses, layer sizes) for `VeraEnv` and the replay tool alike.
+
+Residuals: feature labels for targeted orders (a recorded camera, or a minimap form, chain 6).
+
 ## Risks
 
 | Risk | Effect | Answer |
@@ -2162,6 +2268,9 @@ out up to one step later than a windowed client's.
 
 | Version | Date | Change |
 | --- | --- | --- |
+| 0.30.2 | 2026-12-07 | Phase 6, chain 5b (protocol 0.27): feature-session replay labels read back as their `FUNCTIONS` (`actions.label_functions`, one inverse table), and a replay observed as its recording house shows that seat's own sidebar strip, the one the played frames lend. |
+| 0.30.1 | 2026-12-07 | Phase 6, chain 5b: `VeraFeatureGymEnv` (Dict observation, masked `MultiDiscrete` action), `RandomFeatureAgent` and `MoveToBeaconFeatures`, `valid_actions` and `replay_actions` for the feature-layer `FUNCTIONS`. |
+| 0.30.0 | 2026-12-07 | Phase 6, chain 5a (protocol 0.26): `ObservationUI.selection`; `pyvera`'s feature-layer `FUNCTIONS` (pinned general block, rules-hash-keyed generated block), `feature_screen`, `available_actions` as a projection of the server's answers, and `VeraEnv`'s feature-layer interface. `select_unit` dropped: the game has no multi-select panel. |
 | 0.29.0 | 2026-12-06 | Phase 6, chain 4e (protocol 0.25): VERA's guard zone moved to `sim::seat_guard_zone` for the client and every seat; `spatial_order` is the armed Guard click, `ui_mode.MODE_GUARD_SUPPORT`, `ObservationRaw.guard_zones`; the driver runs per seat for its own house with its own sight as viewer; manual orders end zones at their place in the batch. |
 | 0.28.0 | 2026-12-06 | Phase 6, chain 4d (protocol 0.24): VERA's ferry routes and their driver moved to `sim::seat_ferry` for the client and every seat; `spatial_order` is the armed Ferry click, `ui_mode.MODE_FERRY_WAYPOINT` its waypoint key, `ObservationRaw.ferry_routes`; the driver runs per seat for its own house (offline frame ingress, lockstep interface commands). Residuals: the drop cell's unseen-occupancy read, the guard zone (chain 4e). |
 | 0.27.0 | 2026-12-06 | Phase 6, chain 4c (protocol 0.23): the Repair, Sell and Power click decision moved to `sim::seat_mode_click` for the client cursor, the client release and the API; the formation line moved to `sim::seat_formation_line`; `spatial_order` takes the mode clicks and Planning Mode's node click; `ActionFormationLine`. Residuals: ferry and guard-zone clicks with their drivers (chain 4d). |

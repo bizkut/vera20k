@@ -19,6 +19,16 @@ the caller leaves as None.
 
 Matches are created without the debug surface; `allow_debug` opts in (an
 administrator's tools: state hashes, debug commands).
+
+`agent_interface_format` chooses the interface (`features.AgentInterfaceFormat`):
+the raw one by default, or the feature-layer one (`action_space=FEATURES`),
+whose actions are `FUNCTIONS` at screen points and whose observation adds
+the screen layers and `available_actions`. Its functions' ids hold for the
+match's rules hash (`action_spec()[0].rules_hash`); `screen_features` is the
+match's plane table with its scales. A step's calls are lowered through
+the observation the step starts from and sent as one batch: a call that
+reads the selection, armed pointer or camera an earlier call of the step
+changes is refused before anything is sent (`actions.check_step`).
 """
 from __future__ import annotations
 
@@ -88,6 +98,7 @@ class VeraEnv(environment.Base):
                  options: pb.GameOptions | None = None,
                  action_delay_frames: int = 0,
                  allow_debug: bool = False,
+                 agent_interface_format: features.AgentInterfaceFormat | None = None,
                  run_config: run_configs.RunConfig | None = None) -> None:
         spec = map_name if isinstance(map_name, maps.Map) else maps.get(map_name)
         if players is None:
@@ -113,12 +124,20 @@ class VeraEnv(environment.Base):
         self._options = spec.options() if options is None else options
         self._action_delay = action_delay_frames
         self._allow_debug = allow_debug
+        self._format = agent_interface_format or features.AgentInterfaceFormat()
+        if self._format.action_space not in (features.RAW, features.FEATURES):
+            raise ValueError(f'unknown action space {self._format.action_space!r}')
+        self._layers: features.FeatureLayers | None = None
+        self._last_response: pb.ResponseObservation | None = None
+        self._issue_errors: list[list[int]] = []
         self._server = (run_config or run_configs.get()).start()
         self._controller = self._server.controller
         self._episode = 0
         self._last: environment.TimeStep | None = None
         self._last_score: np.ndarray | None = None
-        self._next_action_id = 0
+        # From 1: an action id of 0 is a label's unset one (an untracked
+        # row label), never an issued action.
+        self._next_action_id = 1
         self._action_functions: dict[int, int] = {}
         self._features: features.Features | None = None
         self._functions: actions_lib.Functions | None = None
@@ -133,7 +152,22 @@ class VeraEnv(environment.Base):
     # --- environment.Base --------------------------------------------------
 
     def observation_spec(self) -> list[dict[str, tuple]]:
-        return [features.observation_spec()]
+        spec = features.observation_spec()
+        if self._features_interface:
+            spec.update(features.feature_observation_spec(self._format.screen))
+        return [spec]
+
+    @property
+    def screen_features(self) -> tuple[features.Feature, ...]:
+        """The feature-layer interface's planes with the current match's
+        scales (`features.match_screen_features`)."""
+        if self._layers is None:
+            raise ValueError('the raw interface has no screen layers')
+        return self._layers.screen_features
+
+    @property
+    def _features_interface(self) -> bool:
+        return self._format.action_space == features.FEATURES
 
     def action_spec(self) -> list[actions_lib.Functions]:
         assert self._functions is not None
@@ -184,7 +218,7 @@ class VeraEnv(environment.Base):
             loop = int(self._last.observation['game_loop'][0])
             frames = max(1, min(frames, self._game_steps - loop))
         self._controller.step(frames)
-        response = self._controller.observe()
+        response = self._observe()
         observation = self._transform(response)
         loop = int(observation['game_loop'][0])
         ended = response.end_reason != pb.END_REASON_UNSPECIFIED
@@ -235,15 +269,25 @@ class VeraEnv(environment.Base):
             request.max_game_loops = self._game_steps
         request.action_delay_frames = self._action_delay
         created = controller.create_game(request)
-        player_id = controller.join_game(created.seat_tokens[0]).player_id
+        player_id = controller.join_game(
+            created.seat_tokens[0], interface=self._format.interface_options()).player_id
         data = controller.data(unit_types=True, weapons=True, warheads=True,
                                superweapons=True, names=True, abilities=True)
         if data.rules_hash != self._static_data.rules_hash or self._matchups is None:
             self._static_data = data
             self._matchups = matchups_lib.Matchups(data)
-        self._functions = actions_lib.raw_functions(data.abilities)
         self._action_functions = {}
         info = controller.game_info()
+        if self._features_interface:
+            self._functions = actions_lib.match_feature_functions(
+                data, info, self._format.screen, self._format.minimap)
+            houses = actions_lib.match_houses(info)
+            self._layers = features.FeatureLayers(
+                self._format.screen, self._functions,
+                {unit.name: unit.type_id + 1 for unit in data.unit_types},
+                features.match_screen_features(data, houses))
+        else:
+            self._functions = actions_lib.raw_functions(data.abilities)
         start_raw = info.start_raw
         self._match_info = {
             'build': info.build.game_version,
@@ -257,7 +301,7 @@ class VeraEnv(environment.Base):
                  'country': player.country,
                  'difficulty': pb.Difficulty.Name(player.difficulty)}
                 for player in info.player_info if player.type != pb.PLAYER_TYPE_UNSPECIFIED],
-            'interface': 'raw',
+            'interface': self._format.action_space,
             'step_mul': self._step_mul,
             'game_steps_per_episode': self._game_steps,
             'action_delay_frames': info.action_delay_frames,
@@ -266,10 +310,16 @@ class VeraEnv(environment.Base):
             data, start_raw, player_id, self._action_functions)
         if self._map.warmup_frames:
             controller.step(self._map.warmup_frames)
-        return controller.observe()
+        return self._observe()
+
+    def _observe(self) -> pb.ResponseObservation:
+        return self._controller.observe(spatial_layers=self._features_interface)
 
     def _issue(self, calls: Sequence[actions_lib.FunctionCall]) -> None:
         assert self._functions is not None
+        if self._features_interface:
+            self._issue_features(calls)
+            return
         staged = []
         for call in calls:
             order = actions_lib.to_order(self._functions, call)
@@ -282,9 +332,56 @@ class VeraEnv(environment.Base):
         if staged:
             self._controller.actions(staged)
 
+    def _issue_features(self, calls: Sequence[actions_lib.FunctionCall]) -> None:
+        """Lower the step's calls through the observation the step starts
+        from and stage their actions as one batch: the server admits or
+        refuses them together. A selection and an order the server gives to
+        its current selection share a step; a call whose lowering reads the
+        selection, pointer or camera an earlier call changes is refused here
+        before anything is sent (`actions.check_step`). After such a change
+        the server alone decides a call's availability."""
+        assert self._functions is not None and self._last is not None
+        assert self._last_response is not None
+        after_change = actions_lib.check_step(self._functions, calls)
+        context = actions_lib.LoweringContext.from_observation(
+            self._last_response.observation)
+        available = set(int(i) for i in self._last.observation['available_actions'])
+        for call, changed in zip(calls, after_change):
+            if self._format.ensure_available_actions and not changed and \
+                    call.function not in available:
+                raise ValueError(f'function {self._functions[call.function].name} is not available')
+        lowered = [(call, actions_lib.to_actions(self._functions, call, context))
+                   for call in calls]
+        staged = []
+        for call, batch in lowered:
+            for action in batch:
+                action.action_id = self._next_action_id
+                self._next_action_id += 1
+                self._action_functions[action.action_id] = call.function
+                staged.append(action)
+        if staged:
+            answer = self._controller.actions(staged)
+            # Refused at issue: the next observation's `action_result`
+            # reports them beside the late errors, with the row an order
+            # names and -1 for an interface action.
+            rows = {action.action_id: action.order.command if action.HasField('order') else -1
+                    for action in staged}
+            self._issue_errors.extend(
+                [result.action_id, result.code, rows.get(result.action_id, -1)]
+                for result in answer.result if result.code != raw_pb2.ACTION_RESULT_SUCCESS)
+
     def _transform(self, response: pb.ResponseObservation) -> dict[str, Any]:
         assert self._features is not None
-        return self._features.transform_obs(response)
+        self._last_response = response
+        observation = self._features.transform_obs(response)
+        if self._layers is not None:
+            observation.update(self._layers.transform(response))
+            if self._issue_errors:
+                observation['action_result'] = np.concatenate([
+                    np.array(self._issue_errors, dtype=np.int64),
+                    observation['action_result']])
+                self._issue_errors = []
+        return observation
 
     def _reward(self, response: pb.ResponseObservation, observation: dict[str, Any],
                 last: bool) -> float:

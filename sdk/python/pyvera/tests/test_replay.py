@@ -46,6 +46,14 @@ def test_a_saved_replay_reads_back_and_converts_to_labelled_samples(retail_serve
     assert labelled['game_loop'] == labels[0]['decided_game_loop'] == 8
     assert labels[0]['game_loop'] > labelled['game_loop']
 
+    # The feature-layer label: the deploy is its `_quick` function.
+    features_out = tmp_path / 'features.jsonl'
+    replay_actions.convert(controller, replay, seat, 8, features_out, feature_labels=True)
+    [feature] = [label for line in features_out.read_text().splitlines()
+                 for label in json.loads(line)['labels']]
+    assert feature['function']['name'] == 'DeployMcv_quick'
+    assert feature['function']['arguments'] == []
+
 
 def test_decision_labels_use_exact_observation_and_legacy_labels_keep_interval(
         monkeypatch, tmp_path):

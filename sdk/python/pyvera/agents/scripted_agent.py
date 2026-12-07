@@ -5,7 +5,8 @@ RFC 0002 section 23): the baselines `docs/api/mini_games.md` publishes.
         --agent pyvera.agents.scripted_agent.MoveToBeacon --max-episodes 10
 
 Each reads only its observation: its own units, what it sees (the neutral
-markers, the enemies) and the seat's map layers.
+markers, the enemies) and the seat's map layers. `MoveToBeaconFeatures`
+plays the feature-layer interface (`--action-space features`).
 """
 from __future__ import annotations
 
@@ -14,7 +15,7 @@ from typing import Any
 import numpy as np
 
 from pyvera.agents import base_agent
-from pyvera.lib import actions, matchups
+from pyvera.lib import actions, features, matchups
 from pyvera.lib.features import FeatureUnit, ProductionQueue
 from vera20k_api import raw_pb2
 
@@ -63,6 +64,48 @@ class MoveToBeacon(_Scripted):
             return [_NO_OP()]
         self._target = target
         return [self.call('Move_pt', _tags(own), target)]
+
+
+class MoveToBeaconFeatures(_Scripted):
+    """`MoveToBeacon` through the feature-layer interface (`FUNCTIONS` on
+    `feature_screen`, `pysc2`'s scripted agent): selects the GI and sends
+    it to the beacon's bin in one step, again whenever the beacon's bin
+    changes, and centres the camera on the GI when the beacon is off the
+    screen."""
+
+    _RELATIVE = next(feature.index for feature in features.SCREEN_FEATURES
+                     if feature.name == 'ground_player_relative')
+
+    def reset(self) -> None:
+        super().reset()
+        self._target: tuple[int, int] | None = None
+
+    def step(self, obs: Any) -> list[actions.FunctionCall]:
+        super().step(obs)
+        relative = obs.observation['feature_screen'][self._RELATIVE]
+        beacon = _first_bin(relative == raw_pb2.ALLIANCE_NEUTRAL)
+        if beacon is None:
+            self._target = None
+            return [self.call('camera_center_view')]
+        if beacon == self._target:
+            return [self.call('no_op')]
+        self._target = beacon
+        move = self.call('Move_screen', beacon)
+        assert self.action_spec is not None
+        if self.action_spec.Move_screen.id in obs.observation['available_actions']:
+            return [move]
+        gi = _first_bin(relative == raw_pb2.ALLIANCE_SELF)
+        if gi is None:
+            self._target = None
+            return [self.call('camera_center_view')]
+        # The selection and the order the server gives it share the step.
+        return [self.call('select_point', 0, gi), move]
+
+
+def _first_bin(mask: np.ndarray) -> tuple[int, int] | None:
+    """The (x, y) of `mask`'s first bin in row order, or None."""
+    ys, xs = np.nonzero(mask)
+    return (int(xs[0]), int(ys[0])) if len(xs) else None
 
 
 class CollectCrates(_Scripted):

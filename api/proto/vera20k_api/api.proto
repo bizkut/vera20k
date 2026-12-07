@@ -575,12 +575,23 @@ message Observation {
   SpatialObservation spatial = 7;
 }
 
-// The player's panels. The sidebar and the armed pointer are built so far;
-// the other section 12 panels follow.
+// The player's panels. The sidebar, the armed pointer and the selection are
+// built so far; the other section 12 panels follow.
 message ObservationUI {
   SidebarPanel sidebar = 1;
   // The seat's armed tactical pointer (protocol 0.21).
   TargetingPanel targeting = 2;
+  // The seat's selection (protocol 0.26).
+  SelectionPanel selection = 3;
+}
+
+// The seat's own selection (RFC 0002 section 12's multi-select panel): its
+// members in selection order, gated exactly as `ObservationRaw.units` (a
+// member the seat cannot read is left out). Tags are for the client's own
+// bookkeeping (a `_quick` order on the selection); they never reach a
+// model's input. RA2 shows no panel of its own for it.
+message SelectionPanel {
+  repeated uint64 unit_tags = 1;
 }
 
 // What the seat's next tactical left release places or fires: the armed

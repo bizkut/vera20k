@@ -2281,6 +2281,11 @@ pub struct SuperWeaponData {
     pub is_powered: bool,
     #[prost(bool, tag = "6")]
     pub shows_timer: bool,
+    /// A left press on its cameo fires it at once instead of selecting it for
+    /// a target click: it has no target `Action=`, or Ares' `SW.UseAITargeting`
+    /// picks the cell (`SelectClass::Action 0x006AAF10`, protocol 0.26).
+    #[prost(bool, tag = "7")]
+    pub fires_on_press: bool,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct NameTable {
@@ -4095,8 +4100,8 @@ pub struct Observation {
     #[prost(message, optional, tag = "7")]
     pub spatial: ::core::option::Option<SpatialObservation>,
 }
-/// The player's panels. The sidebar and the armed pointer are built so far;
-/// the other section 12 panels follow.
+/// The player's panels. The sidebar, the armed pointer and the selection are
+/// built so far; the other section 12 panels follow.
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct ObservationUi {
     #[prost(message, optional, tag = "1")]
@@ -4104,6 +4109,19 @@ pub struct ObservationUi {
     /// The seat's armed tactical pointer (protocol 0.21).
     #[prost(message, optional, tag = "2")]
     pub targeting: ::core::option::Option<TargetingPanel>,
+    /// The seat's selection (protocol 0.26).
+    #[prost(message, optional, tag = "3")]
+    pub selection: ::core::option::Option<SelectionPanel>,
+}
+/// The seat's own selection (RFC 0002 section 12's multi-select panel): its
+/// members in selection order, gated exactly as `ObservationRaw.units` (a
+/// member the seat cannot read is left out). Tags are for the client's own
+/// bookkeeping (a `_quick` order on the selection); they never reach a
+/// model's input. RA2 shows no panel of its own for it.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SelectionPanel {
+    #[prost(uint64, repeated, tag = "1")]
+    pub unit_tags: ::prost::alloc::vec::Vec<u64>,
 }
 /// What the seat's next tactical left release places or fires: the armed
 /// ready building's type, or the selected superweapon's section (also the

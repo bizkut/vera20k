@@ -1763,20 +1763,22 @@ class WarheadData(_message.Message):
     def __init__(self, warhead_id: _Optional[int] = ..., name: _Optional[str] = ..., verses_percent: _Optional[_Iterable[int]] = ..., cell_spread: _Optional[int] = ..., percent_at_max: _Optional[int] = ..., can_fire: _Optional[_Iterable[bool]] = ..., can_retaliate: _Optional[_Iterable[bool]] = ..., can_passively_acquire: _Optional[_Iterable[bool]] = ...) -> None: ...
 
 class SuperWeaponData(_message.Message):
-    __slots__ = ("superweapon_id", "name", "kind", "recharge_time", "is_powered", "shows_timer")
+    __slots__ = ("superweapon_id", "name", "kind", "recharge_time", "is_powered", "shows_timer", "fires_on_press")
     SUPERWEAPON_ID_FIELD_NUMBER: _ClassVar[int]
     NAME_FIELD_NUMBER: _ClassVar[int]
     KIND_FIELD_NUMBER: _ClassVar[int]
     RECHARGE_TIME_FIELD_NUMBER: _ClassVar[int]
     IS_POWERED_FIELD_NUMBER: _ClassVar[int]
     SHOWS_TIMER_FIELD_NUMBER: _ClassVar[int]
+    FIRES_ON_PRESS_FIELD_NUMBER: _ClassVar[int]
     superweapon_id: int
     name: str
     kind: str
     recharge_time: int
     is_powered: bool
     shows_timer: bool
-    def __init__(self, superweapon_id: _Optional[int] = ..., name: _Optional[str] = ..., kind: _Optional[str] = ..., recharge_time: _Optional[int] = ..., is_powered: _Optional[bool] = ..., shows_timer: _Optional[bool] = ...) -> None: ...
+    fires_on_press: bool
+    def __init__(self, superweapon_id: _Optional[int] = ..., name: _Optional[str] = ..., kind: _Optional[str] = ..., recharge_time: _Optional[int] = ..., is_powered: _Optional[bool] = ..., shows_timer: _Optional[bool] = ..., fires_on_press: _Optional[bool] = ...) -> None: ...
 
 class NameTable(_message.Message):
     __slots__ = ("table", "names")
