@@ -277,13 +277,17 @@ class VeraEnv(environment.Base):
         self._action_functions = {}
         info = controller.game_info()
         if self._features_interface:
+            # Player ids are the match's house indices.
+            houses = max((player.player_id for player in info.player_info), default=-1) + 1
             self._functions = actions_lib.feature_functions(
                 data.abilities, data.rules_hash,
-                [weapon.name for weapon in data.superweapons if weapon.fires_on_press])
+                [weapon.name for weapon in data.superweapons if weapon.fires_on_press],
+                houses=houses,
+                cameos=len(data.unit_types) + len(data.superweapons))
             self._layers = features.FeatureLayers(
                 self._format.screen, self._functions,
                 {unit.name: unit.type_id + 1 for unit in data.unit_types},
-                features.match_screen_features(data, len(info.player_info)))
+                features.match_screen_features(data, houses))
         else:
             self._functions = actions_lib.raw_functions(data.abilities)
         start_raw = info.start_raw

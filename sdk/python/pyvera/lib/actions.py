@@ -30,7 +30,7 @@ what it needs from the last observation (`LoweringContext`).
 """
 from __future__ import annotations
 
-from typing import Any, Iterable, Iterator, NamedTuple, Sequence
+from typing import Any, Iterable, Iterator, Mapping, NamedTuple, Sequence
 
 from vera20k_api import raw_pb2
 
@@ -63,12 +63,15 @@ class FunctionCall(NamedTuple):
 class Functions(Sequence[Any]):
     """Functions by id (`functions[3]`) and by name (`functions.Move_pt`).
     `rules_hash` is the rules hash a generated block was built for (0 for
-    none)."""
+    none); `argument_sizes` the sizes of the arguments that are not points
+    (`ARGUMENT_SIZES`, or the match's)."""
 
-    def __init__(self, functions: Iterable[Any], rules_hash: int = 0) -> None:
+    def __init__(self, functions: Iterable[Any], rules_hash: int = 0,
+                 argument_sizes: Mapping[str, int] | None = None) -> None:
         self._list = list(functions)
         self._by_name = {function.name: function for function in self._list}
         self.rules_hash = rules_hash
+        self.argument_sizes = dict(ARGUMENT_SIZES if argument_sizes is None else argument_sizes)
         if len(self._by_name) != len(self._list):
             raise ValueError('two functions share a name')
         if any(function.id != index for index, function in enumerate(self._list)):
@@ -181,23 +184,41 @@ UI_ON = 'ui_on'  # 0 off (released), 1 on (held)
 FORMATION_BLOCK = 'formation_block'  # 0 a line, 1 a block
 PLAYER_ID = 'player_id'  # a house's player id
 
-# Sizes of the arguments that are not points.
-CAMEO_SLOTS = 128
-MAX_PLAYERS = 16
+_SELECT_POINT_MODES = (
+    raw_pb2.ActionSelectPoint.MODE_SELECT, raw_pb2.ActionSelectPoint.MODE_TOGGLE,
+    raw_pb2.ActionSelectPoint.MODE_ALL_TYPE_SCREEN, raw_pb2.ActionSelectPoint.MODE_ALL_TYPE_MAP)
+_CONTROL_GROUP_KINDS = (
+    raw_pb2.ActionSelection.KIND_GROUP_RECALL, raw_pb2.ActionSelection.KIND_GROUP_ASSIGN,
+    raw_pb2.ActionSelection.KIND_GROUP_ADD, raw_pb2.ActionSelection.KIND_GROUP_RECALL_ADDITIVE,
+    raw_pb2.ActionSelection.KIND_GROUP_CENTER)
+_TABS = (raw_pb2.SIDEBAR_TAB_BUILDING, raw_pb2.SIDEBAR_TAB_DEFENSE,
+         raw_pb2.SIDEBAR_TAB_INFANTRY, raw_pb2.SIDEBAR_TAB_VEHICLE)
+_SCROLLS = ((0, -1), (0, 1), (-1, 0), (1, 0))  # up, down, left, right
+
+# Sizes of the arguments that are not points: the lowering tables' and the
+# wire enums' own lengths, and for the match-sized two the engine's bounds.
+# A house index is one byte (the vision's cloak-by-house index, the screen's
+# 8-bit owner plane); a native strip refuses an entry only past 75 records
+# (`StripClass` +0x58, `SidebarClass::AddCameo 0x006A6300`, the core's
+# `strip_rejects_entry`), so it holds 76, a limit Ares lifts. A match's
+# table (`feature_functions(houses=, cameos=)`) sizes both from the match.
+HOUSE_INDEX_LIMIT = 256
+STRIP_RECORDS = 76
 ARGUMENT_SIZES = {
-    SELECT_POINT_ACT: 4,
+    SELECT_POINT_ACT: len(_SELECT_POINT_MODES),
     SELECT_ADD: 2,
-    CONTROL_GROUP_ACT: 5,
+    CONTROL_GROUP_ACT: len(_CONTROL_GROUP_KINDS),
     CONTROL_GROUP_ID: 10,
-    SIDEBAR_TAB: 4,
-    CAMEO_ID: CAMEO_SLOTS,
+    SIDEBAR_TAB: len(_TABS),
+    CAMEO_ID: STRIP_RECORDS,
     SIDEBAR_SCROLL: 2,
-    TOGGLE_MODE: 5,
+    # Every `ActionToggleMode.Mode` but UNSPECIFIED, from 0.
+    TOGGLE_MODE: len(raw_pb2.ActionToggleMode.Mode.values()) - 1,
     CAMERA_SLOT: 4,
-    SCROLL_DIRECTION: 4,
+    SCROLL_DIRECTION: len(_SCROLLS),
     UI_ON: 2,
     FORMATION_BLOCK: 2,
-    PLAYER_ID: MAX_PLAYERS,
+    PLAYER_ID: HOUSE_INDEX_LIMIT,
 }
 POINT_ARGUMENTS = (SCREEN, MINIMAP, SCREEN2)
 
@@ -205,13 +226,15 @@ POINT_ARGUMENTS = (SCREEN, MINIMAP, SCREEN2)
 CAMERA_SCROLL_PIXELS = 240
 
 
-def argument_sizes(screen: tuple[int, int], minimap: tuple[int, int]) -> dict[str, tuple[int, ...]]:
+def argument_sizes(screen: tuple[int, int], minimap: tuple[int, int],
+                   sizes: Mapping[str, int] = ARGUMENT_SIZES) -> dict[str, tuple[int, ...]]:
     """Each argument type's sizes: `(width, height)` for a point, `(n,)` for
-    the others, for the seat's layer sizes."""
-    sizes: dict[str, tuple[int, ...]] = {
+    the others (`sizes`, a table's `Functions.argument_sizes`), for the
+    seat's layer sizes."""
+    spec: dict[str, tuple[int, ...]] = {
         SCREEN: tuple(screen), SCREEN2: tuple(screen), MINIMAP: tuple(minimap)}
-    sizes.update({name: (size,) for name, size in ARGUMENT_SIZES.items()})
-    return sizes
+    spec.update({name: (size,) for name, size in sizes.items()})
+    return spec
 
 
 class FeatureFunction(NamedTuple):
@@ -296,7 +319,8 @@ _UNIT_FORMS = {
 
 
 def feature_functions(abilities: Iterable[raw_pb2.Ability], rules_hash: int,
-                      fires_on_press: Iterable[str] = ()) -> Functions:
+                      fires_on_press: Iterable[str] = (), houses: int | None = None,
+                      cameos: int | None = None) -> Functions:
     """`GENERAL_FUNCTIONS`, then the functions generated from `abilities`
     (`RequestData.abilities` of the match whose rules hash is `rules_hash`),
     in ability order. A row that takes a cell but no units and is neither a
@@ -304,7 +328,10 @@ def feature_functions(abilities: Iterable[raw_pb2.Ability], rules_hash: int,
     mode's click is its screen input. A superweapon in `fires_on_press`
     (`SuperWeaponData.fires_on_press`: its cameo's press fires it) is
     `Launch_<Type>_quick`, the press alone; the others are
-    `Launch_<Type>_screen`."""
+    `Launch_<Type>_screen`. `houses` (the match's house count) and `cameos`
+    (the most cameos a strip can hold: its buildable types and
+    superweapons) size the `player_id` and `cameo_id` arguments in place of
+    the engine bounds."""
     functions = list(GENERAL_FUNCTIONS)
     immediate = set(fires_on_press)
 
@@ -339,7 +366,12 @@ def feature_functions(abilities: Iterable[raw_pb2.Ability], rules_hash: int,
             if ability.command in (27, 31):
                 stem = f'{stem}_{ability.factory_kind}'
             add(f'{stem}_quick', 'house_order', (), ability)
-    return Functions(functions, rules_hash)
+    sizes = dict(ARGUMENT_SIZES)
+    if houses is not None:
+        sizes[PLAYER_ID] = houses
+    if cameos is not None:
+        sizes[CAMEO_ID] = cameos
+    return Functions(functions, rules_hash, sizes)
 
 
 class LoweringContext(NamedTuple):
@@ -460,18 +492,6 @@ def check_step(functions: Functions, calls: Sequence[FunctionCall]) -> list[bool
     return after_change
 
 
-_SELECT_POINT_MODES = (
-    raw_pb2.ActionSelectPoint.MODE_SELECT, raw_pb2.ActionSelectPoint.MODE_TOGGLE,
-    raw_pb2.ActionSelectPoint.MODE_ALL_TYPE_SCREEN, raw_pb2.ActionSelectPoint.MODE_ALL_TYPE_MAP)
-_CONTROL_GROUP_KINDS = (
-    raw_pb2.ActionSelection.KIND_GROUP_RECALL, raw_pb2.ActionSelection.KIND_GROUP_ASSIGN,
-    raw_pb2.ActionSelection.KIND_GROUP_ADD, raw_pb2.ActionSelection.KIND_GROUP_RECALL_ADDITIVE,
-    raw_pb2.ActionSelection.KIND_GROUP_CENTER)
-_TABS = (raw_pb2.SIDEBAR_TAB_BUILDING, raw_pb2.SIDEBAR_TAB_DEFENSE,
-         raw_pb2.SIDEBAR_TAB_INFANTRY, raw_pb2.SIDEBAR_TAB_VEHICLE)
-_SCROLLS = ((0, -1), (0, 1), (-1, 0), (1, 0))  # up, down, left, right
-
-
 def _point(value: Any) -> raw_pb2.SpatialPoint:
     x, y = value
     return raw_pb2.SpatialPoint(x=int(x), y=int(y))
@@ -504,8 +524,8 @@ def to_actions(functions: Functions, call: FunctionCall,
             f'{function.name} takes {function.args}, got {len(call.arguments)} arguments')
     args = dict(zip(function.args, call.arguments))
     for kind, value in args.items():
-        if kind in ARGUMENT_SIZES:
-            _enum(value, ARGUMENT_SIZES[kind], kind)
+        if kind in functions.argument_sizes:
+            _enum(value, functions.argument_sizes[kind], kind)
     spatial = context.camera_revision
 
     def action(revision: int = 0, **fields: Any) -> raw_pb2.Action:

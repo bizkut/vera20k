@@ -73,7 +73,9 @@ joins with the format's layer sizes (`screen`, `minimap`, default 64 × 64), `vi
   one batch; a superweapon whose press fires it (`SuperWeaponData.fires_on_press`) is
   `Launch_<SuperWeapon>_quick`, the press alone. The generated ids hold for the match's rules
   hash: `action_spec()[0].rules_hash` is it, and an agent that kept ids from another match
-  compares it first. A step's calls are lowered through the observation the step starts from
+  compares it first. `action_spec()[0].argument_sizes` sizes the arguments that are not points,
+  with `player_id` and `cameo_id` sized by the match's houses and its buildable types and
+  superweapons. A step's calls are lowered through the observation the step starts from
   and sent as one batch, admitted or refused together: a selection and an order the server
   gives to its current selection (`select_point` then `Move_screen` or `Smart_screen`) share a
   step. A call whose lowering reads what an earlier call of the step changes is refused before

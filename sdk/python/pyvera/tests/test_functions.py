@@ -225,3 +225,21 @@ def test_a_step_refuses_a_call_reading_state_an_earlier_call_changes():
     # A press that fires at once keeps the selection and arms no pointer.
     assert actions.check_step(table, [table.Launch_ShieldSpecial_quick(), table.Stop_quick()]) \
         == [False, False]
+
+
+def test_the_match_sizes_the_house_and_cameo_arguments():
+    # Thirty players and a modded strip past the native 75 records.
+    table = actions.feature_functions(ABILITIES, rules_hash=0xABC, houses=34, cameos=120)
+    [ally] = actions.to_actions(table, table.diplomacy(29), _context())
+    assert ally.diplomacy.player_id == 29
+    [press] = actions.to_actions(table, table.cameo_click(0, 100), _context())
+    assert press.cameo_click.index == 100
+    with pytest.raises(ValueError):
+        actions.to_actions(table, table.diplomacy(34), _context())
+    # Without a match: the engine's bounds, a one-byte house index.
+    [ally] = actions.to_actions(functions(), functions().diplomacy(200), _context())
+    assert ally.diplomacy.player_id == 200
+    # The native strip accepts one entry past 75.
+    [press] = actions.to_actions(functions(), functions().cameo_click(0, 75), _context())
+    assert press.cameo_click.index == 75
+    assert actions.argument_sizes((8, 8), (8, 8), table.argument_sizes)[actions.PLAYER_ID] == (34,)

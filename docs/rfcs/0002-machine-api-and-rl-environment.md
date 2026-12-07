@@ -2140,7 +2140,11 @@ no target `Action=` or Ares' `SW.UseAITargeting`, `0x006AAF10`). Everything else
   release at the point in one batch; a superweapon its press fires is `Launch_<Type>_quick`,
   the press alone. The generated ids are deterministic for the rules hash,
   which the table carries (`Functions.rules_hash`); a client compares it with the match's
-  `ResponseData.rules_hash` before reusing ids.
+  `ResponseData.rules_hash` before reusing ids. The table also carries its argument sizes
+  (`Functions.argument_sizes`): the enum-like ones are the lowering tables' and wire enums'
+  lengths, and the match sizes `player_id` (its houses, from `ResponseGameInfo.player_info`) and
+  `cameo_id` (its buildable types and superweapons); without a match they are the engine's
+  bounds, a one-byte house index (256) and the native strip's 76 entries (`AddCameo` refuses past 75).
 - `features`: `AgentInterfaceFormat` (layer sizes, viewport, speed type, `action_space`
   RAW|FEATURES, `ensure_available_actions`); `feature_screen` as int32 [plane, y, x] in the pinned
   order of `SCREEN_FEATURES` (ten terrain planes, then the ground, bridge-deck and air object
