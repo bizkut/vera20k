@@ -1,0 +1,227 @@
+"""The feature-layer functions, their lowering, `available_actions` and
+`feature_screen` (RFC 0002 sections 11, 12 and 22), without a server."""
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from pyvera.lib import actions, features
+from vera20k_api import api_pb2 as pb, raw_pb2
+
+# The general block, by id. A change here renumbers every agent's actions:
+# extend the table at its end, never in between.
+GENERAL = [
+    'no_op', 'move_camera', 'move_camera_screen', 'select_point', 'select_rect',
+    'select_control_group', 'select_type', 'select_combatants', 'select_next',
+    'select_previous', 'select_health', 'select_veterancy', 'Smart_screen', 'formation_line',
+    'sidebar_tab', 'sidebar_scroll', 'cameo_click', 'cameo_cancel', 'toggle_mode',
+    'camera_center_base', 'camera_center_view', 'camera_bookmark_set',
+    'camera_bookmark_recall', 'camera_radar_event', 'camera_follow', 'camera_scroll',
+    'ui_formation_line', 'ui_formation_lock', 'ui_ferry', 'ui_ferry_waypoint', 'ui_guard_zone',
+    'ui_guard_support', 'right_click', 'delete_marked', 'auto_load', 'cheer', 'diplomacy',
+]
+
+ABILITIES = [
+    raw_pb2.Ability(ability_id=0, name='Move', command=0,
+                    target=raw_pb2.ABILITY_TARGET_CELL, takes_units=True),
+    raw_pb2.Ability(ability_id=1, name='Stop', command=2,
+                    target=raw_pb2.ABILITY_TARGET_NONE, takes_units=True),
+    raw_pb2.Ability(ability_id=2, name='Guard', command=5,
+                    target=raw_pb2.ABILITY_TARGET_ANY, takes_units=True),
+    raw_pb2.Ability(ability_id=3, name='Produce_E1', command=9, type='E1',
+                    target=raw_pb2.ABILITY_TARGET_NONE),
+    raw_pb2.Ability(ability_id=4, name='Hold_E1', command=10, type='E1',
+                    target=raw_pb2.ABILITY_TARGET_NONE),
+    raw_pb2.Ability(ability_id=5, name='Place_GAPOWR', command=12, type='GAPOWR',
+                    target=raw_pb2.ABILITY_TARGET_CELL),
+    raw_pb2.Ability(ability_id=6, name='Launch_NukeSpecial', command=19, type='NukeSpecial',
+                    target=raw_pb2.ABILITY_TARGET_CELL),
+    raw_pb2.Ability(ability_id=10, name='Launch_ShieldSpecial', command=19,
+                    type='ShieldSpecial', target=raw_pb2.ABILITY_TARGET_CELL),
+    raw_pb2.Ability(ability_id=7, name='SellWallAtCell', command=22,
+                    target=raw_pb2.ABILITY_TARGET_CELL),
+    raw_pb2.Ability(ability_id=8, name='TakeProduct', command=27, factory_kind=3,
+                    target=raw_pb2.ABILITY_TARGET_NONE),
+    raw_pb2.Ability(ability_id=9, name='SetOffline', command=28, factory_kind=0,
+                    target=raw_pb2.ABILITY_TARGET_NONE, takes_units=True),
+]
+
+
+def functions() -> actions.Functions:
+    # ShieldSpecial has no target action: its cameo's press fires it.
+    return actions.feature_functions(ABILITIES, rules_hash=0xABC,
+                                     fires_on_press=['ShieldSpecial'])
+
+
+def test_the_general_block_keeps_its_ids_and_the_rows_follow_in_ability_order():
+    table = functions()
+    assert [f.name for f in actions.GENERAL_FUNCTIONS] == GENERAL
+    assert [f.name for f in table][len(GENERAL):] == [
+        'Move_screen', 'Stop_quick', 'Guard_quick', 'Guard_screen', 'Build_E1_quick',
+        'Hold_E1_quick', 'Place_GAPOWR_screen', 'Launch_NukeSpecial_screen',
+        'Launch_ShieldSpecial_quick', 'TakeProduct_3_quick', 'SetOffline_quick']
+    assert table.rules_hash == 0xABC
+    assert all(f.id == index for index, f in enumerate(table))
+    assert table.select_rect.args == (actions.SELECT_ADD, actions.SCREEN, actions.SCREEN2)
+    sizes = actions.argument_sizes((64, 48), (32, 32))
+    assert sizes[actions.SCREEN] == (64, 48) and sizes[actions.CONTROL_GROUP_ID] == (10,)
+
+
+def _context(**fields) -> actions.LoweringContext:
+    return actions.LoweringContext(camera_revision=7, **fields)
+
+
+def test_each_family_lowers_to_its_wire_action():
+    table = functions()
+    context = _context(selection=(11, 12))
+
+    def lower(call):
+        return actions.to_actions(table, call, context)
+
+    assert lower(table.no_op()) == []
+    [point] = lower(table.select_point(1, (3, 4)))
+    assert point.camera_revision == 7
+    assert point.select_point.mode == raw_pb2.ActionSelectPoint.MODE_TOGGLE
+    assert (point.select_point.point.x, point.select_point.point.y) == (3, 4)
+    [rect] = lower(table.select_rect(1, (1, 2), (5, 6)))
+    assert rect.select_rect.add and rect.select_rect.rects[0].p1.y == 6
+    [group] = lower(table.select_control_group(1, 4))
+    assert (group.selection.kind, group.selection.group) == (
+        raw_pb2.ActionSelection.KIND_GROUP_ASSIGN, 4)
+    [camera] = lower(table.move_camera((9, 10)))
+    assert camera.camera_move.minimap_point.x == 9 and camera.camera_revision == 0
+    [move] = lower(table.Move_screen((20, 21)))
+    assert (move.unit_command.command, move.unit_command.point.x) == (0, 20)
+    [stop] = lower(table.Stop_quick())
+    assert (stop.order.command, list(stop.order.unit_tags)) == (2, [11, 12])
+    [offline] = lower(table.SetOffline_quick())
+    assert offline.order.WhichOneof('value') == 'factory_kind'
+    [build] = lower(table.Build_E1_quick())
+    assert (build.order.command, build.order.type, list(build.order.unit_tags)) == (9, 'E1', [])
+    [mode] = lower(table.toggle_mode(3))
+    assert mode.mode.mode == raw_pb2.ActionToggleMode.MODE_PLANNING
+    [key] = lower(table.ui_guard_support(1))
+    assert key.ui_mode.mode == raw_pb2.ActionUiMode.MODE_GUARD_SUPPORT and key.ui_mode.on
+    [scroll] = lower(table.camera_scroll(3))
+    assert (scroll.camera.dx, scroll.camera.dy) == (actions.CAMERA_SCROLL_PIXELS, 0)
+    [line] = lower(table.formation_line(1, (1, 1), (9, 1)))
+    assert line.formation_line.block and len(line.formation_line.path) == 2
+    with pytest.raises(ValueError):
+        lower(table.select_control_group(5, 0))  # no sixth act
+    with pytest.raises(ValueError):
+        lower(table.Move_screen())
+
+
+def _cameo(type_name, **state):
+    return pb.SidebarCameo(type=type_name, **state)
+
+
+def test_a_placement_presses_its_cameo_and_releases_in_one_batch():
+    table = functions()
+    strips = ((raw_pb2.SIDEBAR_TAB_BUILDING, (_cameo('GAPILE'), _cameo('GAPOWR', ready=True))),)
+    batch = actions.to_actions(table, table.Place_GAPOWR_screen((30, 31)),
+                               _context(strips=strips))
+    assert [action.WhichOneof('action') for action in batch] == ['cameo_click', 'place_building']
+    assert (batch[0].cameo_click.tab, batch[0].cameo_click.index) == (
+        raw_pb2.SIDEBAR_TAB_BUILDING, 1)
+    assert batch[1].camera_revision == 7
+    # Armed already: the release alone. Another pointer armed: dropped first.
+    armed = actions.to_actions(table, table.Place_GAPOWR_screen((30, 31)),
+                               _context(strips=strips, placement_type='GAPOWR'))
+    assert [action.WhichOneof('action') for action in armed] == ['place_building']
+    other = actions.to_actions(table, table.Place_GAPOWR_screen((30, 31)),
+                               _context(strips=strips, super_weapon_type='NukeSpecial'))
+    assert [action.WhichOneof('action') for action in other] == [
+        'right_click', 'cameo_click', 'place_building']
+    with pytest.raises(ValueError):
+        actions.to_actions(table, table.Launch_NukeSpecial_screen((1, 1)), _context())
+
+
+def test_a_superweapon_its_press_fires_is_the_press_alone():
+    table = functions()
+    strips = ((raw_pb2.SIDEBAR_TAB_BUILDING,
+               (_cameo('ShieldSpecial', superweapon=True, ready=True),)),)
+    [press] = actions.to_actions(table, table.Launch_ShieldSpecial_quick(),
+                                 _context(strips=strips))
+    assert press.WhichOneof('action') == 'cameo_click' and press.cameo_click.index == 0
+    observation = _observation(cameos=[_cameo('ShieldSpecial', superweapon=True, ready=True)])
+    assert table.Launch_ShieldSpecial_quick.id in features.available_actions(observation, table)
+
+
+def _observation(abilities=(), cameos=()) -> pb.Observation:
+    observation = pb.Observation()
+    observation.abilities.extend(abilities)
+    strip = observation.ui.sidebar.strips.add(tab=raw_pb2.SIDEBAR_TAB_INFANTRY)
+    strip.cameos.extend(cameos)
+    return observation
+
+
+def test_available_actions_project_the_servers_answers():
+    table = functions()
+    general = set(range(len(GENERAL)))
+    always = general | {table.TakeProduct_3_quick.id}
+    assert set(features.available_actions(_observation(), table)) == always
+    observation = _observation(
+        abilities=[raw_pb2.UnitAbility(command=0, needs_point=True),
+                   raw_pb2.UnitAbility(command=2, needs_point=False),
+                   raw_pb2.UnitAbility(command=5, needs_point=True)],
+        cameos=[_cameo('E1', enabled=True, building=True),
+                _cameo('NukeSpecial', superweapon=True, ready=True)])
+    offered = set(features.available_actions(observation, table)) - always
+    # Guard's target is any: its answer names one form, both are offered.
+    assert {table[i].name for i in offered} == {
+        'Move_screen', 'Stop_quick', 'Guard_quick', 'Guard_screen', 'Build_E1_quick',
+        'Hold_E1_quick', 'Launch_NukeSpecial_screen'}
+    # At its limit, held: no Build, no Hold.
+    limited = _observation(cameos=[_cameo('E1', enabled=True, at_build_limit=True, held=True)])
+    assert set(features.available_actions(limited, table)) == always
+
+
+def test_feature_screen_stacks_the_layers_in_spec_order():
+    screen = (4, 3)
+    observation = pb.Observation()
+    layers = observation.spatial.screen
+    layers.height_map.bits_per_pixel = 8
+    layers.height_map.data = bytes(range(12))
+    ground = layers.ground_objects
+    ground.unit_type.bits_per_pixel = 32
+    ground.unit_type.data = np.arange(12, dtype='<u4').tobytes()
+    planes = features.feature_screen(observation, screen)
+    spec = features.feature_observation_spec(screen)['feature_screen']
+    assert planes.shape == spec == (46, 3, 4) and planes.dtype == np.int32
+    names = [feature.name for feature in features.SCREEN_FEATURES]
+    assert names[:2] == ['height_map', 'visibility_map']
+    assert names[10] == 'ground_unit_type' and names[-1] == 'air_unit_density'
+    assert planes[0, 2, 3] == 11 and planes[names.index('ground_unit_type'), 1, 0] == 4
+    assert not planes[names.index('air_unit_type')].any()
+    by_name = {feature.name: feature for feature in features.SCREEN_FEATURES}
+    assert by_name['effects'].scale == len(raw_pb2.EffectKind.values()) == 9
+
+
+def test_the_match_scales_the_type_owner_and_health_planes():
+    data = raw_pb2.ResponseData(unit_types=[
+        raw_pb2.UnitTypeData(type_id=0, name='E1', strength=125),
+        raw_pb2.UnitTypeData(type_id=1, name='MTNK', strength=300)])
+    scaled = {feature.name: feature.scale
+              for feature in features.match_screen_features(data, houses=11)}
+    assert scaled['ground_unit_type'] == 3 and scaled['air_unit_type'] == 3
+    assert scaled['ground_player_id'] == 12
+    assert scaled['bridge_unit_hit_points'] == 301
+
+
+def test_a_step_refuses_a_call_reading_state_an_earlier_call_changes():
+    table = functions()
+    # The server gives a screen order to its current selection.
+    assert actions.check_step(table, [table.select_point(0, (3, 3)), table.Move_screen((5, 5))]) \
+        == [False, True]
+    for calls in ([table.select_point(0, (3, 3)), table.Stop_quick()],
+                  [table.right_click(), table.Place_GAPOWR_screen((5, 5))],
+                  [table.camera_center_view(), table.Move_screen((5, 5))]):
+        with pytest.raises(ValueError):
+            actions.check_step(table, calls)
+    # Setting a group changes no selection.
+    assert actions.check_step(table, [table.select_control_group(1, 4), table.Stop_quick()]) \
+        == [False, False]
+    # A press that fires at once keeps the selection and arms no pointer.
+    assert actions.check_step(table, [table.Launch_ShieldSpecial_quick(), table.Stop_quick()]) \
+        == [False, False]

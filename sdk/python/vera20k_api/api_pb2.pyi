@@ -598,12 +598,20 @@ class Observation(_message.Message):
     def __init__(self, game_loop: _Optional[int] = ..., player_common: _Optional[_Union[_raw_pb2.PlayerCommon, _Mapping]] = ..., raw_data: _Optional[_Union[_raw_pb2.ObservationRaw, _Mapping]] = ..., score: _Optional[_Union[Score, _Mapping]] = ..., ui: _Optional[_Union[ObservationUI, _Mapping]] = ..., abilities: _Optional[_Iterable[_Union[_raw_pb2.UnitAbility, _Mapping]]] = ..., spatial: _Optional[_Union[_raw_pb2.SpatialObservation, _Mapping]] = ...) -> None: ...
 
 class ObservationUI(_message.Message):
-    __slots__ = ("sidebar", "targeting")
+    __slots__ = ("sidebar", "targeting", "selection")
     SIDEBAR_FIELD_NUMBER: _ClassVar[int]
     TARGETING_FIELD_NUMBER: _ClassVar[int]
+    SELECTION_FIELD_NUMBER: _ClassVar[int]
     sidebar: SidebarPanel
     targeting: TargetingPanel
-    def __init__(self, sidebar: _Optional[_Union[SidebarPanel, _Mapping]] = ..., targeting: _Optional[_Union[TargetingPanel, _Mapping]] = ...) -> None: ...
+    selection: SelectionPanel
+    def __init__(self, sidebar: _Optional[_Union[SidebarPanel, _Mapping]] = ..., targeting: _Optional[_Union[TargetingPanel, _Mapping]] = ..., selection: _Optional[_Union[SelectionPanel, _Mapping]] = ...) -> None: ...
+
+class SelectionPanel(_message.Message):
+    __slots__ = ("unit_tags",)
+    UNIT_TAGS_FIELD_NUMBER: _ClassVar[int]
+    unit_tags: _containers.RepeatedScalarFieldContainer[int]
+    def __init__(self, unit_tags: _Optional[_Iterable[int]] = ...) -> None: ...
 
 class TargetingPanel(_message.Message):
     __slots__ = ("placement_type", "super_weapon_type")

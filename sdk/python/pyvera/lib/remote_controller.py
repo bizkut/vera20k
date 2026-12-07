@@ -340,17 +340,20 @@ class RemoteController:
     @valid_status(pb.STATUS_IN_GAME, pb.STATUS_IN_REPLAY, pb.STATUS_ENDED)
     def observe(self, target_game_loop: int | None = None,
                 disable_fog: bool = False,
-                projectiles: bool = False) -> pb.ResponseObservation:
+                projectiles: bool = False,
+                spatial_layers: bool = False) -> pb.ResponseObservation:
         """Read the match. In a realtime match `target_game_loop` waits for
         that frame. `disable_fog` asks for the spectator's whole map, in a
         match created with `allow_whole_map_view`; `projectiles` also lists
-        the projectiles in sight. The seat's own observations carry its
-        reports since the previous one (`report` numbers them)."""
+        the projectiles in sight; `spatial_layers` the seat's screen feature
+        layers. The seat's own observations carry its reports since the
+        previous one (`report` numbers them)."""
         request = pb.RequestObservation()
         if target_game_loop is not None:
             request.game_loop = target_game_loop
         request.disable_fog = disable_fog
         request.projectiles = projectiles
+        request.spatial_layers = spatial_layers
         return self._client.send(observation=request)
 
     @valid_status(pb.STATUS_IN_GAME, pb.STATUS_IN_REPLAY)

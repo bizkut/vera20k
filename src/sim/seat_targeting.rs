@@ -507,9 +507,7 @@ impl SeatTargeting {
         if view.ares_refusal.is_some() {
             return SuperWeaponClick::Refused;
         }
-        if view.use_ai_targeting
-            || !action.is_some_and(|action| !action.eq_ignore_ascii_case("none"))
-        {
+        if fires_on_press(view.use_ai_targeting, action) {
             return SuperWeaponClick::Launch(view.type_id);
         }
         self.select_super_weapon(view.display_name.clone());
@@ -798,6 +796,24 @@ pub fn foundation_visible(
     .is_some_and(|preview| preview.foundation_visible)
 }
 
+/// Whether a Super cameo's left press fires the type at once instead of
+/// selecting it for a target click: Ares' `SW.UseAITargeting` (`10034F3F`
+/// sends SPECIAL_PLACE at once) or a type with no target `Action=`
+/// (`0x006AAF10` fires at (0,0)).
+pub fn fires_on_press(use_ai_targeting: bool, action: Option<&str>) -> bool {
+    use_ai_targeting || !action.is_some_and(|action| !action.eq_ignore_ascii_case("none"))
+}
+
+/// [`fires_on_press`] for the `[SuperWeaponTypes]` section `section`.
+pub fn super_weapon_fires_on_press(rules: &RuleSet, section: &str) -> bool {
+    fires_on_press(
+        rules.super_weapon_uses_ai_targeting(section),
+        rules
+            .super_weapon(section)
+            .and_then(|super_weapon| super_weapon.action.as_deref()),
+    )
+}
+
 /// The live view and `Action=` a Super press reads for `owner`'s `section`.
 pub fn super_weapon_press_inputs(
     sim: &Simulation,
@@ -971,5 +987,21 @@ pub fn chrono_warp_selected(targeting: Option<&TargetingMode>, rules: &RuleSet) 
                         && crate::sim::superweapon::paid_pair_source(rules, warp).is_some()
                 })
         })
+    }
+}
+
+#[cfg(all(test, tests_sim_p_s))]
+mod tests {
+    use super::fires_on_press;
+
+    /// A Super cameo's press fires a type with no target `Action=` (none
+    /// named, or `none`) or with Ares' `SW.UseAITargeting`; a type with a
+    /// target action is selected for its click (`0x006AAF10`).
+    #[test]
+    fn a_press_fires_only_a_type_with_no_target_action() {
+        assert!(!fires_on_press(false, Some("Nuke")));
+        assert!(fires_on_press(false, None));
+        assert!(fires_on_press(false, Some("None")));
+        assert!(fires_on_press(true, Some("Nuke")));
     }
 }

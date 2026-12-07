@@ -3679,12 +3679,39 @@ impl Game {
         };
         raw_data.events = delivery.events;
         raw_data.alerts = delivery.alerts;
-        let ui = if self.playback.is_none() {
+        let mut ui = if self.playback.is_none() {
             view.and_then(|index| self.seats.get(index))
                 .and_then(|seat| sidebar_ui(&self.scenario, seat))
         } else {
             None
         };
+        // A live seat's selection panel: its members in selection order,
+        // gated as the raw units it reads (protocol 0.26). A whole-map
+        // reader, an observer and a replay hold no selection.
+        if self.playback.is_none()
+            && let (Some(index), Reader::Seat(_)) = (view, reader)
+            && let Some(seat) = self.seats.get(index)
+        {
+            let sim = self.scenario.sim();
+            let readable: std::collections::HashSet<u64> =
+                raw_data.units.iter().map(|unit| unit.tag).collect();
+            let members = sim
+                .houses()
+                .order()
+                .get(seat.player_id as usize)
+                .copied()
+                .and_then(|house| {
+                    let control = raw::click::control(sim, seat.player_id, house)?;
+                    Some(seat.book.selection.members(sim, house, &control))
+                })
+                .unwrap_or_default();
+            ui.get_or_insert_with(Default::default).selection = Some(proto::SelectionPanel {
+                unit_tags: members
+                    .into_iter()
+                    .filter(|tag| readable.contains(tag))
+                    .collect(),
+            });
+        }
         // `Observation.abilities`: what the current selection can do now,
         // the union of each selected unit's `abilities{unit}` answer with the
         // duplicates by command removed, in command-table row order.
@@ -4063,6 +4090,8 @@ fn sidebar_ui(scenario: &HeadlessScenario, seat: &Seat) -> Option<proto::Observa
                 .unwrap_or_default()
                 .to_owned(),
         }),
+        // Filled beside the raw units it is gated by.
+        selection: None,
     })
 }
 
@@ -11288,6 +11317,103 @@ mod tests {
             // Sealed by this step, it executes after the exchange's latency.
             step_both(&mut session, 15);
             assert!(boarding(&session), "the next step sent the Enter");
+        });
+    }
+
+    /// `ObservationUI.selection` (protocol 0.26) is each seat's own selection,
+    /// in selection order: seat A's two units in the order selected, and
+    /// nothing of it in seat B's panel.
+    #[test]
+    #[ignore = "requires the retail install: a stock map and its assets"]
+    fn the_selection_panel_is_the_seats_own_selection_in_order() {
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            let created = create_lockstep(&mut session, 7, 0, None);
+            let (first, _second) = join_two(&mut session, &created);
+            step_both(&mut session, 1);
+            let mcv = seat_mcv(&observe_on(&mut session, SEAT_A), first);
+            let gi = {
+                let game = session.game.as_mut().unwrap();
+                let sim = game.scenario.sim();
+                let owner = sim.interner().resolve(game.seats[0].house).to_owned();
+                let entity = sim.entities().get(mcv).unwrap();
+                let (mx, my) = (entity.position.rx(), entity.position.ry());
+                let runtime = &mut game.scenario.runtime;
+                runtime
+                    .simulation
+                    .spawn_object("E1", &owner, mx + 3, my, 0, &runtime.resources.rules)
+                    .expect("an infantry")
+            };
+            step_both(&mut session, 1);
+            for (action_id, tag, additive) in [(1, gi, false), (2, mcv, true)] {
+                let answer = action_on(
+                    &mut session,
+                    SEAT_A,
+                    proto::Action {
+                        action_id,
+                        camera_revision: 0,
+                        action: Some(proto::action::Action::Selection(proto::ActionSelection {
+                            kind: proto::action_selection::Kind::Tags as i32,
+                            unit_tags: vec![tag],
+                            additive,
+                            group: 0,
+                        })),
+                    },
+                );
+                assert_eq!(
+                    answer.result[0].code(),
+                    proto::ActionResultCode::ActionResultSuccess,
+                    "{}",
+                    answer.result[0].details
+                );
+            }
+            let panel = |session: &mut Session, connection| {
+                observe_on(session, connection)
+                    .observation
+                    .and_then(|observation| observation.ui)
+                    .and_then(|ui| ui.selection)
+                    .map(|selection| selection.unit_tags)
+            };
+            assert_eq!(panel(&mut session, SEAT_A), Some(vec![gi, mcv]));
+            assert_eq!(panel(&mut session, SEAT_B), Some(Vec::new()));
+        });
+    }
+
+    /// A whole-map read is no seat's: it carries no selection panel, while
+    /// the seat's own read does (protocol 0.26).
+    #[test]
+    #[ignore = "requires the retail install: a stock map and its assets"]
+    fn a_whole_map_read_carries_no_selection_panel() {
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            let request::Request::CreateGame(mut create) = skirmish(3) else {
+                unreachable!("skirmish builds a create_game request");
+            };
+            create.allow_whole_map_view = true;
+            let seat = start_request(&mut session, request::Request::CreateGame(create));
+            step(&mut session, 1);
+            let mcv = seat_mcv(&observe(&mut session), seat);
+            select_on(&mut session, ADMIN, 1, mcv);
+            let panel = |session: &mut Session, disable_fog: bool| {
+                let observation = request::Request::Observation(proto::RequestObservation {
+                    disable_fog,
+                    ..Default::default()
+                });
+                match send(session, false, observation).response {
+                    Some(response::Response::Observation(observation)) => observation
+                        .observation
+                        .and_then(|observation| observation.ui)
+                        .and_then(|ui| ui.selection)
+                        .map(|selection| selection.unit_tags),
+                    other => panic!("observation was answered with {other:?}"),
+                }
+            };
+            assert_eq!(panel(&mut session, false), Some(vec![mcv]));
+            assert_eq!(
+                panel(&mut session, true),
+                None,
+                "the whole map holds no selection"
+            );
         });
     }
 

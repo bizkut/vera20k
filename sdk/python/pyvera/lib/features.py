@@ -9,14 +9,25 @@ IntEnums below, all `int64`. A type is its dense `type_id` from the match's
 
 Only fields the seat's gate admits reach these arrays: an absent value of
 the observation (another house's unit's facing, say) is -1 in its column.
+
+The feature-layer interface (`AgentInterfaceFormat` with
+`action_space=FEATURES`) adds `feature_screen`, the screen layers as int32
+[plane, y, x] in `SCREEN_FEATURES` order, `available_actions`,
+`camera_position`/`camera_size`, `control_groups`, `single_select` and
+`multi_select`. `available_actions` is a projection of the server's own
+answers in that observation (the selection's abilities, the sidebar's
+cameos and the armed pointer): the server stays the judge of every action,
+and a function listed available may still be refused when it is issued.
 """
 from __future__ import annotations
 
+import dataclasses
 import enum
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Mapping, NamedTuple, Sequence
 
 import numpy as np
 
+from pyvera.lib import actions as actions_lib
 from vera20k_api import api_pb2 as pb, raw_pb2
 
 
@@ -291,3 +302,278 @@ def _table(rows: list[list[int]], width: int) -> np.ndarray:
 
 
 ObservationTransform = Callable[[pb.ResponseObservation], dict[str, Any]]
+
+
+# --- The feature-layer interface --------------------------------------------
+
+RAW = 'raw'
+FEATURES = 'features'
+
+
+@dataclasses.dataclass(frozen=True)
+class AgentInterfaceFormat:
+    """The seat's interface (`pysc2.lib.features.AgentInterfaceFormat`).
+
+    `action_space` RAW plays `RAW_FUNCTIONS` on the raw observation;
+    FEATURES plays `FUNCTIONS` on the screen layers. `screen` and `minimap`
+    are the layer sizes in pixels (`SpatialCameraSetup`), `viewport` the
+    tactical pixels the screen covers (None: the stock 856 x 736),
+    `speed_type` the `pathable` layer's. `ensure_available_actions` refuses a
+    call whose function the last observation did not list.
+    """
+    action_space: str = RAW
+    screen: tuple[int, int] = (64, 64)
+    minimap: tuple[int, int] = (64, 64)
+    viewport: tuple[int, int] | None = None
+    speed_type: str = ''
+    ensure_available_actions: bool = True
+
+    def interface_options(self) -> pb.InterfaceOptions:
+        """The join's `InterfaceOptions` for this format."""
+        options = pb.InterfaceOptions()
+        if self.action_space == FEATURES:
+            spatial = options.spatial
+            spatial.screen_width, spatial.screen_height = self.screen
+            spatial.minimap_width, spatial.minimap_height = self.minimap
+            if self.viewport is not None:
+                spatial.viewport_width, spatial.viewport_height = self.viewport
+            spatial.speed_type = self.speed_type
+        return options
+
+
+class FeatureType(enum.Enum):
+    SCALAR = 1
+    CATEGORICAL = 2
+
+
+class Feature(NamedTuple):
+    """One plane of `feature_screen`: its index, name, the `SpatialScreenLayers`
+    part it comes from ('terrain', or the ground, bridge or air object
+    bundle), the field there, its type and its scale (one more than the
+    largest value, the categories' count for a categorical plane; 0 where
+    only the match knows it)."""
+    index: int
+    name: str
+    layer_set: str
+    field: str
+    type: FeatureType
+    scale: int
+
+
+# `resources` is `Get_Tiberium_Value`, a type's `Value=` × (density + 1)
+# with at most twelve densities (stock ore 25 × 12 = 300), and `radiation`
+# a site's level, capped by its type's `RadLevelMax=`: neither rule is on the
+# wire, so 65536 caps both scales.
+_RESOURCE_CAP = 1 << 16
+_TERRAIN = (
+    ('height_map', FeatureType.SCALAR, 16),
+    ('visibility_map', FeatureType.CATEGORICAL, 3),
+    ('land_type', FeatureType.CATEGORICAL, 12),
+    ('resources', FeatureType.SCALAR, _RESOURCE_CAP),
+    ('overlay', FeatureType.CATEGORICAL, 5),
+    ('radiation', FeatureType.SCALAR, _RESOURCE_CAP),
+    ('effects', FeatureType.CATEGORICAL, len(raw_pb2.EffectKind.values())),
+    ('buildable', FeatureType.CATEGORICAL, 2),
+    ('pathable', FeatureType.CATEGORICAL, 2),
+    ('placement', FeatureType.CATEGORICAL, 3),
+)
+# The object bundles' planes; the last three are the ground bundle's only.
+# `unit_type`, `player_id` and `unit_hit_points` scales are the match's
+# (`screen_features`).
+_OBJECTS = (
+    ('unit_type', FeatureType.CATEGORICAL, 0),
+    ('player_id', FeatureType.CATEGORICAL, 0),
+    ('player_relative', FeatureType.CATEGORICAL, 5),
+    ('unit_category', FeatureType.CATEGORICAL, 5),
+    ('unit_hit_points', FeatureType.SCALAR, 0),
+    ('unit_hit_points_ratio', FeatureType.SCALAR, 101),
+    ('rank', FeatureType.CATEGORICAL, 4),
+    ('timed_state', FeatureType.CATEGORICAL, 4),
+    ('selected', FeatureType.CATEGORICAL, 2),
+    ('cloaked', FeatureType.CATEGORICAL, 2),
+    ('unit_density', FeatureType.SCALAR, 256),
+    ('build_progress', FeatureType.SCALAR, 101),
+    ('active', FeatureType.CATEGORICAL, 2),
+    ('powered', FeatureType.CATEGORICAL, 2),
+)
+_BUNDLES = (('ground', 'ground_objects', 14), ('bridge', 'bridge_objects', 11),
+            ('air', 'air_objects', 11))
+
+
+def screen_features(unit_types: int = -1, houses: int = -1,
+                    max_strength: int = -1) -> tuple[Feature, ...]:
+    """The planes of `feature_screen` in order: the ten terrain planes, then
+    the ground, bridge-deck and air object planes (`ground_unit_type`, ...).
+    The match scales three of them: `unit_types` the type plane
+    (`len(ResponseData.unit_types)`), `houses` the owner plane (the match's
+    houses, `len(ResponseGameInfo.player_info)`), `max_strength` the health
+    plane (the largest `UnitTypeData.strength`); left out, their scale is 0.
+    `VeraEnv.screen_features` is the current match's table."""
+    match = {'unit_type': unit_types + 1, 'player_id': houses + 1,
+             'unit_hit_points': max_strength + 1}
+    planes = []
+    for name, kind, scale in _TERRAIN:
+        planes.append(Feature(len(planes), name, 'terrain', name, kind, scale))
+    for prefix, bundle, count in _BUNDLES:
+        for name, kind, scale in _OBJECTS[:count]:
+            scale = match.get(name, scale)
+            planes.append(Feature(len(planes), f'{prefix}_{name}', bundle, name, kind, scale))
+    return tuple(planes)
+
+
+# The planes' order, names and fixed scales; the match's scales are
+# `VeraEnv.screen_features` (`screen_features` with its data).
+SCREEN_FEATURES = screen_features()
+
+
+def match_screen_features(data: raw_pb2.ResponseData, houses: int) -> tuple[Feature, ...]:
+    """`screen_features` scaled by one match's static data and house count."""
+    return screen_features(
+        unit_types=len(data.unit_types), houses=houses,
+        max_strength=max((unit.strength for unit in data.unit_types), default=0))
+
+
+class SelectUnit(enum.IntEnum):
+    """Columns of `single_select` and `multi_select`: the seat's selection,
+    in its order, from its raw units."""
+    unit_type = 0
+    alliance = 1
+    health = 2
+    health_max = 3
+    rank = 4
+    passenger_count = 5
+    build_progress = 6
+
+
+class ControlGroupColumn(enum.IntEnum):
+    """Columns of `control_groups`: one row per slot 0..9, its leading
+    member's type and its live member count (`pysc2`'s order: type, count)."""
+    leading_type = 0
+    count = 1
+
+
+def feature_observation_spec(screen: tuple[int, int]) -> dict[str, tuple]:
+    """The keys the feature-layer interface adds, and their shapes."""
+    width, height = screen
+    return {
+        'feature_screen': (len(SCREEN_FEATURES), height, width),
+        'available_actions': (None,),
+        'camera_position': (2,),
+        'camera_size': (2,),
+        'control_groups': (10, len(ControlGroupColumn)),
+        'single_select': (None, len(SelectUnit)),
+        'multi_select': (None, len(SelectUnit)),
+    }
+
+
+def _plane(image: raw_pb2.ImageData, height: int, width: int) -> np.ndarray:
+    """One screen `ImageData` as int32 [height, width]; zeros when absent."""
+    dtype = {8: np.uint8, 32: np.dtype('<u4')}.get(image.bits_per_pixel)
+    if dtype is None or len(image.data) != height * width * np.dtype(dtype).itemsize:
+        return np.zeros((height, width), dtype=np.int32)
+    return np.frombuffer(image.data, dtype=dtype).reshape(height, width).astype(np.int32)
+
+
+def feature_screen(observation: Any, screen: tuple[int, int]) -> np.ndarray:
+    """`Observation.spatial.screen` as int32 [plane, y, x] in `SCREEN_FEATURES`
+    order; a plane the observation left out is zeros."""
+    width, height = screen
+    layers = observation.spatial.screen
+    out = np.zeros((len(SCREEN_FEATURES), height, width), dtype=np.int32)
+    for feature in SCREEN_FEATURES:
+        part = layers if feature.layer_set == 'terrain' else getattr(layers, feature.layer_set)
+        out[feature.index] = _plane(getattr(part, feature.field), height, width)
+    return out
+
+
+def available_actions(observation: Any, functions: Sequence[Any]) -> list[int]:
+    """The function ids the observation offers, in id order: the general
+    block (camera, selection, sidebar, modes, keys: the server answers them
+    whatever the state), each generated row the selection's
+    `Observation.abilities` lists (`_screen` when it needs a point, `_quick`
+    when not), each production row its type's sidebar cameo allows (Build:
+    enabled and not at its limit; Hold: building; Cancel and CancelAll:
+    building, held, queued or ready; Place: ready), each launch its ready
+    superweapon cameo, and the house-wide rows that name no type. Only the
+    server's answers are read: an available function may still be refused
+    when it is issued."""
+    abilities: dict[int, set[str]] = {}
+    for ability in observation.abilities:
+        abilities.setdefault(int(ability.command), set()).add(
+            'unit_command' if ability.needs_point else 'selection_order')
+    # A row whose target may be a point or none (Guard) offers both forms
+    # once the selection lists it, whichever form its answer names.
+    both = (raw_pb2.ABILITY_TARGET_ANY, raw_pb2.ABILITY_TARGET_CELL_OR_NONE)
+    cameos: dict[tuple[str, bool], Any] = {}
+    for strip in observation.ui.sidebar.strips:
+        for cameo in strip.cameos:
+            cameos[(cameo.type, bool(cameo.superweapon))] = cameo
+    available = []
+    for function in functions:
+        if isinstance(function, actions_lib.FeatureFunction) and function.id < len(
+                actions_lib.GENERAL_FUNCTIONS):
+            available.append(function.id)
+            continue
+        kind = function.kind
+        if kind in ('unit_command', 'selection_order'):
+            forms = abilities.get(function.command, ())
+            if kind in forms or (forms and function.target in both):
+                available.append(function.id)
+        elif kind == 'house_order' and not function.type:
+            available.append(function.id)
+        elif kind in ('house_order', 'place', 'launch', 'launch_now'):
+            cameo = cameos.get((function.type, kind in ('launch', 'launch_now')))
+            if cameo is not None and _cameo_allows(function, cameo):
+                available.append(function.id)
+    return available
+
+
+def _cameo_allows(function: Any, cameo: Any) -> bool:
+    if function.kind in ('place', 'launch', 'launch_now'):
+        return bool(cameo.ready)
+    if function.command == 9:  # Produce: Build_<Type>_quick
+        return bool(cameo.enabled) and not cameo.at_build_limit
+    if function.command == 10:  # Hold
+        return bool(cameo.building) and not cameo.held
+    # Cancel, CancelAll
+    return bool(cameo.building or cameo.held or cameo.queued_count or cameo.ready)
+
+
+class FeatureLayers:
+    """The feature-layer keys of one match's observations."""
+
+    def __init__(self, screen: tuple[int, int], functions: Sequence[Any],
+                 type_ids: Mapping[str, int], screen_features: Sequence[Feature]) -> None:
+        self.screen = screen
+        self.functions = functions
+        self.type_ids = type_ids
+        # The planes with the match's scales.
+        self.screen_features = tuple(screen_features)
+
+    def transform(self, response: pb.ResponseObservation) -> dict[str, Any]:
+        observation = response.observation
+        raw = observation.raw_data
+        camera = raw.player.camera
+        units = {unit.tag: unit for unit in raw.units}
+        out: dict[str, Any] = {
+            'feature_screen': feature_screen(observation, self.screen),
+            'available_actions': np.array(
+                available_actions(observation, self.functions), dtype=np.int64),
+            'camera_position': np.array([camera.x, camera.y], dtype=np.float32),
+            'camera_size': np.array([camera.width, camera.height], dtype=np.int64),
+        }
+        groups = np.zeros((10, len(ControlGroupColumn)), dtype=np.int64)
+        for group in raw.control_groups:
+            if 0 <= group.index < 10:
+                members = [units[tag] for tag in group.unit_tags if tag in units]
+                groups[group.index] = [
+                    self.type_ids.get(members[0].unit_type, 0) if members else 0, len(members)]
+        out['control_groups'] = groups
+        selected = [units[tag] for tag in observation.ui.selection.unit_tags if tag in units]
+        rows = [[
+            self.type_ids.get(unit.unit_type, 0), unit.alliance, _opt(unit, 'health'),
+            _opt(unit, 'health_max'), _opt(unit, 'rank'), _opt(unit, 'passenger_count'),
+            _opt(unit, 'build_progress')] for unit in selected]
+        out['single_select'] = _table(rows if len(rows) == 1 else [], len(SelectUnit))
+        out['multi_select'] = _table(rows if len(rows) > 1 else [], len(SelectUnit))
+        return out

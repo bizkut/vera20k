@@ -186,6 +186,10 @@ pub(crate) fn data(rules: &RuleSet, request: &proto::RequestData) -> proto::Resp
                     recharge_time: super_weapon.recharge_time_frames,
                     is_powered: super_weapon.is_powered,
                     shows_timer: super_weapon.show_timer,
+                    fires_on_press: vera20k_core::sim::seat_targeting::super_weapon_fires_on_press(
+                        rules,
+                        &super_weapon.id,
+                    ),
                 }
             })
             .collect();

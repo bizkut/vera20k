@@ -2,7 +2,8 @@
 
 `pyvera`'s environment layer over the [protocol](protocol.md), shaped after `pysc2`
 ([RFC 0002](../rfcs/0002-machine-api-and-rl-environment.md) sections 22, 23 and 25). One seat plays
-through the raw interface against the game's computers.
+through the raw interface, or the [feature-layer interface](#the-feature-layer-interface),
+against the game's computers.
 
 A lockstep match of several seats is not an environment yet: it is played directly through
 `RemoteController`, one controller (one connection) per seat, with
@@ -46,6 +47,54 @@ with VeraEnv(map_name='MoveToBeacon', random_seed=1) as env:
 | `action_spec()` | `pyvera.lib.actions.Functions`: `no_op` and one function per ability and target form (`Move_pt`, `Attack_unit`, `Produce_E1_quick`, ...), fixed for the rules hash |
 | `services` | What agents get beyond the specs (`BaseAgent.services`): the match's static tables (`static_data`), `matchups` over them, and `query`, the read-only queries |
 | `match_info` | Build and protocol, rules hash, map and its SHA-256, seed, the resolved players, interface and step settings: what an episode log records |
+
+## The feature-layer interface
+
+`VeraEnv(agent_interface_format=features.AgentInterfaceFormat(action_space=features.FEATURES))`
+plays through the screen instead of the raw rows, as `pysc2`'s feature layers do
+([RFC 0002](../rfcs/0002-machine-api-and-rl-environment.md) sections 11, 12 and 22). The seat
+joins with the format's layer sizes (`screen`, `minimap`, default 64 × 64), `viewport` and
+`speed_type`, and each observation asks for the screen layers.
+
+- **Observation:** everything the raw interface gives, plus `feature_screen` (int32
+  [plane, y, x], the planes `VeraEnv.screen_features` lists with their layer, type and the
+  match's scale: ten terrain planes, then the ground, bridge-deck and air object planes; the
+  type, owner and health planes are scaled by the match's types, houses and largest
+  strength, `features.SCREEN_FEATURES` is the order alone),
+  `available_actions`, `camera_position` and `camera_size`, `control_groups` (10 × leading type
+  and count), and `single_select` / `multi_select` (the selection from `ObservationUI.selection`).
+  Minimap layers and `feature_units` are later chains.
+- **Actions:** `actions.feature_functions`: a general block whose ids are pinned
+  (`actions.GENERAL_FUNCTIONS`: camera, selection, sidebar, modes and keys), then functions
+  generated from the match's abilities in ability order: `<Row>_screen` (the row for the
+  selection at a screen point, `ActionUnitCommand`), `<Row>_quick` (the row for the selection's
+  tags), `Build_`/`Hold_`/`Cancel_`/`CancelAll_<Type>_quick`, and `Place_<Type>_screen` /
+  `Launch_<SuperWeapon>_screen`, which press the type's ready cameo and release at the point in
+  one batch; a superweapon whose press fires it (`SuperWeaponData.fires_on_press`) is
+  `Launch_<SuperWeapon>_quick`, the press alone. The generated ids hold for the match's rules
+  hash: `action_spec()[0].rules_hash` is it, and an agent that kept ids from another match
+  compares it first. A step's calls are lowered through the observation the step starts from
+  and sent as one batch, admitted or refused together: a selection and an order the server
+  gives to its current selection (`select_point` then `Move_screen` or `Smart_screen`) share a
+  step. A call whose lowering reads what an earlier call of the step changes is refused before
+  anything is sent (`actions.check_step`, one table `actions.STATE_EFFECTS`): a `_quick` order
+  (the selection's tags) after a selection change, a `Place_`/`Launch_` (whether the pointer is
+  armed) after a pointer change, a screen call (the camera revision) after a camera move.
+- **`available_actions`:** a projection of the server's answers in the observation, never a
+  copy of its rules: the general block, the rows the selection's `abilities` list (both forms
+  of a row whose target may be a point or none, as Guard's), the production rows the sidebar's
+  cameos allow and the launches of ready superweapons. The server stays the judge: an available
+  function may still be refused when it is issued, and the refusal arrives in `action_result`
+  (with the row an order named, -1 for an interface action). A call after a state-changing call
+  of the same step skips `ensure_available_actions`: the observation no longer describes it, so
+  the server decides. `ensure_available_actions` (on by default) refuses a call
+  the last observation did not list before it is sent.
+- **Not offered:** the minimap forms of the orders (the radar's order click is a later chain),
+  `select_unit` (the game has no multi-select panel to click), `queued` (queuing is Planning
+  Mode).
+
+A point is its bin's centre, through the game's own screen-to-cell inverse: at the stock grid
+(bins of about 13 × 11 pixels, a cell 60 × 30) an object's bin names the object's own cell.
 
 ## Target choice
 
