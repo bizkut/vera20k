@@ -22,10 +22,11 @@ administrator's tools: state hashes, debug commands).
 
 `agent_interface_format` chooses the interface (`features.AgentInterfaceFormat`):
 the raw one by default, or the feature-layer one (`action_space=FEATURES`),
-whose actions are `FUNCTIONS` at screen points and whose observation adds
-the screen layers and `available_actions`. Its functions' ids hold for the
-match's rules hash (`action_spec()[0].rules_hash`); `screen_features` is the
-match's plane table with its scales. A step's calls are lowered through
+whose actions are `FUNCTIONS` at screen and minimap points and whose
+observation adds the screen and minimap layers and `available_actions`. Its
+functions' ids hold for the match's rules hash
+(`action_spec()[0].rules_hash`); `screen_features` and `minimap_features` are
+the match's plane tables with their scales. A step's calls are lowered through
 the observation the step starts from and sent as one batch: a call that
 reads the selection, armed pointer or camera an earlier call of the step
 changes is refused before anything is sent (`actions.check_step`).
@@ -154,16 +155,25 @@ class VeraEnv(environment.Base):
     def observation_spec(self) -> list[dict[str, tuple]]:
         spec = features.observation_spec()
         if self._features_interface:
-            spec.update(features.feature_observation_spec(self._format.screen))
+            spec.update(features.feature_observation_spec(
+                self._format.screen, self._format.minimap))
         return [spec]
 
     @property
     def screen_features(self) -> tuple[features.Feature, ...]:
-        """The feature-layer interface's planes with the current match's
-        scales (`features.match_screen_features`)."""
+        """The feature-layer interface's screen planes with the current
+        match's scales (`features.match_screen_features`)."""
         if self._layers is None:
             raise ValueError('the raw interface has no screen layers')
         return self._layers.screen_features
+
+    @property
+    def minimap_features(self) -> tuple[features.Feature, ...]:
+        """The feature-layer interface's minimap planes with the current
+        match's scales (`features.minimap_features`)."""
+        if self._layers is None:
+            raise ValueError('the raw interface has no minimap layers')
+        return self._layers.minimap_features
 
     @property
     def _features_interface(self) -> bool:
@@ -283,9 +293,10 @@ class VeraEnv(environment.Base):
                 data, info, self._format.screen, self._format.minimap)
             houses = actions_lib.match_houses(info)
             self._layers = features.FeatureLayers(
-                self._format.screen, self._functions,
+                self._format.screen, self._format.minimap, self._functions,
                 {unit.name: unit.type_id + 1 for unit in data.unit_types},
-                features.match_screen_features(data, houses))
+                features.match_screen_features(data, houses),
+                features.minimap_features(houses))
         else:
             self._functions = actions_lib.raw_functions(data.abilities)
         start_raw = info.start_raw

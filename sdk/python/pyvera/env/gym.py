@@ -22,9 +22,10 @@ it, and `match` (`VeraEnv.match_info`: build, rules hash, map digest, seed,
 resolved players and interface), which `SubprocVecEnv` logs.
 
 `VeraFeatureGymEnv` is the feature-layer interface's (RFC 0002 section 11):
-its observation a `Dict` of `feature_screen` (int32, each plane bounded by
-the match's scale), `available_actions` (`MultiBinary` over the match's
-`FUNCTIONS`) and the fixed-size non-spatial keys (`FEATURE_KEYS`); its
+its observation a `Dict` of `feature_screen` and `feature_minimap` (int32,
+each plane bounded by the match's scale), `available_actions`
+(`MultiBinary` over the match's `FUNCTIONS`) and the fixed-size non-spatial
+keys (`FEATURE_KEYS`); its
 action `MultiDiscrete([function, the argument slots…])`, one slot per point
 axis and per argument type (`FeatureActionSlots`), the slots a function does
 not take ignored. A function the observation does not offer is a no-op;
@@ -253,16 +254,24 @@ class VeraFeatureGymEnv(gymnasium.Env):
         self.slots = feature_action_slots(self.functions)
         self._slot = {(kind, axis): index + 1
                       for index, (kind, axis, _) in enumerate(self.slots)}
-        planes = self._env.screen_features
-        width, height = interface.screen
-        self._high = np.broadcast_to(
-            np.array([max(plane.scale - 1, 0) for plane in planes],
-                     dtype=np.int32)[:, None, None], (len(planes), height, width))
+
+        def bounds(planes: Sequence[features_lib.Feature],
+                   size: tuple[int, int]) -> np.ndarray:
+            width, height = size
+            return np.broadcast_to(
+                np.array([max(plane.scale - 1, 0) for plane in planes],
+                         dtype=np.int32)[:, None, None], (len(planes), height, width))
+
+        self._high = bounds(self._env.screen_features, interface.screen)
+        self._minimap_high = bounds(self._env.minimap_features, interface.minimap)
         spec_shapes = self._env.observation_spec()[0]
         wide = np.iinfo(np.int64)
         space = {
             'feature_screen': gymnasium.spaces.Box(
                 low=0, high=self._high, shape=self._high.shape, dtype=np.int32),
+            'feature_minimap': gymnasium.spaces.Box(
+                low=0, high=self._minimap_high, shape=self._minimap_high.shape,
+                dtype=np.int32),
             'available_actions': gymnasium.spaces.MultiBinary(len(self.functions)),
         }
         for key in FEATURE_KEYS:
@@ -284,6 +293,11 @@ class VeraFeatureGymEnv(gymnasium.Env):
     def screen_features(self) -> tuple[features_lib.Feature, ...]:
         """The planes of `feature_screen` with the match's scales."""
         return self._env.screen_features
+
+    @property
+    def minimap_features(self) -> tuple[features_lib.Feature, ...]:
+        """The planes of `feature_minimap` with the match's scales."""
+        return self._env.minimap_features
 
     def reset(self, *, seed: int | None = None,
               options: dict[str, Any] | None = None) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
@@ -341,6 +355,8 @@ class VeraFeatureGymEnv(gymnasium.Env):
         observation = self._timestep.observation
         result = {
             'feature_screen': np.clip(observation['feature_screen'], 0, self._high)
+            .astype(np.int32),
+            'feature_minimap': np.clip(observation['feature_minimap'], 0, self._minimap_high)
             .astype(np.int32),
             'available_actions': self._mask().astype(np.int8),
         }
