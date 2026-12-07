@@ -988,13 +988,13 @@ impl Session {
 
     // --- maps ------------------------------------------------------------
 
-    /// The game's archives, opened once.
     /// The game's string table (`ra2md.csf`), which names and orders a
     /// seat's cameos; none when the archives cannot be opened.
     fn string_table(&mut self) -> Option<CsfFile> {
         self.assets().ok().and_then(string_table)
     }
 
+    /// The game's archives, opened once.
     fn assets(&mut self) -> Result<&mut AssetManager, String> {
         if self.assets.is_none() {
             let mut sources = vera20k_core::process_assets::ProcessAssetSources::new(
