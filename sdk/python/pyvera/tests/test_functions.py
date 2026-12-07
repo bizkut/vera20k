@@ -237,9 +237,58 @@ def test_the_match_sizes_the_house_and_cameo_arguments():
     with pytest.raises(ValueError):
         actions.to_actions(table, table.diplomacy(34), _context())
     # Without a match: the engine's bounds, a one-byte house index.
-    [ally] = actions.to_actions(functions(), functions().diplomacy(200), _context())
+    default = functions()
+    [ally] = actions.to_actions(default, default.diplomacy(200), _context())
     assert ally.diplomacy.player_id == 200
-    # The native strip accepts one entry past 75.
-    [press] = actions.to_actions(functions(), functions().cameo_click(0, 75), _context())
+    # The native strip accepts one entry past 75, and no more.
+    [press] = actions.to_actions(default, default.cameo_click(0, 75), _context())
     assert press.cameo_click.index == 75
+    with pytest.raises(ValueError):
+        actions.to_actions(default, default.cameo_click(0, 76), _context())
     assert actions.argument_sizes((8, 8), (8, 8), table.argument_sizes)[actions.PLAYER_ID] == (34,)
+
+
+def test_a_replay_label_names_its_feature_function_or_why_not():
+    table = functions()
+
+    def order(command: int, **fields) -> raw_pb2.Action:
+        return raw_pb2.Action(order=raw_pb2.ActionRawOrder(command=command, **fields))
+
+    def name(action: raw_pb2.Action) -> str:
+        call, why = actions.label_function(table, action)
+        assert (call is None) == bool(why)
+        return table[call.function].name if call else why
+
+    assert name(order(2, unit_tags=[5])) == 'Stop_quick'
+    # Guard without a target is its quick form.
+    assert name(order(5, unit_tags=[5])) == 'Guard_quick'
+    assert name(order(9, type='E1')) == 'Build_E1_quick'
+    assert name(order(27, factory_kind=3)) == 'TakeProduct_3_quick'
+    assert name(order(19, type='ShieldSpecial', cell=raw_pb2.CellPoint(x=3, y=4))) == \
+        'Launch_ShieldSpecial_quick'
+    assert name(raw_pb2.Action(cheer=raw_pb2.ActionCheer())) == 'cheer'
+    call, _ = actions.label_function(
+        table, raw_pb2.Action(diplomacy=raw_pb2.ActionDiplomacy(player_id=3)))
+    assert call.arguments == [3]
+    # A target needs a screen point; a replay records no camera.
+    assert 'camera' in name(order(0, unit_tags=[5], cell=raw_pb2.CellPoint(x=3, y=4)))
+    assert 'camera' in name(order(12, type='GAPOWR', cell=raw_pb2.CellPoint(x=3, y=4)))
+    assert 'no feature function' in name(order(22, cell=raw_pb2.CellPoint(x=3, y=4)))
+    assert 'no feature function' in name(raw_pb2.Action(resign=raw_pb2.ActionResign()))
+
+
+def test_an_interface_table_sizes_every_argument_and_counts_its_actions():
+    from pyvera.bin import valid_actions
+    table = actions.feature_functions(ABILITIES, rules_hash=0xABC, houses=5, cameos=9,
+                                      screen=(8, 6), minimap=(4, 3))
+    sizes = table.sizes()
+    assert sizes[actions.SCREEN] == (8, 6) and sizes[actions.MINIMAP] == (4, 3)
+    assert sizes[actions.PLAYER_ID] == (5,) and sizes[actions.CAMEO_ID] == (9,)
+    counts = dict(zip((f.name for f in table), valid_actions.feature_counts(table)))
+    assert counts['no_op'] == 1 and counts['move_camera'] == 12
+    assert counts['select_point'] == 4 * 8 * 6
+    assert counts['select_rect'] == 2 * (8 * 6) ** 2
+    assert counts['cameo_click'] == 4 * 9 and counts['diplomacy'] == 5
+    assert counts['Move_screen'] == 48 and counts['Stop_quick'] == 1
+    with pytest.raises(ValueError):
+        functions().sizes()

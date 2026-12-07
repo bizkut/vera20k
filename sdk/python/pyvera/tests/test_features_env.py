@@ -6,6 +6,9 @@ import numpy as np
 import pytest
 
 from pyvera import run_configs
+from pyvera.agents import random_agent
+from pyvera.env import run_loop
+from pyvera.env.gym import VeraFeatureGymEnv
 from pyvera.env.vera_env import VeraEnv
 from pyvera.lib import actions, features
 from pyvera.run_configs import lib as run_config_lib
@@ -160,3 +163,67 @@ def test_build_and_place_a_power_plant_through_the_sidebar(retail_config):
         timestep = env.step([[functions.Place_GAPOWR_screen(spot)]])[0]
         timestep = env.step([[functions.no_op()]])[0]
         assert plants(timestep) == before + 1, 'the power plant stands'
+
+
+def test_a_random_feature_agent_calls_only_offered_functions(retail_config):
+    interface = features.AgentInterfaceFormat(action_space=features.FEATURES)
+    with VeraEnv(map_name='MoveToBeacon', random_seed=3, step_mul=4,
+                 agent_interface_format=interface, run_config=retail_config) as env:
+        agent = random_agent.RandomFeatureAgent(seed=7)
+        called = set()
+        for timesteps, calls in run_loop.run_loop([agent], env, max_frames=40):
+            offered = set(timesteps[0].observation['available_actions'].tolist())
+            [call] = calls[0]
+            assert call.function in offered
+            called.add(call.function)
+        assert len(called) > 5
+
+
+def test_the_feature_gym_env_moves_the_gi_with_masked_multi_discrete_actions(retail_config):
+    env = VeraFeatureGymEnv('MoveToBeacon', random_seed=3, run_config=retail_config)
+    try:
+        functions = env.functions
+        observation, info = env.reset()
+        assert env.observation_space.contains(observation)
+        assert info['action_mask'].shape == (len(functions),)
+        assert env.action_space.nvec[0] == len(functions)
+        planes = {plane.name: plane for plane in env.screen_features}
+        assert env.observation_space['feature_screen'].high[
+            planes['ground_unit_type'].index].max() == planes['ground_unit_type'].scale - 1
+        slot = {(kind, axis): index + 1 for index, (kind, axis, _) in enumerate(env.slots)}
+        screen = observation['feature_screen']
+        relative = screen[_PLANES['ground_player_relative']]
+        gi = _bin(screen, relative == raw_pb2.ALLIANCE_SELF)
+        beacon = _bin(screen, relative == raw_pb2.ALLIANCE_NEUTRAL)
+
+        def action(function, arguments=None) -> np.ndarray:
+            vector = np.zeros(len(env.action_space.nvec), dtype=np.int64)
+            vector[0] = function.id
+            for (kind, axis), value in (arguments or {}).items():
+                vector[slot[kind, axis]] = value
+            return vector
+
+        # Nothing selected: Move_screen is masked, a no-op.
+        assert not info['action_mask'][functions.Move_screen.id]
+        _, _, _, _, info = env.step(action(functions.Move_screen, {
+            (actions.SCREEN, 0): beacon[0], (actions.SCREEN, 1): beacon[1]}))
+        assert info['function'] == 'no_op'
+        observation, _, _, _, info = env.step(action(functions.select_point, {
+            (actions.SELECT_POINT_ACT, 0): 0, (actions.SCREEN, 0): gi[0],
+            (actions.SCREEN, 1): gi[1]}))
+        assert info['action_mask'][functions.Move_screen.id]
+        assert observation['single_select'].any()
+        _, _, _, _, info = env.step(action(functions.Move_screen, {
+            (actions.SCREEN, 0): beacon[0], (actions.SCREEN, 1): beacon[1]}))
+        assert info['function'] == 'Move_screen'
+        [gi_unit] = [unit for unit in env._timestep.observation['_response_observation']()
+                     .observation.raw_data.units if unit.alliance == raw_pb2.ALLIANCE_SELF]
+        units = env._timestep.observation['raw_units']
+        [beacon_row] = units[units[:, features.FeatureUnit.alliance] == raw_pb2.ALLIANCE_NEUTRAL]
+        assert (gi_unit.destination.cell.x, gi_unit.destination.cell.y) == (
+            beacon_row[features.FeatureUnit.cell_x], beacon_row[features.FeatureUnit.cell_y])
+        for _ in range(3):
+            observation, *_ = env.step(env.action_space.sample())
+            assert env.observation_space.contains(observation)
+    finally:
+        env.close()

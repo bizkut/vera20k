@@ -121,3 +121,15 @@ def test_the_scripted_agent_scores_move_to_beacon_and_the_reward_is_the_score(re
     assert int(last.observation['game_loop'][0]) == 1800
     assert score >= 2
     assert sum(timesteps[0].reward for timesteps, _ in steps) == score
+
+
+def test_the_scripted_feature_agent_scores_move_to_beacon_through_the_screen(retail_config):
+    interface = features.AgentInterfaceFormat(action_space=features.FEATURES)
+    with VeraEnv(map_name='MoveToBeacon', random_seed=3, agent_interface_format=interface,
+                 run_config=retail_config) as env:
+        steps = list(run_loop.run_loop([scripted_agent.MoveToBeaconFeatures()], env,
+                                       max_episodes=1))
+    last = steps[-1][0][0]
+    score = int(last.observation['score_cumulative'][features.ScoreCumulative.score])
+    assert int(last.observation['game_loop'][0]) == 1800
+    assert score >= 2

@@ -73,9 +73,9 @@ joins with the format's layer sizes (`screen`, `minimap`, default 64 × 64), `vi
   one batch; a superweapon whose press fires it (`SuperWeaponData.fires_on_press`) is
   `Launch_<SuperWeapon>_quick`, the press alone. The generated ids hold for the match's rules
   hash: `action_spec()[0].rules_hash` is it, and an agent that kept ids from another match
-  compares it first. `action_spec()[0].argument_sizes` sizes the arguments that are not points,
-  with `player_id` and `cameo_id` sized by the match's houses and its buildable types and
-  superweapons. A step's calls are lowered through the observation the step starts from
+  compares it first. `action_spec()[0].sizes()` sizes every argument (a point by its layer,
+  `argument_sizes` the others), with `player_id` and `cameo_id` sized by the match's houses and
+  its buildable types and superweapons. A step's calls are lowered through the observation the step starts from
   and sent as one batch, admitted or refused together: a selection and an order the server
   gives to its current selection (`select_point` then `Move_screen` or `Smart_screen`) share a
   step. A call whose lowering reads what an earlier call of the step changes is refused before
@@ -97,6 +97,12 @@ joins with the format's layer sizes (`screen`, `minimap`, default 64 × 64), `vi
 
 A point is its bin's centre, through the game's own screen-to-cell inverse: at the stock grid
 (bins of about 13 × 11 pixels, a cell 60 × 30) an object's bin names the object's own cell.
+
+Agents: `random_agent.RandomFeatureAgent` calls one offered function a step with arguments drawn
+from their sizes; `scripted_agent.MoveToBeaconFeatures` plays `MoveToBeacon` through the screen
+(`select_point` on the GI and `Move_screen` at the beacon's bin in one step, the camera centred
+on the GI when the beacon is off the screen). `python -m pyvera.bin.agent --action-space
+features` runs them.
 
 ## Target choice
 
@@ -142,6 +148,17 @@ Needs the `gym` extra (`pip install -e "sdk/python[gym]"`).
   - `point_resolution` makes the point grid coarser.
   - The last step's `info['episode']` carries the return, length, score, frames and
     `match_info`.
+- **`pyvera.env.gym.VeraFeatureGymEnv(map_name, agent_interface_format=None, **VeraEnv
+  arguments)`**: the feature-layer interface.
+  - The observation is a `Dict`: `feature_screen` (int32, each plane bounded by the match's
+    scale, `screen_features`), `available_actions` (`MultiBinary` over the match's `FUNCTIONS`)
+    and the fixed-size keys `FEATURE_KEYS` (`player`, `game_loop`, `score_cumulative`,
+    `camera_position`, `camera_size`, `control_groups`, `single_select` padded to one row).
+  - The action is `MultiDiscrete([function, the argument slots…])`, the slots
+    `feature_action_slots` lists (`env.slots`: each point's x and y, then each other argument
+    type, sized by `Functions.sizes`); the slots a function does not take are ignored.
+  - A function the observation does not offer is a no-op; `info['action_mask']` is the offer
+    and `info['function']` the function called.
 - **`pyvera.env.vec_env.SubprocVecEnv(make_env, count, step_timeout=60, start_timeout=180,
   log_path=None)`**
   - Runs each environment, and so each server, in its own process.
@@ -176,10 +193,10 @@ fast on the CPU; measure.
 | `pyvera.bin.train_ppo` | Trains the PPO learner; the episode log through `--log` |
 | `pyvera.bin.gen_actions` | The raw function table as CSV or Python |
 | `pyvera.bin.gen_data` | The static-data tables as CSV, with their rules hash |
-| `pyvera.bin.valid_actions` | The action spec for a map and window, with the flattened action count |
+| `pyvera.bin.valid_actions` | The action spec for a map and window, with the flattened action count; `--action-space features` counts `FUNCTIONS` over their arguments' sizes |
 | `pyvera.bin.map_list`, `installed_maps` | The registry's maps; the installation's maps |
 | `pyvera.bin.replay_info` | What a replay holds: map, seed, players, results, length, the build that recorded it |
-| `pyvera.bin.replay_actions` | Replays converted to raw samples: one JSON-lines file per replay and human player. Tracked labels contain the original action and decision frame; labels without one use execution-frame alignment ([replays](protocol.md#replays)) |
+| `pyvera.bin.replay_actions` | Replays converted to raw samples: one JSON-lines file per replay and human player. Tracked labels contain the original action and decision frame; labels without one use execution-frame alignment ([replays](protocol.md#replays)). `--action-space features` names each label's feature function (`function`), or why it has none (`function_unrepresentable`: a targeted order needs a screen point, and a replay records no camera) |
 
 `RemoteController.save_replay`, `replay_info` and `start_replay` are the [replay
 requests](protocol.md#replays): a match's replay is the game's own, and a replay plays back as

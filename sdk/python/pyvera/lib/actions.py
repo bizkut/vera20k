@@ -64,14 +64,17 @@ class Functions(Sequence[Any]):
     """Functions by id (`functions[3]`) and by name (`functions.Move_pt`).
     `rules_hash` is the rules hash a generated block was built for (0 for
     none); `argument_sizes` the sizes of the arguments that are not points
-    (`ARGUMENT_SIZES`, or the match's)."""
+    (`ARGUMENT_SIZES`, or the match's), and `point_sizes` the points' layer
+    sizes `(width, height)` when the table was built for an interface."""
 
     def __init__(self, functions: Iterable[Any], rules_hash: int = 0,
-                 argument_sizes: Mapping[str, int] | None = None) -> None:
+                 argument_sizes: Mapping[str, int] | None = None,
+                 point_sizes: Mapping[str, tuple[int, int]] | None = None) -> None:
         self._list = list(functions)
         self._by_name = {function.name: function for function in self._list}
         self.rules_hash = rules_hash
         self.argument_sizes = dict(ARGUMENT_SIZES if argument_sizes is None else argument_sizes)
+        self.point_sizes = dict(point_sizes or {})
         if len(self._by_name) != len(self._list):
             raise ValueError('two functions share a name')
         if any(function.id != index for index, function in enumerate(self._list)):
@@ -98,6 +101,14 @@ class Functions(Sequence[Any]):
         if isinstance(key, str):
             return key in self._by_name
         return isinstance(key, int) and 0 <= key < len(self._list)
+
+    def sizes(self) -> dict[str, tuple[int, ...]]:
+        """Each argument type's sizes, `argument_sizes(screen, minimap)` for
+        the interface the table was built for."""
+        if not self.point_sizes:
+            raise ValueError('the table was built for no interface: its points have no size')
+        return argument_sizes(self.point_sizes[SCREEN], self.point_sizes[MINIMAP],
+                              self.argument_sizes)
 
 
 NO_OP = Function(0, 'no_op', -1, 0, '', 0, ())
@@ -320,7 +331,8 @@ _UNIT_FORMS = {
 
 def feature_functions(abilities: Iterable[raw_pb2.Ability], rules_hash: int,
                       fires_on_press: Iterable[str] = (), houses: int | None = None,
-                      cameos: int | None = None) -> Functions:
+                      cameos: int | None = None, screen: tuple[int, int] | None = None,
+                      minimap: tuple[int, int] | None = None) -> Functions:
     """`GENERAL_FUNCTIONS`, then the functions generated from `abilities`
     (`RequestData.abilities` of the match whose rules hash is `rules_hash`),
     in ability order. A row that takes a cell but no units and is neither a
@@ -331,7 +343,8 @@ def feature_functions(abilities: Iterable[raw_pb2.Ability], rules_hash: int,
     `Launch_<Type>_screen`. `houses` (the match's house count) and `cameos`
     (the most cameos a strip can hold: its buildable types and
     superweapons) size the `player_id` and `cameo_id` arguments in place of
-    the engine bounds."""
+    the engine bounds; `screen` and `minimap` (the interface's layer sizes)
+    size the points (`Functions.sizes`)."""
     functions = list(GENERAL_FUNCTIONS)
     immediate = set(fires_on_press)
 
@@ -371,7 +384,70 @@ def feature_functions(abilities: Iterable[raw_pb2.Ability], rules_hash: int,
         sizes[PLAYER_ID] = houses
     if cameos is not None:
         sizes[CAMEO_ID] = cameos
-    return Functions(functions, rules_hash, sizes)
+    points = {SCREEN: tuple(screen), SCREEN2: tuple(screen),
+              MINIMAP: tuple(minimap)} if screen and minimap else None
+    return Functions(functions, rules_hash, sizes, points)
+
+
+def match_houses(game_info: Any) -> int:
+    """The match's house count: its player ids are the house indices
+    (`ResponseGameInfo.player_info`)."""
+    return max((player.player_id for player in game_info.player_info), default=-1) + 1
+
+
+def match_feature_functions(data: raw_pb2.ResponseData, game_info: Any,
+                            screen: tuple[int, int] | None = None,
+                            minimap: tuple[int, int] | None = None) -> Functions:
+    """`feature_functions` for one match: its abilities, rules hash and
+    superweapons (`data`, with `abilities`, `unit_types` and
+    `superweapons`), its houses (`game_info`) and the interface's layers."""
+    return feature_functions(
+        data.abilities, data.rules_hash,
+        [weapon.name for weapon in data.superweapons if weapon.fires_on_press],
+        houses=match_houses(game_info), cameos=len(data.unit_types) + len(data.superweapons),
+        screen=screen, minimap=minimap)
+
+
+# A replay label's command as a feature function: an order the player's
+# units or house took, without a target, is its `_quick` function (the
+# label's units the selection); a targeted one needs a screen point, which
+# needs the player's camera, and a replay records none.
+_QUICK_KINDS = ('selection_order', 'house_order', 'launch_now')
+
+
+def label_function(functions: Functions, action: raw_pb2.Action) -> tuple[FunctionCall | None, str]:
+    """A replay label's `action` (`ExecutedAction.action`) as a call of
+    `functions`, or None and why it is not one."""
+    which = action.WhichOneof('action')
+    if which == 'cheer':
+        return functions.cheer(), ''
+    if which == 'diplomacy':
+        player_id = int(action.diplomacy.player_id)
+        if player_id >= functions.argument_sizes[PLAYER_ID]:
+            return None, f'Diplomacy: house {player_id} is past the table\'s {PLAYER_ID} size'
+        return functions.diplomacy(player_id), ''
+    if which != 'order':
+        return None, f'{which}: no feature function sends it'
+    order = action.order
+    value = order.WhichOneof('value')
+    forms = [function for function in functions
+             if function.kind in _QUICK_KINDS + ('unit_command', 'place', 'launch')
+             and function.command == order.command
+             and function.type == (order.type if value == 'type' else '')
+             and function.factory_kind == (order.factory_kind if value == 'factory_kind' else 0)]
+    if not forms:
+        return None, f'row {order.command}: no feature function sends it'
+    # A Super its press fires names its own cell: the press alone sends it.
+    pressed = [function for function in forms if function.kind == 'launch_now']
+    if pressed:
+        return pressed[0](), ''
+    if order.WhichOneof('target') is None:
+        quick = [function for function in forms if function.kind in _QUICK_KINDS]
+        if quick:
+            return quick[0](), ''
+        return None, f'{forms[0].name}: the row needs a target'
+    return None, (f'{forms[0].name}: its target needs a screen point, and a replay records no '
+                  'camera')
 
 
 class LoweringContext(NamedTuple):

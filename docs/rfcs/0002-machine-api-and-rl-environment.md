@@ -2,7 +2,7 @@
 
 | | |
 | --- | --- |
-| RFC version | 0.30.0 |
+| RFC version | 0.30.1 |
 | Status | Draft. Phases 1 to 3 are implemented as protocol 0.3 (one seat against computers, raw interface, the `pyvera` environment and the mini-games: [protocol](../api/protocol.md), [environment](../api/environment.md), [mini-games](../api/mini_games.md)); each phase's residuals are listed below its as-built section ([2](#phase-2-as-built), [3](#phase-3-as-built)). Phase 4's replay, exchange, observers, chat, interface track and mod launches are built ([as built so far](#phase-4-as-built-so-far)); the LAN comparison is recorded below. The phase 0 budget targets remain to be measured when asked for. |
 | Created | 2026-11-30 |
 | APIs | `vera:api@0.16` (preview) |
@@ -2178,7 +2178,39 @@ is a parked car: a GI sent to its cell stops in a free cell beside it, and a dia
 (452 leptons from the car) lies outside the mini-game's 384-lepton reach until the car makes
 way, for the raw scripted agent as for a screen one. `select_unit` is dropped (above). Residuals: the minimap forms of the orders and
 `feature_minimap` (chain 6), `feature_units` (a per-unit screen anchor from the server), the
-Gymnasium feature environment, feature agents and the action-count tool (chain 5b).
+Gymnasium feature environment, feature agents and the action-count tool (chain 5b, below).
+
+### Phase 6, chain 5b as built (no protocol change)
+
+The learner's side of the feature-layer interface, all in `pyvera`:
+
+- `env.gym.VeraFeatureGymEnv`: a `Dict` observation of `feature_screen` (int32, each plane's
+  bound its match scale minus one, from `VeraEnv.screen_features`), `available_actions`
+  (`MultiBinary(len(FUNCTIONS))`) and the fixed-size non-spatial keys (`FEATURE_KEYS`: `player`,
+  `game_loop`, `score_cumulative`, `camera_position`, `camera_size`, `control_groups`,
+  `single_select` padded to one row; the variable tables stay with `VeraEnv`); a
+  `MultiDiscrete([function, slots…])` action whose slots (`feature_action_slots`) are each
+  point's x and y and each other argument type, sized by `Functions.sizes()` (the interface's
+  layer sizes and the match's `argument_sizes`), the slots a function does not take ignored. A
+  function the observation does not offer is a no-op; `info['action_mask']` is the offer. Its
+  episode ending is `VeraGymEnv`'s.
+- Agents: `random_agent.RandomFeatureAgent` (one offered function a step, arguments uniform over
+  their sizes) and `scripted_agent.MoveToBeaconFeatures` (`select_point` on the GI and
+  `Move_screen` at the beacon's bin in one step; `camera_center_view` when the beacon is off the
+  screen), run by `bin.agent --action-space features`; the scripted one scores on `MoveToBeacon`
+  as the raw one does.
+- `bin.valid_actions --action-space features`: each function's flattened count, the product of
+  its arguments' sizes (`feature_counts`).
+- `bin.replay_actions --action-space features`: each label names its feature function
+  (`actions.label_function`: a target-less order is its `_quick` function, the label's units
+  the selection; a Super its press fires is its `_quick` press; cheer and diplomacy their
+  general functions) or why it has none: a targeted order needs a screen point, which needs the
+  player's camera, and a native replay records none; resign and a row with no function (the
+  wall sale) are marked as such.
+- `actions.match_feature_functions` builds one match's table (abilities, rules hash,
+  superweapons, houses, layer sizes) for `VeraEnv` and the replay tool alike.
+
+Residuals: feature labels for targeted orders (a recorded camera, or a minimap form, chain 6).
 
 ## Risks
 
@@ -2223,6 +2255,7 @@ Gymnasium feature environment, feature agents and the action-count tool (chain 5
 
 | Version | Date | Change |
 | --- | --- | --- |
+| 0.30.1 | 2026-12-07 | Phase 6, chain 5b: `VeraFeatureGymEnv` (Dict observation, masked `MultiDiscrete` action), `RandomFeatureAgent` and `MoveToBeaconFeatures`, `valid_actions` and `replay_actions` for the feature-layer `FUNCTIONS`. |
 | 0.30.0 | 2026-12-07 | Phase 6, chain 5a (protocol 0.26): `ObservationUI.selection`; `pyvera`'s feature-layer `FUNCTIONS` (pinned general block, rules-hash-keyed generated block), `feature_screen`, `available_actions` as a projection of the server's answers, and `VeraEnv`'s feature-layer interface. `select_unit` dropped: the game has no multi-select panel. |
 | 0.29.0 | 2026-12-06 | Phase 6, chain 4e (protocol 0.25): VERA's guard zone moved to `sim::seat_guard_zone` for the client and every seat; `spatial_order` is the armed Guard click, `ui_mode.MODE_GUARD_SUPPORT`, `ObservationRaw.guard_zones`; the driver runs per seat for its own house with its own sight as viewer; manual orders end zones at their place in the batch. |
 | 0.28.0 | 2026-12-06 | Phase 6, chain 4d (protocol 0.24): VERA's ferry routes and their driver moved to `sim::seat_ferry` for the client and every seat; `spatial_order` is the armed Ferry click, `ui_mode.MODE_FERRY_WAYPOINT` its waypoint key, `ObservationRaw.ferry_routes`; the driver runs per seat for its own house (offline frame ingress, lockstep interface commands). Residuals: the drop cell's unseen-occupancy read, the guard zone (chain 4e). |

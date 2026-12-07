@@ -7,6 +7,11 @@ sample pairs a seat observation with its player's commands. Labels with a
 recorded decision frame use the observation at that exact frame; older labels
 use the observation before their execution interval. Writes one JSON-lines
 file per replay and player.
+
+With `--action-space features` each label also names its feature-layer
+function (`function`: id, name, arguments; `actions.label_function`) or why
+it has none (`function_unrepresentable`): a targeted order needs a screen
+point, and a replay records no camera.
 """
 from __future__ import annotations
 
@@ -19,12 +24,12 @@ from typing import Any
 from google.protobuf import json_format
 
 from pyvera import run_configs
-from pyvera.lib import remote_controller
+from pyvera.lib import actions, remote_controller
 from pyvera.lib.features import Features
 from vera20k_api import api_pb2 as pb
 
 
-def _label(executed: Any) -> dict[str, Any]:
+def _label(executed: Any, functions: actions.Functions | None = None) -> dict[str, Any]:
     label: dict[str, Any] = {'game_loop': executed.game_loop,
                              'unit_tags': list(executed.unit_tags)}
     if executed.HasField('decided_game_loop'):
@@ -33,13 +38,34 @@ def _label(executed: Any) -> dict[str, Any]:
         label['action'] = json_format.MessageToDict(executed.action)
     if executed.unrepresentable:
         label['unrepresentable'] = executed.unrepresentable
+    if functions is not None:
+        label.update(feature_label(functions, executed))
     return label
 
 
+def feature_label(functions: actions.Functions, executed: Any) -> dict[str, Any]:
+    """`executed`'s feature-layer function, or why it has none."""
+    if not executed.HasField('action'):
+        return {'function_unrepresentable': executed.unrepresentable}
+    call, why = actions.label_function(functions, executed.action)
+    if call is None:
+        return {'function_unrepresentable': why}
+    return {'function': {'id': call.function, 'name': functions[call.function].name,
+                         'arguments': [list(argument) if isinstance(argument, tuple)
+                                       else argument for argument in call.arguments]}}
+
+
+
+
+
 def convert(controller: remote_controller.RemoteController, replay: bytes,
-            player_id: int, step_mul: int, out: Path) -> int:
-    """Write `player_id`'s samples of `replay` to `out`; returns their count."""
+            player_id: int, step_mul: int, out: Path, feature_labels: bool = False) -> int:
+    """Write `player_id`'s samples of `replay` to `out`; returns their count.
+    `feature_labels` adds each label's feature-layer function."""
     controller.start_replay(replay, observed_player_id=player_id)
+    functions = actions.match_feature_functions(
+        controller.data(abilities=True, unit_types=True, superweapons=True),
+        controller.game_info()) if feature_labels else None
     features = Features(controller.data(unit_types=True), controller.game_info().start_raw,
                         player_id)
     observation = controller.observe()
@@ -54,7 +80,7 @@ def convert(controller: remote_controller.RemoteController, replay: bytes,
         controller.step(1)
         following = controller.observe()
         for executed in following.actions:
-            label = _label(executed)
+            label = _label(executed, functions)
             if executed.HasField('decided_game_loop'):
                 decision_samples.setdefault(executed.decided_game_loop, []).append(label)
             else:
@@ -122,6 +148,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('replays', type=Path, nargs='+')
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--step-mul', type=int, default=8)
+    parser.add_argument('--action-space', choices=('raw', 'features'), default='raw')
     args = parser.parse_args(argv)
     args.out.mkdir(parents=True, exist_ok=True)
     with run_configs.get().start() as server:
@@ -132,7 +159,8 @@ def main(argv: list[str] | None = None) -> int:
             controller.leave()
             for player_id in players:
                 out = args.out / f'{path.stem}.player{player_id}.jsonl'
-                count = convert(controller, replay, player_id, args.step_mul, out)
+                count = convert(controller, replay, player_id, args.step_mul, out,
+                                args.action_space == 'features')
                 print(f'{path.name} player {player_id}: {count} samples -> {out}')
     return 0
 

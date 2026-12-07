@@ -51,3 +51,24 @@ class RandomAgent(base_agent.BaseAgent):
             if all(argument is not None for argument in arguments):
                 return [function(*arguments)]
         return [actions.NO_OP()]
+
+
+class RandomFeatureAgent(base_agent.BaseAgent):
+    """The feature-layer interface's random agent (`pysc2`'s): each step one
+    function the observation offers (`available_actions`), its arguments
+    drawn uniformly from their sizes (`Functions.sizes`)."""
+
+    def __init__(self, seed: int | None = None) -> None:
+        super().__init__()
+        self._random = random.Random(seed)
+
+    def step(self, obs: Any) -> list[actions.FunctionCall]:
+        super().step(obs)
+        assert self.action_spec is not None
+        sizes = self.action_spec.sizes()
+        function = self.action_spec[
+            int(self._random.choice(list(obs.observation['available_actions'])))]
+        arguments = [tuple(self._random.randrange(size) for size in sizes[kind])
+                     if kind in actions.POINT_ARGUMENTS
+                     else self._random.randrange(sizes[kind][0]) for kind in function.args]
+        return [function(*arguments)]

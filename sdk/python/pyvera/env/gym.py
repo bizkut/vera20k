@@ -20,6 +20,19 @@ An episode the match ends is `terminated`; one the time limit ends is
 `episode`: return, length in steps, score, frames, whether the match ended
 it, and `match` (`VeraEnv.match_info`: build, rules hash, map digest, seed,
 resolved players and interface), which `SubprocVecEnv` logs.
+
+`VeraFeatureGymEnv` is the feature-layer interface's (RFC 0002 section 11):
+its observation a `Dict` of `feature_screen` (int32, each plane bounded by
+the match's scale), `available_actions` (`MultiBinary` over the match's
+`FUNCTIONS`) and the fixed-size non-spatial keys (`FEATURE_KEYS`); its
+action `MultiDiscrete([function, the argument slots…])`, one slot per point
+axis and per argument type (`FeatureActionSlots`), the slots a function does
+not take ignored. A function the observation does not offer is a no-op;
+`info['action_mask']` is the offer.
+
+    env = VeraFeatureGymEnv(map_name='MoveToBeacon')
+    observation, info = env.reset(seed=1)
+    action = env.action_space.sample(mask=...)  # or any; masked functions are no-ops
 """
 from __future__ import annotations
 
@@ -31,6 +44,7 @@ import numpy as np
 from pyvera import maps
 from pyvera.env import vera_env
 from pyvera.lib import actions as actions_lib
+from pyvera.lib import features as features_lib
 from pyvera.lib.features import FeatureUnit, ScoreCumulative
 from vera20k_api import api_pb2 as pb, raw_pb2
 
@@ -113,7 +127,7 @@ class VeraGymEnv(gymnasium.Env):
             self._timestep = self._env.reset()[0]
         self._fresh = False
         self._return, self._length = 0.0, 0
-        return self._grids(self._timestep.observation), self._info(self._timestep)
+        return self._grids(self._timestep.observation), _info(self._timestep)
 
     def step(self, action: Any) -> tuple[np.ndarray, float, bool, bool, dict[str, Any]]:
         call = self._call(np.asarray(action), self._timestep.observation)
@@ -121,15 +135,8 @@ class VeraGymEnv(gymnasium.Env):
         reward = float(self._timestep.reward)
         self._return += reward
         self._length += 1
-        info = self._info(self._timestep)
-        terminated = truncated = False
-        if self._timestep.last():
-            end = self._timestep.observation['_response_observation']().end_reason
-            truncated = end in (pb.END_REASON_UNSPECIFIED, pb.END_REASON_LOOP_LIMIT)
-            terminated = not truncated
-            info['episode'] = {'return': self._return, 'length': self._length,
-                               'score': info['score'], 'frames': info['game_loop'],
-                               'terminated': terminated, 'match': self._env.match_info}
+        info = _info(self._timestep)
+        terminated, truncated = _ending(self._env, self._timestep, self._return, self._length, info)
         return self._grids(self._timestep.observation), reward, terminated, truncated, info
 
     def close(self) -> None:
@@ -185,8 +192,163 @@ class VeraGymEnv(gymnasium.Env):
         grids[7] = observation['map_obstructed'][window] != 0
         return grids
 
-    @staticmethod
-    def _info(timestep: Any) -> dict[str, Any]:
-        observation = timestep.observation
-        return {'score': int(observation['score_cumulative'][ScoreCumulative.score]),
-                'game_loop': int(observation['game_loop'][0])}
+
+def _info(timestep: Any) -> dict[str, Any]:
+    observation = timestep.observation
+    return {'score': int(observation['score_cumulative'][ScoreCumulative.score]),
+            'game_loop': int(observation['game_loop'][0])}
+
+
+def _ending(env: vera_env.VeraEnv, timestep: Any, episode_return: float, length: int,
+            info: dict[str, Any]) -> tuple[bool, bool]:
+    """(terminated, truncated) for `timestep`; on the last step `info` gains
+    `episode`."""
+    if not timestep.last():
+        return False, False
+    end = timestep.observation['_response_observation']().end_reason
+    truncated = end in (pb.END_REASON_UNSPECIFIED, pb.END_REASON_LOOP_LIMIT)
+    terminated = not truncated
+    info['episode'] = {'return': episode_return, 'length': length, 'score': info['score'],
+                       'frames': info['game_loop'], 'terminated': terminated,
+                       'match': env.match_info}
+    return terminated, truncated
+
+
+# The non-spatial keys of `VeraFeatureGymEnv`'s observation: the fixed-size
+# ones of the feature interface. `single_select` is padded to one row (zeros
+# with nothing selected); the variable-length tables (`raw_units`, ...) and
+# `multi_select` stay with `VeraEnv`.
+FEATURE_KEYS = ('player', 'game_loop', 'score_cumulative', 'camera_position', 'camera_size',
+                'control_groups', 'single_select')
+
+
+def feature_action_slots(functions: actions_lib.Functions) -> list[tuple[str, int, int]]:
+    """The argument slots after the function in `VeraFeatureGymEnv`'s action:
+    `(argument type, axis, size)`, a point's x then y, then each other
+    argument type in `ARGUMENT_SIZES` order."""
+    sizes = functions.sizes()
+    slots = []
+    for kind in actions_lib.POINT_ARGUMENTS:
+        width, height = sizes[kind]
+        slots += [(kind, 0, width), (kind, 1, height)]
+    slots += [(kind, 0, sizes[kind][0]) for kind in actions_lib.ARGUMENT_SIZES]
+    return slots
+
+
+class VeraFeatureGymEnv(gymnasium.Env):
+    metadata = {'render_modes': []}
+
+    def __init__(self, map_name: str | maps.Map, *,
+                 agent_interface_format: features_lib.AgentInterfaceFormat | None = None,
+                 **env_kwargs: Any) -> None:
+        interface = agent_interface_format or features_lib.AgentInterfaceFormat(
+            action_space=features_lib.FEATURES)
+        if interface.action_space != features_lib.FEATURES:
+            raise ValueError('VeraFeatureGymEnv plays the feature-layer interface (FEATURES)')
+        spec = map_name if isinstance(map_name, maps.Map) else maps.get(map_name)
+        self._env = vera_env.VeraEnv(map_name=spec, agent_interface_format=interface,
+                                     **env_kwargs)
+        first = self._env.reset()[0]
+        self.functions = self._env.action_spec()[0]
+        self.slots = feature_action_slots(self.functions)
+        self._slot = {(kind, axis): index + 1
+                      for index, (kind, axis, _) in enumerate(self.slots)}
+        planes = self._env.screen_features
+        width, height = interface.screen
+        self._high = np.broadcast_to(
+            np.array([max(plane.scale - 1, 0) for plane in planes],
+                     dtype=np.int32)[:, None, None], (len(planes), height, width))
+        spec_shapes = self._env.observation_spec()[0]
+        wide = np.iinfo(np.int64)
+        space = {
+            'feature_screen': gymnasium.spaces.Box(
+                low=0, high=self._high, shape=self._high.shape, dtype=np.int32),
+            'available_actions': gymnasium.spaces.MultiBinary(len(self.functions)),
+        }
+        for key in FEATURE_KEYS:
+            shape = tuple(1 if size is None else size for size in spec_shapes[key])
+            space[key] = gymnasium.spaces.Box(wide.min, wide.max, shape, dtype=np.int64)
+        self.observation_space = gymnasium.spaces.Dict(space)
+        self.action_space = gymnasium.spaces.MultiDiscrete(
+            [len(self.functions), *(size for _, _, size in self.slots)])
+        self._timestep = first
+        self._fresh = True
+        self._return = 0.0
+        self._length = 0
+
+    @property
+    def server_pid(self) -> int | None:
+        return self._env.server_pid
+
+    @property
+    def screen_features(self) -> tuple[features_lib.Feature, ...]:
+        """The planes of `feature_screen` with the match's scales."""
+        return self._env.screen_features
+
+    def reset(self, *, seed: int | None = None,
+              options: dict[str, Any] | None = None) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
+        super().reset(seed=seed)
+        if seed is not None:
+            self._env.reseed(seed)
+            self._fresh = False
+        if not self._fresh:
+            self._timestep = self._env.reset()[0]
+        self._fresh = False
+        self._return, self._length = 0.0, 0
+        return self._observation(), self._step_info()
+
+    def step(self, action: Any) -> tuple[dict[str, np.ndarray], float, bool, bool, dict[str, Any]]:
+        call = self.call(np.asarray(action))
+        self._timestep = self._env.step([[call]])[0]
+        reward = float(self._timestep.reward)
+        self._return += reward
+        self._length += 1
+        info = self._step_info()
+        info['function'] = self.functions[call.function].name
+        terminated, truncated = _ending(self._env, self._timestep, self._return, self._length,
+                                        info)
+        return self._observation(), reward, terminated, truncated, info
+
+    def close(self) -> None:
+        self._env.close()
+
+    def call(self, action: np.ndarray) -> actions_lib.FunctionCall:
+        """The call `action` names: its function with the slots it takes, or
+        `no_op` when the current observation does not offer the function."""
+        function = self.functions[int(action[0])]
+        if not self._mask()[function.id]:
+            return self.functions.no_op()
+        arguments = []
+        for kind in function.args:
+            if kind in actions_lib.POINT_ARGUMENTS:
+                arguments.append((int(action[self._slot[kind, 0]]),
+                                  int(action[self._slot[kind, 1]])))
+            else:
+                arguments.append(int(action[self._slot[kind, 0]]))
+        return function(*arguments)
+
+    def _mask(self) -> np.ndarray:
+        mask = np.zeros(len(self.functions), dtype=bool)
+        mask[self._timestep.observation['available_actions']] = True
+        return mask
+
+    def _step_info(self) -> dict[str, Any]:
+        info = _info(self._timestep)
+        info['action_mask'] = self._mask()
+        return info
+
+    def _observation(self) -> dict[str, np.ndarray]:
+        observation = self._timestep.observation
+        result = {
+            'feature_screen': np.clip(observation['feature_screen'], 0, self._high)
+            .astype(np.int32),
+            'available_actions': self._mask().astype(np.int8),
+        }
+        for key in FEATURE_KEYS:
+            value = np.asarray(observation[key], dtype=np.int64)
+            shape = self.observation_space[key].shape
+            padded = np.zeros(shape, dtype=np.int64)
+            padded[tuple(slice(0, size) for size in value.shape)] = value[
+                tuple(slice(0, size) for size in shape)]
+            result[key] = padded
+        return result
