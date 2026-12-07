@@ -47,6 +47,7 @@ impl RadarFacts {
         cells: Option<&crate::map::resolved_terrain::NativeCellQuery<'_>>,
         binary_frame: u32,
         observer: Option<InternedId>,
+        navigation_words: bool,
     ) -> Self {
         Self {
             enemy_sensed_prefilter: crate::sim::seat_radar::visibility::enemy_sensed_prefilter(
@@ -72,13 +73,18 @@ impl RadarFacts {
                 .remaining(binary_frame as i32),
             disguise_house: [false, true]
                 .map(|allied| entity.disguise_house(false, observer, allied)),
-            navigation_cell_words: sim
-                .navigation_target_coordinate(
-                    crate::sim::components::NavTargetRef::object(entity.stable_id()),
-                    None,
-                    rules,
-                )
-                .ok()
+            // The radar pick's hit words; a headless seat reads them from
+            // the live simulation at its pick instead.
+            navigation_cell_words: navigation_words
+                .then(|| {
+                    sim.navigation_target_coordinate(
+                        crate::sim::components::NavTargetRef::object(entity.stable_id()),
+                        None,
+                        rules,
+                    )
+                    .ok()
+                })
+                .flatten()
                 .map(|point| {
                     (
                         crate::util::lepton::lepton_to_cell_packed(point.x),

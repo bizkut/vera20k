@@ -16,6 +16,7 @@
 //! - Part of sim/; depends on map/, rules/ and util/ only.
 //! - NEVER depends on render/, ui/, audio/, net/.
 
+pub mod action;
 pub mod events;
 pub mod facts;
 pub mod geometry;

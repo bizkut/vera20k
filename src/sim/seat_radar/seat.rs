@@ -10,8 +10,12 @@
 //! event array.
 //!
 //! Cost: one pass over every object per seat per frame, as gamemd's own
-//! client runs it, plus one capture record per object; the tracker itself
-//! allocates only for a new object or a Building brush.
+//! client runs it, plus one capture record per object. The records and the
+//! tracker's stale-object list are scratch the seat keeps between passes,
+//! and the pass runs serially (no prepared-update vector), so a frame pass
+//! allocates only for a newly tracked object, a Building's brush, a bucket
+//! that outgrows its capacity, or action 40's rebuild, which lists the
+//! objects once.
 //!
 //! ## Dependency rules
 //! - Part of sim/; depends on map/, rules/ and util/ only.
@@ -31,14 +35,23 @@ use super::pick::{RadarInputTarget, radar_pick};
 use super::tracker::{RadarObjects, RadarSyncView, RadarTrackerEntry, RetainedRadarTracker};
 use super::visibility::{RadarProjectionFacts, RadarSubject, radar_pixel_candidate_eligible};
 
-/// One object as the seat's tracker pass reads it: the entity and the facts
-/// the windowed client's presentation record captures for it.
-pub struct SeatRadarObject<'a> {
-    entity: &'a GameEntity,
+/// The facts the windowed client's presentation record captures for one
+/// object, kept in the seat's scratch between passes.
+#[derive(Debug, Clone)]
+pub struct SeatRadarRecord {
+    stable_id: u64,
     facts: RadarFacts,
     center_xy: [i32; 2],
     screen: (f32, f32),
     world_z_off_map: i32,
+}
+
+/// One object as the seat's tracker pass reads it: the entity and its
+/// captured record.
+#[derive(Clone, Copy)]
+pub struct SeatRadarObject<'a> {
+    entity: &'a GameEntity,
+    record: &'a SeatRadarRecord,
 }
 
 impl RadarSubject for SeatRadarObject<'_> {
@@ -73,81 +86,99 @@ impl RadarSubject for SeatRadarObject<'_> {
         &self.entity.veterancy
     }
     fn center_xy(&self) -> [i32; 2] {
-        self.center_xy
+        self.record.center_xy
     }
     fn screen_position(&self) -> (f32, f32) {
-        self.screen
+        self.record.screen
     }
     fn on_bridge(&self) -> bool {
         self.entity.on_bridge()
     }
     fn world_z_leptons_off_map(&self) -> i32 {
-        self.world_z_off_map
+        self.record.world_z_off_map
     }
     fn radar_enemy_sensed_prefilter(&self) -> bool {
-        self.facts.enemy_sensed_prefilter_value()
+        self.record.facts.enemy_sensed_prefilter_value()
     }
     fn radar_foundation(&self) -> Option<(u32, u32)> {
-        self.facts.foundation_size()
+        self.record.facts.foundation_size()
     }
     fn radar_location(&self) -> crate::sim::components::DriveCoord {
-        self.facts.location()
+        self.record.facts.location()
     }
     fn radar_navigation_cell(&self) -> Option<crate::map::cell_index::NativeCellIdentity> {
-        self.facts.navigation_cell_identity()
+        self.record.facts.navigation_cell_identity()
     }
 }
 
-/// The live simulation's objects for one tracker pass, captured once, in
-/// stable-id order.
-pub struct SeatRadarObjects<'a> {
-    objects: Vec<SeatRadarObject<'a>>,
-}
-
-impl<'a> SeatRadarObjects<'a> {
-    /// Capture every object of `sim` with `viewer` as the observer, as the
-    /// windowed client's frame capture does.
-    pub fn capture(sim: &'a Simulation, rules: &RuleSet, viewer: InternedId) -> Self {
-        let terrain = sim.resolved_terrain();
-        let cells = terrain.map(crate::map::resolved_terrain::NativeCellQuery::isolated);
-        let binary_frame = sim.session().binary_frame();
-        let entities = sim.entities();
-        let mut objects = Vec::with_capacity(entities.iter_sorted().len());
-        for (_, entity) in entities.iter_sorted() {
-            let location = crate::sim::movement::ground_pose::object_location(entity, terrain);
-            let center = crate::sim::movement::ground_pose::object_get_coords(entity, terrain);
-            objects.push(SeatRadarObject {
+/// Capture every object of `sim` with `viewer` as the observer into
+/// `records`, in stable-id order, as the windowed client's frame capture
+/// does. `records` keeps its capacity between passes; the pick's navigation
+/// words are read at the pick ([`SeatRadar::pick`]).
+fn capture_records(
+    sim: &Simulation,
+    rules: &RuleSet,
+    viewer: InternedId,
+    records: &mut Vec<SeatRadarRecord>,
+) {
+    let terrain = sim.resolved_terrain();
+    let cells = terrain.map(crate::map::resolved_terrain::NativeCellQuery::isolated);
+    let binary_frame = sim.session().binary_frame();
+    records.clear();
+    for (stable_id, entity) in sim.entities().iter_sorted() {
+        let location = crate::sim::movement::ground_pose::object_location(entity, terrain);
+        let center = crate::sim::movement::ground_pose::object_get_coords(entity, terrain);
+        records.push(SeatRadarRecord {
+            stable_id,
+            facts: RadarFacts::capture(
                 entity,
-                facts: RadarFacts::capture(
-                    entity,
-                    location,
-                    sim,
-                    rules,
-                    cells.as_ref(),
-                    binary_frame,
-                    Some(viewer),
-                ),
-                center_xy: [center.x, center.y],
-                screen: crate::sim::visual_position::screen_position(entity),
-                world_z_off_map: crate::sim::movement::ground_pose::object_world_z_leptons(
-                    entity, None,
-                ),
-            });
-        }
-        Self { objects }
+                location,
+                sim,
+                rules,
+                cells.as_ref(),
+                binary_frame,
+                Some(viewer),
+                false,
+            ),
+            center_xy: [center.x, center.y],
+            screen: crate::sim::visual_position::screen_position(entity),
+            world_z_off_map: crate::sim::movement::ground_pose::object_world_z_leptons(
+                entity, None,
+            ),
+        });
     }
 }
 
-impl<'a> RadarObjects for SeatRadarObjects<'a> {
-    type Object = SeatRadarObject<'a>;
-    fn object(&self, id: u64) -> Option<&SeatRadarObject<'a>> {
-        self.objects
-            .binary_search_by_key(&id, |object| object.entity.stable_id())
-            .ok()
-            .map(|index| &self.objects[index])
+/// The live simulation's objects for one tracker pass: the captured records
+/// beside the entities they describe.
+pub struct SeatRadarObjects<'a> {
+    sim: &'a Simulation,
+    records: &'a [SeatRadarRecord],
+}
+
+impl SeatRadarObjects<'_> {
+    fn of<'o>(&'o self, record: &'o SeatRadarRecord) -> Option<SeatRadarObject<'o>> {
+        Some(SeatRadarObject {
+            entity: self.sim.entities().get(record.stable_id)?,
+            record,
+        })
     }
-    fn objects(&self) -> impl Iterator<Item = &SeatRadarObject<'a>> {
-        self.objects.iter()
+}
+
+impl RadarObjects for SeatRadarObjects<'_> {
+    type Object<'o>
+        = SeatRadarObject<'o>
+    where
+        Self: 'o;
+    fn radar_object(&self, id: u64) -> Option<SeatRadarObject<'_>> {
+        let index = self
+            .records
+            .binary_search_by_key(&id, |record| record.stable_id)
+            .ok()?;
+        self.of(&self.records[index])
+    }
+    fn radar_objects(&self) -> impl Iterator<Item = SeatRadarObject<'_>> {
+        self.records.iter().filter_map(|record| self.of(record))
     }
 }
 
@@ -168,6 +199,8 @@ pub struct SeatRadar {
     /// The playfield bounds and revision the tracker reflects; a new one is
     /// action 40's rebuild (`FUN_00655990`).
     installed: Option<(Option<PlayfieldBounds>, u64)>,
+    /// The frame pass's object records, kept between passes.
+    records: Vec<SeatRadarRecord>,
 }
 
 impl SeatRadar {
@@ -204,7 +237,11 @@ impl SeatRadar {
             }
         }
         self.installed = Some(authority);
-        let objects = SeatRadarObjects::capture(sim, rules, viewer);
+        capture_records(sim, rules, viewer, &mut self.records);
+        let objects = SeatRadarObjects {
+            sim,
+            records: &self.records,
+        };
         let view = RadarSyncView {
             local_owner: Some(viewer),
             fog: sim.fog(),
@@ -219,7 +256,7 @@ impl SeatRadar {
         };
         let config = &rules.radar_event_config;
         self.tracker
-            .sync(&objects, sim.logic_order(), &view, |sensed| {
+            .sync(&objects, sim.logic_order(), &view, false, |sensed| {
                 // `InitRadarEvent @ 0x0065FB80` consumes CellToRadarPixel's
                 // point in the generated primary surface.
                 events.create_enemy_sensed(
@@ -274,15 +311,20 @@ impl SeatRadar {
         let cells = sim
             .resolved_terrain()
             .map(crate::map::resolved_terrain::NativeCellQuery::isolated);
-        let objects = SeatRadarObjects::capture(sim, rules, viewer);
+        let mut records = Vec::new();
+        capture_records(sim, rules, viewer, &mut records);
+        let objects = SeatRadarObjects {
+            sim,
+            records: &records,
+        };
         let alliances = sim.house_alliances();
         let interner = sim.interner();
         let winners = self.tracker.visible_winners(|entry: RadarTrackerEntry| {
-            let Some(object) = objects.object(entry.stable_id) else {
+            let Some(object) = objects.radar_object(entry.stable_id) else {
                 return false;
             };
             radar_pixel_candidate_eligible(
-                object,
+                &object,
                 sim.houses(),
                 Some(viewer),
                 sim.fog(),
@@ -298,7 +340,7 @@ impl SeatRadar {
         winners
             .into_iter()
             .filter_map(|entry| {
-                let entity = objects.object(entry.stable_id)?.entity;
+                let entity = objects.radar_object(entry.stable_id)?.entity;
                 // Radar655F48 asks the disguise's house, and with it whether
                 // the owner allies the viewer, only of a disguised object.
                 let shown_owner = if entity.seldom.disguise.is_some_and(|d| d.is_disguised()) {

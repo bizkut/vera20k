@@ -31,6 +31,7 @@ impl SceneFacts {
                 at.cells.as_ref(),
                 at.binary_frame,
                 at.observer_id,
+                true,
             ),
         }
     }

@@ -44,8 +44,9 @@ pub(crate) trait SnapshotObject: Sync {
 
 pub(crate) use crate::sim::seat_radar::tracker::RadarObjects;
 
-/// The presentation frame's objects, by stable id: the radar tracker's
-/// object source ([`RadarObjects`]) whose objects are drawable records.
-pub(crate) trait SnapshotObjects: RadarObjects<Object: SnapshotObject> {}
-
-impl<T: RadarObjects<Object: SnapshotObject>> SnapshotObjects for T {}
+/// The presentation frame's objects, by stable id; the frame is also the
+/// radar tracker's object source ([`RadarObjects`]).
+pub(crate) trait SnapshotObjects: RadarObjects + Sync {
+    type Record: SnapshotObject + crate::sim::seat_radar::visibility::RadarSubject + Sync;
+    fn object(&self, id: u64) -> Option<&Self::Record>;
+}

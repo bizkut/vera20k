@@ -509,7 +509,7 @@ impl MinimapRenderer {
         };
         let mut sensed = Vec::new();
         self.radar_tracker
-            .sync(frame, logic_order, &view, |event| sensed.push(event));
+            .sync(frame, logic_order, &view, true, |event| sensed.push(event));
         for event in sensed {
             self.create_enemy_sensed_event(event, sim_tick, rules);
         }

@@ -59,6 +59,64 @@ pub trait RadarSubject {
     fn radar_navigation_cell(&self) -> Option<crate::map::cell_index::NativeCellIdentity>;
 }
 
+/// A borrowed subject reads as the subject.
+impl<T: RadarSubject + ?Sized> RadarSubject for &T {
+    fn stable_id(&self) -> u64 {
+        (**self).stable_id()
+    }
+    fn owner(&self) -> InternedId {
+        (**self).owner()
+    }
+    fn type_ref(&self) -> InternedId {
+        (**self).type_ref()
+    }
+    fn category(&self) -> EntityCategory {
+        (**self).category()
+    }
+    fn position(&self) -> &crate::sim::components::Position {
+        (**self).position()
+    }
+    fn lifecycle(&self) -> &crate::sim::world::ObjectLifecycle {
+        (**self).lifecycle()
+    }
+    fn cloak_state(&self) -> i32 {
+        (**self).cloak_state()
+    }
+    fn sinking(&self) -> bool {
+        (**self).sinking()
+    }
+    fn building_cloak_stage(&self) -> u8 {
+        (**self).building_cloak_stage()
+    }
+    fn veterancy(&self) -> &crate::sim::combat::veterancy::Veterancy {
+        (**self).veterancy()
+    }
+    fn center_xy(&self) -> [i32; 2] {
+        (**self).center_xy()
+    }
+    fn screen_position(&self) -> (f32, f32) {
+        (**self).screen_position()
+    }
+    fn on_bridge(&self) -> bool {
+        (**self).on_bridge()
+    }
+    fn world_z_leptons_off_map(&self) -> i32 {
+        (**self).world_z_leptons_off_map()
+    }
+    fn radar_enemy_sensed_prefilter(&self) -> bool {
+        (**self).radar_enemy_sensed_prefilter()
+    }
+    fn radar_foundation(&self) -> Option<(u32, u32)> {
+        (**self).radar_foundation()
+    }
+    fn radar_location(&self) -> crate::sim::components::DriveCoord {
+        (**self).radar_location()
+    }
+    fn radar_navigation_cell(&self) -> Option<crate::map::cell_index::NativeCellIdentity> {
+        (**self).radar_navigation_cell()
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct RadarProjectionFacts {
     pub native_surface: Option<NativeRadarSurfaceGeometry>,

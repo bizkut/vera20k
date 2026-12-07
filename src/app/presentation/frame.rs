@@ -1129,12 +1129,19 @@ impl crate::sim::seat_radar::visibility::RadarSubject for ObjectRecord {
     }
 }
 
-impl crate::sim::seat_radar::tracker::RadarObjects for PresentationFrame {
-    type Object = ObjectRecord;
+impl crate::render::snapshot::SnapshotObjects for PresentationFrame {
+    type Record = ObjectRecord;
     fn object(&self, id: u64) -> Option<&ObjectRecord> {
         PresentationFrame::object(self, id)
     }
-    fn objects(&self) -> impl Iterator<Item = &ObjectRecord> {
+}
+
+impl crate::sim::seat_radar::tracker::RadarObjects for PresentationFrame {
+    type Object<'o> = &'o ObjectRecord;
+    fn radar_object(&self, id: u64) -> Option<&ObjectRecord> {
+        PresentationFrame::object(self, id)
+    }
+    fn radar_objects(&self) -> impl Iterator<Item = &ObjectRecord> {
         PresentationFrame::objects(self)
     }
 }

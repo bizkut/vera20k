@@ -39,305 +39,93 @@ use crate::app::match_runtime::state::MatchState;
 use crate::app::persistence::PersistenceState;
 use crate::app::process_assets::ProcessAssets;
 use crate::app::renderer_state::RendererState;
-use crate::app::types::{CursorFeedbackKind, CursorId};
+use crate::app::types::CursorId;
 use crate::audio::sfx::SfxPlayer;
-use crate::sim::seat_cursor::ActionQuery;
 use crate::sim::seat_cursor::HoverObject;
+use crate::sim::seat_radar::action::{
+    RadarAction, RadarOrder, RadarSuperWeapon, radar_action, with_minimap_beacon,
+};
 use crate::sim::seat_radar::pick::RadarInputTarget;
-use crate::sim::seat_targeting::PlaceAction;
 use winit::event::MouseButton;
 
-/// An action `RadarClass::Action` keeps. Its keep table (`0x00653F04`,
-/// indexed by action - 1, `0x00653CA3..0x00653CBC`) keeps Move, NoMove,
-/// Enter, Attack, Harvest, Capture, Sabotage, Nuke, GuardArea and the
-/// LightningStorm, ParaDrop, AmerParaDrop, PsychicDominator, SpyPlane and
-/// PsychicReveal targeting actions, and drops every other one like Action0.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RadarAction {
-    /// Move (1).
-    Move,
-    /// Move or Attack while the attack-move chord or mode is active, which
-    /// the cursor draws as AttackMoveNav/AttackMoveTar (0x3E/0x3F,
-    /// `0x0070F0B0`).
-    AttackMove,
-    /// NoMove (2).
-    NoMove,
-    /// Enter (3) or Capture (9).
-    Enter,
-    /// Attack (5).
-    Attack,
-    /// Harvest (6).
-    Harvest,
-    /// Sabotage (0x10).
-    Sabotage,
-    /// GuardArea (0x1A).
-    GuardArea,
-    /// The armed superweapon's.
-    SuperWeapon(RadarSuperWeapon),
-    /// Ares: an action whose cursor override `0x653CA6` let through, with the
-    /// cursors 10057F10 draws over a mapped and a shrouded Cell
-    /// ([`crate::app::input::ares_cursor::radar_action`]).
-    Ares { main: i32, shrouded: i32 },
-    /// Ares: the armed superweapon's `Cursor` or `NoCursor` (hook `0x653B3A`),
-    /// which launches only where it may fire.
-    AresSuperWeapon { cursor: i32, launch: bool },
-    /// VERA minimap beacons ([`with_minimap_beacon`]): the tactical
-    /// release's PlaceBeacon (0x3C), which gamemd's radar never answers.
-    PlaceBeacon,
+/// `DisplayClass::SetCursorFromAction @ 0x004AAE90` with `mini = 1`
+/// (`0x00653CF0`): the action's row in the main switch (jump table
+/// `0x004AB884`, `tools/mouse_oracle/cursor_table.json`) or, over a Cell
+/// the player has not mapped, the shrouded one (byte table `0x004AB838`,
+/// jump table `0x004AB7D0`, entered at `0x004AB35A`), drawn with the row's
+/// mini set. Row 52 has none and keeps its main set (`0x005BDCA3`).
+/// `lead_moves_to_shroud` is whether the first selected object's type has
+/// MoveToShroud (`0x004AB3EC..0x004AB42B`). The Ares cursors are 10057F10's
+/// ([`crate::app::input::ares_cursor::radar_order_cursor`]).
+pub(crate) fn action_cursor(
+    action: RadarAction,
+    shrouded: bool,
+    lead_moves_to_shroud: bool,
+    rules: Option<&crate::rules::ruleset::RuleSet>,
+) -> CursorId {
+    match action {
+        RadarAction::Order(order) => order_cursor(order, shrouded, lead_moves_to_shroud),
+        RadarAction::SuperWeapon(super_weapon) => super_weapon_cursor(super_weapon),
+        RadarAction::Ares {
+            action,
+            overrides,
+            vanilla,
+        } => crate::app::input::ares_cursor::radar_order_cursor(
+            action,
+            &overrides,
+            vanilla,
+            shrouded,
+            lead_moves_to_shroud,
+            rules,
+        ),
+        RadarAction::AresSuperWeapon {
+            cursor, vanilla, ..
+        } => crate::app::input::ares_cursor::radar_super_weapon_cursor(cursor, vanilla, rules),
+        // Row 78 has no mini set of its own; VERA draws the main one.
+        RadarAction::PlaceBeacon => CursorId::Beacon,
+    }
 }
 
-impl RadarAction {
-    /// The keep table for the selection's action as the cursor's What_Action
-    /// port answers it ([`ActionQuery::selection_action`]).
-    pub(crate) fn kept(kind: CursorFeedbackKind) -> Option<Self> {
-        use CursorFeedbackKind as Kind;
-        Some(match kind {
-            Kind::Move => Self::Move,
-            Kind::AttackMove => Self::AttackMove,
-            Kind::Invalid => Self::NoMove,
-            Kind::Enter => Self::Enter,
-            Kind::EnemyUnit | Kind::EnemyStructure | Kind::EnemyOutOfRange => Self::Attack,
-            Kind::Harvest => Self::Harvest,
-            Kind::Demolish => Self::Sabotage,
-            Kind::GuardArea => Self::GuardArea,
-            // Action0 and AttackSupport (0x3B), Self (4), Select (7),
-            // ToggleSelect (8), Grind (0xB), Tote (0x11), Heal (0x1B),
-            // Damage (0x1C), GRepair (0x1D), NoDeploy (0x1E), NoEnter
-            // (0x1F), NoGRepair (0x20), IvanBomb (0x35), NoIvanBomb (0x36),
-            // Detonate (0x37), DisarmBomb (0x39), Demolish (0x40) and
-            // Airstrike (0x47).
-            Kind::Default
-            | Kind::Deploy
-            | Kind::Select
-            | Kind::FriendlyUnit
-            | Kind::FriendlyStructure
-            | Kind::Grind
-            | Kind::EnterTunnel
-            | Kind::EngineerDamage
-            | Kind::RepairAction(_)
-            | Kind::NoDeploy
-            | Kind::NoEnter
-            | Kind::Tote
-            | Kind::Heal
-            | Kind::IvanBomb
-            | Kind::NoIvanBomb
-            | Kind::DisarmBomb
-            | Kind::Detonate
-            | Kind::WeaponDemolish
-            | Kind::AirStrike => return None,
-            // The cursor's own modes, never a What_Action answer.
-            Kind::PlaceValid
-            | Kind::PlaceInvalid
-            | Kind::Scroll(_)
-            | Kind::ScrollBlocked(_)
-            | Kind::Pan
-            | Kind::PanBlocked(_)
-            | Kind::Minimap(_)
-            | Kind::RepairMode(_)
-            | Kind::SellMode(_)
-            | Kind::TogglePower(_)
-            | Kind::PlaceBeacon
-            | Kind::SuperWeaponTarget(_)
-            | Kind::AresAction(_)
-            | Kind::SellUnit => return None,
-        })
-    }
-
-    /// `DisplayClass::SetCursorFromAction @ 0x004AAE90` with `mini = 1`
-    /// (`0x00653CF0`): the action's row in the main switch (jump table
-    /// `0x004AB884`, `tools/mouse_oracle/cursor_table.json`) or, over a Cell
-    /// the player has not mapped, the shrouded one (byte table `0x004AB838`,
-    /// jump table `0x004AB7D0`, entered at `0x004AB35A`), drawn with the row's
-    /// mini set. Row 52 has none and keeps its main set (`0x005BDCA3`).
-    /// `lead_moves_to_shroud` is whether the first selected object's type has
-    /// MoveToShroud (`0x004AB3EC..0x004AB42B`).
-    pub(crate) fn cursor(self, shrouded: bool, lead_moves_to_shroud: bool) -> CursorId {
-        match self {
-            // Row 18 in both switches.
-            Self::Move => CursorId::MinimapMove,
-            // 0x3E/0x3F take row 71 (`0x00731CB0`) in both; its mini set is
-            // rows 20/21's.
-            Self::AttackMove => CursorId::MinimapAttack,
-            Self::NoMove if shrouded && lead_moves_to_shroud => CursorId::MinimapMove,
-            Self::NoMove => CursorId::MinimapNoMove,
-            // Rows 20/21; row 18 shrouded.
-            Self::Attack if shrouded => CursorId::MinimapMove,
-            Self::Attack => CursorId::MinimapAttack,
-            // Rows 21, 25 and 52; row 0 shrouded.
-            Self::Harvest | Self::Enter | Self::Sabotage if shrouded => CursorId::DefaultMini,
-            Self::Harvest => CursorId::MinimapAttack,
-            Self::Enter => CursorId::MinimapEnter,
-            Self::Sabotage => CursorId::Demolish,
-            // Row 22 (`0x00731CC0`) in both.
-            Self::GuardArea => CursorId::MinimapGuardArea,
-            Self::SuperWeapon(super_weapon) => super_weapon.cursor(),
-            Self::Ares {
-                main,
-                shrouded: under_shroud,
-            } => crate::app::input::ares_cursor::cursor_id(
-                if shrouded { under_shroud } else { main },
-                true,
-            ),
-            Self::AresSuperWeapon { cursor, .. } => {
-                crate::app::input::ares_cursor::cursor_id(cursor, true)
-            }
-            // Row 78 has no mini set of its own; VERA draws the main one.
-            Self::PlaceBeacon => CursorId::Beacon,
+/// [`action_cursor`] for a kept What_Action answer.
+pub(crate) fn order_cursor(
+    order: RadarOrder,
+    shrouded: bool,
+    lead_moves_to_shroud: bool,
+) -> CursorId {
+    match order {
+        // Row 18 in both switches.
+        RadarOrder::Move => CursorId::MinimapMove,
+        // 0x3E/0x3F take row 71 (`0x00731CB0`) in both; its mini set is
+        // rows 20/21's.
+        RadarOrder::AttackMove => CursorId::MinimapAttack,
+        RadarOrder::NoMove if shrouded && lead_moves_to_shroud => CursorId::MinimapMove,
+        RadarOrder::NoMove => CursorId::MinimapNoMove,
+        // Rows 20/21; row 18 shrouded.
+        RadarOrder::Attack if shrouded => CursorId::MinimapMove,
+        RadarOrder::Attack => CursorId::MinimapAttack,
+        // Rows 21, 25 and 52; row 0 shrouded.
+        RadarOrder::Harvest | RadarOrder::Enter | RadarOrder::Sabotage if shrouded => {
+            CursorId::DefaultMini
         }
+        RadarOrder::Harvest => CursorId::MinimapAttack,
+        RadarOrder::Enter => CursorId::MinimapEnter,
+        RadarOrder::Sabotage => CursorId::Demolish,
+        // Row 22 (`0x00731CC0`) in both.
+        RadarOrder::GuardArea => CursorId::MinimapGuardArea,
     }
 }
 
-/// A superweapon targeting action the radar keeps, by the armed type's
-/// `[SuperWeaponTypes]` index ([`armed_action`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RadarSuperWeapon {
-    /// Nuke (0x14), index 0.
-    Nuke,
-    /// LightningStorm (0x26), index 2.
-    LightningStorm,
-    /// ParaDrop (0x29), index 5.
-    ParaDrop,
-    /// AmerParaDrop (0x41), index 6.
-    AmerParaDrop,
-    /// PsychicDominator (0x42), index 7.
-    PsychicDominator,
-    /// SpyPlane (0x43), index 8.
-    SpyPlane,
-    /// PsychicReveal (0x48), index 11.
-    PsychicReveal,
-}
-
-impl RadarSuperWeapon {
-    /// The action's name in the ActionType table (`0x007E4C50`), which
-    /// `CCINIClass::ReadAction @ 0x00474EE0` matches `Action=` against.
-    pub(crate) const fn action_name(self) -> &'static str {
-        match self {
-            Self::Nuke => "Nuke",
-            Self::LightningStorm => "LightningStorm",
-            Self::ParaDrop => "ParaDrop",
-            Self::AmerParaDrop => "AmerParaDrop",
-            Self::PsychicDominator => "PsychicDominator",
-            Self::SpyPlane => "SpyPlane",
-            Self::PsychicReveal => "PsychicReveal",
-        }
+/// The targeting row's mini set: rows 53, 50, 47, 83, 85 and 84 in both
+/// switches.
+pub(crate) const fn super_weapon_cursor(super_weapon: RadarSuperWeapon) -> CursorId {
+    match super_weapon {
+        RadarSuperWeapon::Nuke => CursorId::NukeMini,
+        RadarSuperWeapon::LightningStorm => CursorId::LightningStormMini,
+        RadarSuperWeapon::ParaDrop | RadarSuperWeapon::AmerParaDrop => CursorId::ParadropMini,
+        RadarSuperWeapon::PsychicDominator => CursorId::PsychicDominatorMini,
+        RadarSuperWeapon::SpyPlane => CursorId::SpyPlaneMini,
+        RadarSuperWeapon::PsychicReveal => CursorId::PsychicRevealMini,
     }
-
-    /// The targeting row's mini set: rows 53, 50, 47, 83, 85 and 84 in both
-    /// switches.
-    const fn cursor(self) -> CursorId {
-        match self {
-            Self::Nuke => CursorId::NukeMini,
-            Self::LightningStorm => CursorId::LightningStormMini,
-            Self::ParaDrop | Self::AmerParaDrop => CursorId::ParadropMini,
-            Self::PsychicDominator => CursorId::PsychicDominatorMini,
-            Self::SpyPlane => CursorId::SpyPlaneMini,
-            Self::PsychicReveal => CursorId::PsychicRevealMini,
-        }
-    }
-}
-
-/// What the armed superweapon's index answers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Armed {
-    Kept(RadarSuperWeapon),
-    /// IronCurtain (0x25, index 1) and GeneticConverter (0x44, index 9),
-    /// which the keep table drops.
-    Dropped,
-    /// An index the map does not list (ChronoSphere 3, ChronoWarp 4,
-    /// ForceShield 10 and any later one): the selection answers instead.
-    Unlisted,
-}
-
-/// RadarClass::Action's fixed map from the armed `[SuperWeaponTypes]` index
-/// to an action (`0x00653B3A..0x00653C63`). It reads the index, not the
-/// type's `Action=`.
-const fn armed_action(index: usize) -> Armed {
-    match index {
-        0 => Armed::Kept(RadarSuperWeapon::Nuke),
-        2 => Armed::Kept(RadarSuperWeapon::LightningStorm),
-        5 => Armed::Kept(RadarSuperWeapon::ParaDrop),
-        6 => Armed::Kept(RadarSuperWeapon::AmerParaDrop),
-        7 => Armed::Kept(RadarSuperWeapon::PsychicDominator),
-        8 => Armed::Kept(RadarSuperWeapon::SpyPlane),
-        11 => Armed::Kept(RadarSuperWeapon::PsychicReveal),
-        1 | 9 => Armed::Dropped,
-        _ => Armed::Unlisted,
-    }
-}
-
-/// RadarClass::Action's action at the picked `cell` and `object`, with
-/// `armed` the armed superweapon's index; `None` when it has none.
-///
-/// Without a listed superweapon the selection's best object answers
-/// (`SelectBestObjectForAction @ 0x005353D0`): its What_Action on the picked
-/// Techno (vt+0x74) or on the Cell (vt+0x70, mouse-over 0), shrouded or not:
-/// with Ctrl an armed building's Attack stays over shroud (`0x00447540`),
-/// which the shrouded switch draws with the Move mini (`0x004AB35A`).
-pub(crate) fn action(
-    query: &ActionQuery<'_>,
-    armed: Option<usize>,
-    cell: (u16, u16),
-    object: Option<HoverObject>,
-) -> Option<RadarAction> {
-    // Ares RadarClass_GetMouseAction_CustomSWAction 10034D00 (hook
-    // 0x653B3A) asks a handled superweapon before the index map.
-    let ares_super_weapon = armed.and_then(|armed| {
-        let vanilla = match armed_action(armed) {
-            Armed::Kept(super_weapon) => Some(RadarAction::SuperWeapon(super_weapon)),
-            Armed::Dropped | Armed::Unlisted => None,
-        };
-        crate::app::input::ares_cursor::radar_super_weapon(query, armed, cell, vanilla)
-    });
-    let action = match armed.map_or(Armed::Unlisted, armed_action) {
-        _ if ares_super_weapon.is_some() => ares_super_weapon.flatten(),
-        Armed::Kept(super_weapon) => Some(RadarAction::SuperWeapon(super_weapon)),
-        Armed::Dropped => None,
-        Armed::Unlisted if query.selected.is_empty() => None,
-        Armed::Unlisted => {
-            let (kind, overrides) = query.selection_action(cell, object);
-            kind.and_then(|kind| {
-                let kind: CursorFeedbackKind = kind.into();
-                // Ares RadarClass_GetMouseAction_AllowMinimap 100583F0 (hook
-                // 0x653CA6).
-                crate::app::input::ares_cursor::radar_action(
-                    query,
-                    kind,
-                    &overrides,
-                    RadarAction::kept(kind),
-                )
-            })
-        }
-    };
-    // Planning Mode (`0x00637AA0`) wants every selected object to take
-    // waypoints (`0x00639DA0`).
-    if query.planning
-        && query
-            .sim
-            .planning_selection_refusal(query.selected)
-            .is_some()
-    {
-        return None;
-    }
-    action
-}
-
-/// VERA minimap beacons (`[VERA] MinimapBeacons=`, `docs/minimap-beacons.md`).
-/// With nothing selected and no superweapon armed, gamemd's radar answers no
-/// action (`0x00653C6A` asks only the selection), so a press in Place Beacon
-/// mode just recentres the view. With the option on, that click answers the
-/// beacon action the tactical release places (`0x006929AF`, `0x004AC033`).
-/// Any action gamemd's radar does answer keeps priority.
-pub(crate) fn with_minimap_beacon(
-    native: Option<RadarAction>,
-    enabled: bool,
-    beacon_mode: bool,
-    nothing_selected: bool,
-    super_weapon_armed: bool,
-) -> Option<RadarAction> {
-    native.or(
-        (enabled && beacon_mode && nothing_selected && !super_weapon_armed)
-            .then_some(RadarAction::PlaceBeacon),
-    )
 }
 
 /// Whether the radar pixel under the cursor answers the beacon action
@@ -424,7 +212,7 @@ fn hover(
             crate::app::state::active_rules(frontend, match_state)?.super_weapon_index(section)
         });
     let action = with_minimap_beacon(
-        action(&query, armed, target.cell, object),
+        radar_action(&query, armed, target.cell, object),
         persistence.options_profile.minimap_beacons,
         crate::app::input::beacon::mode_active(&match_state.match_presentation),
         selected.is_empty(),
@@ -478,7 +266,12 @@ pub(crate) fn cursor(
         || {
             hover(platform, renderer, frontend, match_state, persistence).map(|hover| {
                 hover.action.map_or(CursorId::DefaultMini, |action| {
-                    action.cursor(hover.shrouded, hover.lead_moves_to_shroud)
+                    action_cursor(
+                        action,
+                        hover.shrouded,
+                        hover.lead_moves_to_shroud,
+                        crate::app::state::active_rules(frontend, match_state),
+                    )
                 })
             })
         },
@@ -581,19 +374,10 @@ pub(crate) fn finish_order_press(
     else {
         return;
     };
-    // An Ares superweapon's NoCursor action (0x7E) reaches each selected
-    // Foot's ClickedAction, which takes it and does nothing (hook 0x4D7524,
-    // 10058390).
-    if matches!(action, RadarAction::AresSuperWeapon { launch: false, .. }) {
+    if !action.releases() {
         return;
     }
-    let super_weapon = match action {
-        RadarAction::SuperWeapon(super_weapon) => {
-            Some(PlaceAction::Stock(super_weapon.action_name()))
-        }
-        RadarAction::AresSuperWeapon { .. } => Some(PlaceAction::Ares),
-        _ => None,
-    };
+    let super_weapon = action.place_action();
     crate::app::input::dispatch::band_box_left_up(
         platform,
         renderer,

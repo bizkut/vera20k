@@ -62,10 +62,12 @@ pub struct RadarTrackerEntry {
 /// The objects a tracker pass reads: the windowed client's presentation
 /// frame, or a headless seat's view of the live simulation.
 pub trait RadarObjects: Sync {
-    type Object: RadarSubject + Sync;
-    fn object(&self, id: u64) -> Option<&Self::Object>;
+    type Object<'o>: RadarSubject + Sync
+    where
+        Self: 'o;
+    fn radar_object(&self, id: u64) -> Option<Self::Object<'_>>;
     /// Every object, in stable-id order.
-    fn objects(&self) -> impl Iterator<Item = &Self::Object>;
+    fn radar_objects(&self) -> impl Iterator<Item = Self::Object<'_>>;
 }
 
 /// What one tracker pass reads besides the objects: the viewer
@@ -128,9 +130,9 @@ fn prepare_logic_order_updates<O: RadarObjects>(
         logic_order,
         RadarProjectionScratch::default(),
         |scratch, stable_id| {
-            let entity = objects.object(*stable_id)?;
+            let entity = objects.radar_object(*stable_id)?;
             if !radar_object_update_is_dummy_free(
-                entity,
+                &entity,
                 view.local_owner,
                 view.full_visibility,
                 view.projection,
@@ -144,7 +146,7 @@ fn prepare_logic_order_updates<O: RadarObjects>(
                     crate::map::resolved_terrain::NativeCellQuery::isolated(terrain)
                 })
             });
-            Some(view.update(entity, cells.as_deref()))
+            Some(view.update(&entity, cells.as_deref()))
         },
     )
 }
@@ -180,6 +182,8 @@ pub struct RetainedRadarTracker {
     /// the same buckets in whatever order they are removed.
     objects: LookupMap<u64, RadarObjectCache>,
     action40_building_tail_pending: bool,
+    /// [`Self::remove_absent_or_ineligible`]'s scratch, kept between passes.
+    stale: Vec<u64>,
 }
 
 /// `RadarClass::CreateTracker @ 0x006558D0` (its sole caller is the random
@@ -192,6 +196,7 @@ impl Default for RetainedRadarTracker {
             buckets: vec![Vec::new(); TRACKER_BUCKET_COUNT],
             objects: LookupMap::default(),
             action40_building_tail_pending: false,
+            stale: Vec::new(),
         }
     }
 }
@@ -230,32 +235,35 @@ impl RetainedRadarTracker {
     /// lifecycle state. Objects merely absent from LogicClass are retained:
     /// native radar registration is independent of LogicVector membership.
     pub fn remove_absent_or_ineligible<O: RadarObjects>(&mut self, objects: &O) {
-        let stale: Vec<u64> = self
-            .objects
-            .keys()
-            .copied()
-            .filter(|&stable_id| {
-                objects.object(stable_id).is_none_or(|entity| {
-                    entity.lifecycle().in_limbo() || !entity.lifecycle().object_alive()
-                })
+        // The pass's scratch keeps its capacity across passes.
+        let mut stale = std::mem::take(&mut self.stale);
+        stale.clear();
+        stale.extend(self.objects.keys().copied().filter(|&stable_id| {
+            objects.radar_object(stable_id).is_none_or(|entity| {
+                entity.lifecycle().in_limbo() || !entity.lifecycle().object_alive()
             })
-            .collect();
-        for stable_id in stale {
+        }));
+        for &stable_id in &stale {
             self.unregister(stable_id);
             self.objects.remove(&stable_id);
         }
+        self.stale = stale;
     }
 
     /// One pass over `objects` as `TechnoClass+0x4A0` visits them: the
     /// stale entries out, action 40's forced Building tail in reverse
     /// BuildingClass array order (`FUN_006E21E0`) when pending, then every
     /// object in `logic_order`. Each EnemyObjectSensed request goes to
-    /// `sensed`, for the viewer's own radar event array.
+    /// `sensed`, for the viewer's own radar event array. With `in_parallel`
+    /// the updates that cannot touch the fallback Cell are built side by side
+    /// first ([`prepare_logic_order_updates`]); the answers are the serial
+    /// pass's either way.
     pub fn sync<O: RadarObjects>(
         &mut self,
         objects: &O,
         logic_order: &[u64],
         view: &RadarSyncView<'_>,
+        in_parallel: bool,
         mut sensed: impl FnMut(RadarSensedEvent),
     ) {
         // One isolated query per pass: radar lookups stamp their own copy
@@ -266,7 +274,7 @@ impl RetainedRadarTracker {
         self.remove_absent_or_ineligible(objects);
         if self.take_action40_building_tail_pending() {
             // The objects come in stable-id order.
-            let records: Vec<_> = objects.objects().collect();
+            let records: Vec<_> = objects.radar_objects().collect();
             for entity in records.into_iter().rev() {
                 if entity.category() != EntityCategory::Structure
                     || !entity.lifecycle().object_alive()
@@ -274,17 +282,21 @@ impl RetainedRadarTracker {
                 {
                     continue;
                 }
-                if let Some(event) = self.update_object(view.update(entity, cells.as_ref()), true) {
+                if let Some(event) = self.update_object(view.update(&entity, cells.as_ref()), true)
+                {
                     sensed(event);
                 }
             }
         }
-        let prepared = prepare_logic_order_updates(objects, logic_order, view);
-        for (&stable_id, prepared) in logic_order.iter().zip(prepared) {
-            let Some(entity) = objects.object(stable_id) else {
+        let prepared = in_parallel.then(|| prepare_logic_order_updates(objects, logic_order, view));
+        for (index, &stable_id) in logic_order.iter().enumerate() {
+            let Some(entity) = objects.radar_object(stable_id) else {
                 continue;
             };
-            let update = prepared.unwrap_or_else(|| view.update(entity, cells.as_ref()));
+            let update = prepared
+                .as_ref()
+                .and_then(|prepared| prepared[index])
+                .unwrap_or_else(|| view.update(&entity, cells.as_ref()));
             if let Some(event) = self.update_object(update, false) {
                 sensed(event);
             }

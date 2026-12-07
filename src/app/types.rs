@@ -353,6 +353,48 @@ pub(crate) enum CursorFeedbackKind {
     AresAction(u16),
 }
 
+impl CursorFeedbackKind {
+    /// The What_Action answer this cursor shows, for the answers the action
+    /// query gives ([`crate::sim::seat_cursor::CursorAction`]); `None` for
+    /// the cursor's own modes.
+    pub(crate) fn what_action(self) -> Option<crate::sim::seat_cursor::CursorAction> {
+        use crate::sim::seat_cursor::CursorAction as Action;
+        Some(match self {
+            Self::Default => Action::Default,
+            Self::Select => Action::Select,
+            Self::Move => Action::Move,
+            Self::AttackMove => Action::AttackMove,
+            Self::GuardArea => Action::GuardArea,
+            Self::FriendlyUnit => Action::FriendlyUnit,
+            Self::FriendlyStructure => Action::FriendlyStructure,
+            Self::EnemyUnit => Action::EnemyUnit,
+            Self::EnemyStructure => Action::EnemyStructure,
+            Self::EnemyOutOfRange => Action::EnemyOutOfRange,
+            Self::Harvest => Action::Harvest,
+            Self::Invalid => Action::Invalid,
+            Self::Deploy => Action::Deploy,
+            Self::NoDeploy => Action::NoDeploy,
+            Self::Enter => Action::Enter,
+            Self::EnterTunnel => Action::EnterTunnel,
+            Self::Grind => Action::Grind,
+            Self::NoEnter => Action::NoEnter,
+            Self::Tote => Action::Tote,
+            Self::Heal => Action::Heal,
+            Self::EngineerDamage => Action::EngineerDamage,
+            Self::RepairAction(valid) => Action::RepairAction(valid),
+            Self::Demolish => Action::Demolish,
+            Self::WeaponDemolish => Action::WeaponDemolish,
+            Self::AirStrike => Action::AirStrike,
+            Self::IvanBomb => Action::IvanBomb,
+            Self::NoIvanBomb => Action::NoIvanBomb,
+            Self::DisarmBomb => Action::DisarmBomb,
+            Self::Detonate => Action::Detonate,
+            Self::AresAction(index) => Action::AresAction(index),
+            _ => return None,
+        })
+    }
+}
+
 impl From<crate::sim::seat_cursor::CursorAction> for CursorFeedbackKind {
     fn from(action: crate::sim::seat_cursor::CursorAction) -> Self {
         use crate::sim::seat_cursor::CursorAction as Action;
