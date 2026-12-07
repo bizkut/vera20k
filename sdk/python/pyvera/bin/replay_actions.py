@@ -9,9 +9,10 @@ use the observation before their execution interval. Writes one JSON-lines
 file per replay and player.
 
 With `--action-space features` each label also names its feature-layer
-function (`function`: id, name, arguments; `actions.label_function`) or why
-it has none (`function_unrepresentable`): a targeted order needs a screen
-point, and a replay records no camera.
+function (`function`: id, name, arguments), read back through
+`actions.label_functions` against the sample's observation, or why it has
+none (`function_unrepresentable`); a placement's or launch's cameo press is
+`function_merged` into the release's call.
 """
 from __future__ import annotations
 
@@ -29,7 +30,7 @@ from pyvera.lib.features import Features
 from vera20k_api import api_pb2 as pb
 
 
-def _label(executed: Any, functions: actions.Functions | None = None) -> dict[str, Any]:
+def _label(executed: Any) -> dict[str, Any]:
     label: dict[str, Any] = {'game_loop': executed.game_loop,
                              'unit_tags': list(executed.unit_tags)}
     if executed.HasField('decided_game_loop'):
@@ -38,24 +39,35 @@ def _label(executed: Any, functions: actions.Functions | None = None) -> dict[st
         label['action'] = json_format.MessageToDict(executed.action)
     if executed.unrepresentable:
         label['unrepresentable'] = executed.unrepresentable
-    if functions is not None:
-        label.update(feature_label(functions, executed))
     return label
 
 
-def feature_label(functions: actions.Functions, executed: Any) -> dict[str, Any]:
-    """`executed`'s feature-layer function, or why it has none."""
-    if not executed.HasField('action'):
-        return {'function_unrepresentable': executed.unrepresentable}
-    call, why = actions.label_function(functions, executed.action)
-    if call is None:
-        return {'function_unrepresentable': why}
-    return {'function': {'id': call.function, 'name': functions[call.function].name,
-                         'arguments': [list(argument) if isinstance(argument, tuple)
-                                       else argument for argument in call.arguments]}}
-
-
-
+def label_features(functions: actions.Functions, executed: list[Any],
+                   observation: Any) -> list[dict[str, Any]]:
+    """Each of one sample's labels as its feature-layer function, or why it
+    has none, read against `observation`, the one the sample pairs them with
+    (`actions.label_functions`)."""
+    known = [entry for entry in executed if entry.HasField('action')]
+    mapped = iter(actions.label_functions(
+        functions, [entry.action for entry in known],
+        actions.LoweringContext.from_observation(observation)))
+    results = []
+    for entry in executed:
+        if not entry.HasField('action'):
+            results.append({'function_unrepresentable': entry.unrepresentable})
+            continue
+        result = next(mapped)
+        if result.merged:
+            results.append({'function_merged': 'the next label\'s call includes this action'})
+        elif result.call is None:
+            results.append({'function_unrepresentable': result.reason})
+        else:
+            call = result.call
+            results.append({'function': {
+                'id': call.function, 'name': functions[call.function].name,
+                'arguments': [list(argument) if isinstance(argument, tuple) else argument
+                              for argument in call.arguments]}})
+    return results
 
 
 def convert(controller: remote_controller.RemoteController, replay: bytes,
@@ -69,8 +81,9 @@ def convert(controller: remote_controller.RemoteController, replay: bytes,
     features = Features(controller.data(unit_types=True), controller.game_info().start_raw,
                         player_id)
     observation = controller.observe()
-    execution_samples: dict[int, list[dict[str, Any]]] = {}
-    decision_samples: dict[int, list[dict[str, Any]]] = {}
+    # Each label with the action it came from, for the feature functions.
+    execution_samples: dict[int, list[tuple[dict[str, Any], Any]]] = {}
+    decision_samples: dict[int, list[tuple[dict[str, Any], Any]]] = {}
     first_frame = observation.observation.game_loop
     while observation.end_reason == pb.END_REASON_UNSPECIFIED:
         frame = observation.observation.game_loop
@@ -80,7 +93,7 @@ def convert(controller: remote_controller.RemoteController, replay: bytes,
         controller.step(1)
         following = controller.observe()
         for executed in following.actions:
-            label = _label(executed, functions)
+            label = (_label(executed), executed)
             if executed.HasField('decided_game_loop'):
                 decision_samples.setdefault(executed.decided_game_loop, []).append(label)
             else:
@@ -120,7 +133,15 @@ def convert(controller: remote_controller.RemoteController, replay: bytes,
                                in features.transform_obs(observation).items()
                                if not name.startswith('_')}
                 while index < len(entries) and entries[index][0] == frame:
-                    _, alignment, labels = entries[index]
+                    _, alignment, pairs = entries[index]
+                    labels = [label for label, _ in pairs]
+                    if functions is not None:
+                        # Read against the observation the sample pairs them
+                        # with: a decision frame's is the one decided on.
+                        for label, extra in zip(labels, label_features(
+                                functions, [executed for _, executed in pairs],
+                                observation.observation)):
+                            label.update(extra)
                     samples.write(json.dumps({
                         'game_loop': frame,
                         'player_id': player_id,

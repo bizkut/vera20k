@@ -30,7 +30,7 @@ what it needs from the last observation (`LoweringContext`).
 """
 from __future__ import annotations
 
-from typing import Any, Iterable, Iterator, Mapping, NamedTuple, Sequence
+from typing import Any, Callable, Iterable, Iterator, Mapping, NamedTuple, Sequence
 
 from vera20k_api import raw_pb2
 
@@ -408,48 +408,6 @@ def match_feature_functions(data: raw_pb2.ResponseData, game_info: Any,
         screen=screen, minimap=minimap)
 
 
-# A replay label's command as a feature function: an order the player's
-# units or house took, without a target, is its `_quick` function (the
-# label's units the selection); a targeted one needs a screen point, which
-# needs the player's camera, and a replay records none.
-_QUICK_KINDS = ('selection_order', 'house_order', 'launch_now')
-
-
-def label_function(functions: Functions, action: raw_pb2.Action) -> tuple[FunctionCall | None, str]:
-    """A replay label's `action` (`ExecutedAction.action`) as a call of
-    `functions`, or None and why it is not one."""
-    which = action.WhichOneof('action')
-    if which == 'cheer':
-        return functions.cheer(), ''
-    if which == 'diplomacy':
-        player_id = int(action.diplomacy.player_id)
-        if player_id >= functions.argument_sizes[PLAYER_ID]:
-            return None, f'Diplomacy: house {player_id} is past the table\'s {PLAYER_ID} size'
-        return functions.diplomacy(player_id), ''
-    if which != 'order':
-        return None, f'{which}: no feature function sends it'
-    order = action.order
-    value = order.WhichOneof('value')
-    forms = [function for function in functions
-             if function.kind in _QUICK_KINDS + ('unit_command', 'place', 'launch')
-             and function.command == order.command
-             and function.type == (order.type if value == 'type' else '')
-             and function.factory_kind == (order.factory_kind if value == 'factory_kind' else 0)]
-    if not forms:
-        return None, f'row {order.command}: no feature function sends it'
-    # A Super its press fires names its own cell: the press alone sends it.
-    pressed = [function for function in forms if function.kind == 'launch_now']
-    if pressed:
-        return pressed[0](), ''
-    if order.WhichOneof('target') is None:
-        quick = [function for function in forms if function.kind in _QUICK_KINDS]
-        if quick:
-            return quick[0](), ''
-        return None, f'{forms[0].name}: the row needs a target'
-    return None, (f'{forms[0].name}: its target needs a screen point, and a replay records no '
-                  'camera')
-
-
 class LoweringContext(NamedTuple):
     """What lowering reads from the seat's last observation: its camera
     revision, its selection (`ObservationUI.selection`), its sidebar strips
@@ -478,6 +436,13 @@ class LoweringContext(NamedTuple):
             for index, cameo in enumerate(cameos):
                 if cameo.type == type_name and bool(cameo.superweapon) == superweapon:
                     return tab, index
+        return None
+
+    def cameo_at(self, tab: int, index: int) -> Any | None:
+        """The cameo at `index` of the `tab` strip (`SidebarTab`), or None."""
+        for strip_tab, cameos in self.strips:
+            if strip_tab == tab and 0 <= index < len(cameos):
+                return cameos[index]
         return None
 
 
@@ -708,3 +673,293 @@ def to_actions(functions: Functions, call: FunctionCall,
             batch.append(action(spatial, place_building=raw_pb2.ActionPlaceBuilding(point=point)))
         return batch
     raise ValueError(f'{function.name}: unknown lowering {kind!r}')
+
+
+# --- Labels back to functions ----------------------------------------------
+
+class LabelFunction(NamedTuple):
+    """A replay label's action as a feature-layer call: `call`, or None and
+    `reason`; `merged` marks a cameo press (or the right click before it)
+    that the next label's `Place_`/`Launch_` call already covers."""
+    call: FunctionCall | None
+    reason: str = ''
+    merged: bool = False
+
+
+def _unpoint(point: raw_pb2.SpatialPoint) -> tuple[int, int]:
+    return int(point.x), int(point.y)
+
+
+def _unenum(table: Sequence[Any], value: Any) -> int | None:
+    return table.index(value) if value in table else None
+
+
+def _general_by(functions: Functions, kind: str, value: int) -> FeatureFunction | None:
+    return next((function for function in functions
+                 if function.kind == kind and function.value == value), None)
+
+
+def _order_forms(functions: Functions, command: int, type_name: str = '',
+                 factory_kind: int = 0) -> list[FeatureFunction]:
+    return [function for function in functions
+            if function.command == command and function.type == type_name
+            and function.factory_kind == factory_kind
+            and function.kind in ('selection_order', 'house_order', 'launch_now',
+                                  'unit_command', 'place', 'launch')]
+
+
+def _no(reason: str) -> LabelFunction:
+    return LabelFunction(None, reason)
+
+
+def _call(function: FeatureFunction | None, *arguments: Any, why: str = '') -> LabelFunction:
+    return LabelFunction(function(*arguments)) if function is not None else _no(why)
+
+
+def _inverse_camera_move(functions: Functions, move: Any, context: Any) -> LabelFunction:
+    if move.HasField('screen_point'):
+        return LabelFunction(functions.move_camera_screen(_unpoint(move.screen_point)))
+    if move.HasField('minimap_point'):
+        return LabelFunction(functions.move_camera(_unpoint(move.minimap_point)))
+    return _no('camera_move: a world centre, not a screen or minimap point')
+
+
+def _inverse_select_point(functions: Functions, select: Any, context: Any) -> LabelFunction:
+    act = _unenum(_SELECT_POINT_MODES, select.mode)
+    return _call(functions.select_point if act is not None else None, act, _unpoint(select.point),
+                 why=f'select_point: mode {select.mode} has no select_point_act')
+
+
+def _inverse_select_rect(functions: Functions, select: Any, context: Any) -> LabelFunction:
+    if len(select.rects) != 1:
+        return _no(f'select_rect: {len(select.rects)} rectangles, select_rect takes one')
+    rect = select.rects[0]
+    return LabelFunction(functions.select_rect(int(select.add), _unpoint(rect.p0),
+                                               _unpoint(rect.p1)))
+
+
+def _inverse_selection(functions: Functions, selection: Any, context: Any) -> LabelFunction:
+    act = _unenum(_CONTROL_GROUP_KINDS, selection.kind)
+    if act is not None:
+        return LabelFunction(functions.select_control_group(act, int(selection.group)))
+    return _call(_general_by(functions, 'selection', selection.kind),
+                 why='selection: selecting by tags; the screen selects by point or rectangle')
+
+
+def _inverse_spatial_order(functions: Functions, order: Any, context: Any) -> LabelFunction:
+    if order.on_minimap:
+        return _no('spatial_order: the minimap form (a later chain)')
+    held = order.modifiers
+    if held.ctrl or held.shift or held.alt:
+        return _no('spatial_order: held modifiers, which Smart_screen does not take')
+    return LabelFunction(functions.Smart_screen(_unpoint(order.point)))
+
+
+def _inverse_formation_line(functions: Functions, line: Any, context: Any) -> LabelFunction:
+    if len(line.path) != 2:
+        return _no(f'formation_line: a path of {len(line.path)} points, formation_line takes two')
+    return LabelFunction(functions.formation_line(int(line.block), _unpoint(line.path[0]),
+                                                  _unpoint(line.path[1])))
+
+
+def _inverse_sidebar_tab(functions: Functions, tab: Any, context: Any) -> LabelFunction:
+    index = _unenum(_TABS, tab.tab)
+    return _call(functions.sidebar_tab if index is not None else None, index,
+                 why=f'sidebar_tab: tab {tab.tab} has no strip')
+
+
+def _inverse_sidebar_scroll(functions: Functions, scroll: Any, context: Any) -> LabelFunction:
+    direction = {-1: 0, 1: 1}.get(int(scroll.rows))
+    return _call(functions.sidebar_scroll if direction is not None else None, direction,
+                 why=f'sidebar_scroll: {scroll.rows} rows, sidebar_scroll moves one')
+
+
+def _inverse_cameo_click(functions: Functions, click: Any, context: Any) -> LabelFunction:
+    tab = _unenum(_TABS, click.tab)
+    if tab is None:
+        return _no(f'cameo_click: tab {click.tab} has no strip')
+    if click.index >= functions.argument_sizes[CAMEO_ID]:
+        return _no(f'cameo_click: cameo {click.index} is past the table\'s {CAMEO_ID} size')
+    if click.button == raw_pb2.CAMEO_BUTTON_LEFT and context is not None:
+        # A press on a Super its press fires is that launch.
+        cameo = context.cameo_at(click.tab, click.index)
+        if cameo is not None and cameo.superweapon:
+            pressed = [function for function in _order_forms(functions, _ROW_LAUNCH, cameo.type)
+                       if function.kind == 'launch_now']
+            if pressed:
+                return LabelFunction(pressed[0]())
+    function = _general_by(functions, 'cameo', click.button)
+    return _call(function, tab, int(click.index),
+                 why=f'cameo_click: button {click.button} is neither press')
+
+
+def _inverse_mode(functions: Functions, mode: Any, context: Any) -> LabelFunction:
+    return LabelFunction(functions.toggle_mode(int(mode.mode) - 1)) if mode.mode else \
+        _no('mode: no mode named')
+
+
+def _inverse_camera(functions: Functions, camera: Any, context: Any) -> LabelFunction:
+    if camera.kind == raw_pb2.ActionCamera.KIND_SCROLL:
+        steps = (int(camera.dx) // CAMERA_SCROLL_PIXELS, int(camera.dy) // CAMERA_SCROLL_PIXELS)
+        direction = _unenum(_SCROLLS, steps) if (
+            abs(int(camera.dx)) + abs(int(camera.dy)) == CAMERA_SCROLL_PIXELS) else None
+        return _call(functions.camera_scroll if direction is not None else None, direction,
+                     why=f'camera: a scroll of ({camera.dx}, {camera.dy}); camera_scroll moves '
+                         f'{CAMERA_SCROLL_PIXELS} pixels along one axis')
+    function = _general_by(functions, 'camera_key', camera.kind)
+    if function is None:
+        return _no(f'camera: kind {camera.kind} has no function')
+    return LabelFunction(function(int(camera.slot)) if function.args else function())
+
+
+def _inverse_ui_mode(functions: Functions, mode: Any, context: Any) -> LabelFunction:
+    return _call(_general_by(functions, 'ui_mode', mode.mode), int(mode.on),
+                 why=f'ui_mode: mode {mode.mode} has no function')
+
+
+def _inverse_diplomacy(functions: Functions, diplomacy: Any, context: Any) -> LabelFunction:
+    player_id = int(diplomacy.player_id)
+    if player_id >= functions.argument_sizes[PLAYER_ID]:
+        return _no(f'diplomacy: house {player_id} is past the table\'s {PLAYER_ID} size')
+    return LabelFunction(functions.diplomacy(player_id))
+
+
+def _inverse_unit_command(functions: Functions, command: Any, context: Any) -> LabelFunction:
+    if command.on_minimap:
+        return _no('unit_command: the minimap form (a later chain)')
+    screen = [function for function in _order_forms(functions, command.command)
+              if function.kind == 'unit_command']
+    return _call(screen[0] if screen else None, _unpoint(command.point),
+                 why=f'unit_command: row {command.command} has no _screen function')
+
+
+def _inverse_order(functions: Functions, order: Any, context: Any) -> LabelFunction:
+    value = order.WhichOneof('value')
+    forms = _order_forms(functions, order.command, order.type if value == 'type' else '',
+                         order.factory_kind if value == 'factory_kind' else 0)
+    if not forms:
+        return _no(f'order: row {order.command} has no feature function')
+    # A Super its press fires names its own cell: the press alone sends it.
+    pressed = [function for function in forms if function.kind == 'launch_now']
+    if pressed:
+        return LabelFunction(pressed[0]())
+    if order.WhichOneof('target') is None:
+        quick = [function for function in forms
+                 if function.kind in ('selection_order', 'house_order')]
+        return _call(quick[0] if quick else None, why=f'{forms[0].name}: the row needs a target')
+    return _no(f'{forms[0].name}: a raw order names a cell or unit; its screen point needs the '
+               'camera, which a replay records none of')
+
+
+def _inverse_release(kind: str) -> Callable[[Functions, Any, Any], LabelFunction]:
+    """`place_building` / `super_weapon_target` alone: the release of the
+    pointer the observation shows armed (a press in the same batch is
+    merged by `label_functions`)."""
+    superweapon = kind == 'launch'
+
+    def inverse(functions: Functions, release: Any, context: Any) -> LabelFunction:
+        armed = (context.super_weapon_type if superweapon else context.placement_type) \
+            if context is not None else ''
+        return _release(functions, kind, armed, release.point)
+    return inverse
+
+
+def _release(functions: Functions, kind: str, armed: str, point: Any) -> LabelFunction:
+    if not armed:
+        return _no(f'{kind}: no armed type is known (no press in its batch, none armed)')
+    forms = [function for function in _order_forms(
+        functions, _ROW_LAUNCH if kind == 'launch' else _ROW_PLACE, armed)
+        if function.kind == kind]
+    return _call(forms[0] if forms else None, _unpoint(point),
+                 why=f'{kind}: {armed} has no {kind} function')
+
+
+def _fixed(name: str) -> Callable[[Functions, Any, Any], LabelFunction]:
+    return lambda functions, message, context: LabelFunction(functions[name]())
+
+
+def _none(reason: str) -> Callable[[Functions, Any, Any], LabelFunction]:
+    return lambda functions, message, context: _no(reason)
+
+
+# The inverse of `to_actions`, by `Action` kind: what call a label's action
+# is. One entry per wire kind; the composite placement and launch are
+# merged across labels by `label_functions`.
+INVERSE: dict[str, Callable[[Functions, Any, Any], LabelFunction]] = {
+    'order': _inverse_order,
+    'cheer': _fixed('cheer'),
+    'resign': _none('resign: no feature function resigns'),
+    'diplomacy': _inverse_diplomacy,
+    'chat': _none('chat: messages are not feature functions'),
+    'smart': _none('smart: the raw Smart order names a cell or unit; Smart_screen is the '
+                   'screen form'),
+    'selection': _inverse_selection,
+    'plan': _none('plan: Planning Mode nodes have no feature function (toggle_mode enters it)'),
+    'mode': _inverse_mode,
+    'sidebar_tab': _inverse_sidebar_tab,
+    'sidebar_scroll': _inverse_sidebar_scroll,
+    'cameo_click': _inverse_cameo_click,
+    'camera_move': _inverse_camera_move,
+    'camera': _inverse_camera,
+    'ui_mode': _inverse_ui_mode,
+    'taunt': _none('taunt: messages are not feature functions'),
+    'delete_marked': _fixed('delete_marked'),
+    'fire_tactical_sw': _none('fire_tactical_sw: the Phobos superweapon sidebar has no feature '
+                              'function'),
+    'auto_load': _fixed('auto_load'),
+    'select_point': _inverse_select_point,
+    'select_rect': _inverse_select_rect,
+    'spatial_order': _inverse_spatial_order,
+    'unit_command': _inverse_unit_command,
+    'place_building': _inverse_release('place'),
+    'super_weapon_target': _inverse_release('launch'),
+    'right_click': _fixed('right_click'),
+    'formation_line': _inverse_formation_line,
+}
+
+
+def label_functions(functions: Functions, labels: Sequence[raw_pb2.Action],
+                    context: LoweringContext | None = None) -> list[LabelFunction]:
+    """Each of one frame's label actions (`ExecutedAction.action`, in order)
+    as a call of `functions`, the inverse of `to_actions`: `context` is the
+    observation the actions were decided on (its strips name a pressed
+    cameo's type, its targeting the armed pointer). A cameo press followed in
+    its batch (the next `action_id`) by the release is one `Place_`/`Launch_`
+    call, given to the release, with the press (and a right click just
+    before it) `merged`; without the press's type, each stays its own."""
+    results = []
+    for action in labels:
+        which = action.WhichOneof('action')
+        if which is None:
+            results.append(_no('no action'))
+            continue
+        results.append(INVERSE[which](functions, getattr(action, which), context))
+    by_id: dict[int, list[int]] = {}
+    for index, action in enumerate(labels):
+        if action.action_id:
+            by_id.setdefault(int(action.action_id), []).append(index)
+    for index, action in enumerate(labels):
+        which = action.WhichOneof('action')
+        if which not in ('place_building', 'super_weapon_target') or context is None \
+                or not action.action_id:
+            continue
+        kind = 'launch' if which == 'super_weapon_target' else 'place'
+        presses = [i for i in by_id.get(int(action.action_id) - 1, ())
+                   if labels[i].WhichOneof('action') == 'cameo_click'
+                   and labels[i].cameo_click.button == raw_pb2.CAMEO_BUTTON_LEFT]
+        if not presses:
+            continue
+        click = labels[presses[0]].cameo_click
+        cameo = context.cameo_at(click.tab, click.index)
+        if cameo is None or bool(cameo.superweapon) != (kind == 'launch'):
+            continue
+        merged = _release(functions, kind, cameo.type, getattr(action, which).point)
+        if merged.call is None:
+            continue
+        for i in by_id[int(action.action_id)]:
+            results[i] = merged
+        dropped = list(presses) + [i for i in by_id.get(int(action.action_id) - 2, ())
+                                   if labels[i].WhichOneof('action') == 'right_click']
+        for i in dropped:
+            results[i] = LabelFunction(None, '', merged=True)
+    return results

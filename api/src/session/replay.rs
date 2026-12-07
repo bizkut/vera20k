@@ -122,6 +122,10 @@ pub(super) struct Playback {
     /// one lent to played frames, whatever house is observed now.
     pub(super) recording_house: InternedId,
     pub(super) recording_player_id: u32,
+    /// The recording seat's sidebar strip, reconciled each played frame as
+    /// the live seat's was: the one owner the played frames lend and the
+    /// recording house's observations show (protocol 0.27).
+    pub(super) sidebar: vera20k_core::sim::seat_sidebar::SeatSidebar,
     /// Labels read from commands already admitted, waiting for the frame
     /// they execute.
     pending: Vec<proto::ExecutedAction>,
@@ -654,6 +658,7 @@ impl Session {
                 observed,
                 recording_house: house,
                 recording_player_id: seat_index as u32,
+                sidebar: Default::default(),
                 pending: Vec::new(),
                 camera: Default::default(),
             }),
@@ -692,14 +697,25 @@ impl Session {
                 // own PLACE records come from the recording, and the cursor
                 // drops the ones it issues again (`take_due_replay_commands`).
                 // Another observed house has no strip.
-                let sim = game.scenario.sim();
                 // The lent strip is the recording seat's, not the observed
                 // house's: switching the observed house must not change what
-                // the played frames simulate.
-                let seat_house = game.playback.as_ref().expect("a replay").recording_house;
-                let strip = (sim.session().current_house() == Some(seat_house))
-                    .then(|| sim.production().factories().strip_visits(seat_house))
-                    .unwrap_or_default();
+                // the played frames simulate. It is reconciled with this
+                // frame's House facts as the live seat's strip was.
+                let playback = game.playback.as_mut().expect("a replay");
+                let seat_house = playback.recording_house;
+                let sim = game.scenario.sim();
+                let strip = if sim.session().current_house() == Some(seat_house) {
+                    playback.sidebar.reconcile_from_sim(
+                        sim,
+                        &game.scenario.runtime.resources.rules,
+                        game.csf.as_ref(),
+                        seat_house,
+                        vera20k_core::sim::seat_sidebar::DEFAULT_VISIBLE_ROWS,
+                    );
+                    super::strip_visits(sim, &playback.sidebar, seat_house)
+                } else {
+                    Vec::new()
+                };
                 let mut clear_request = |_: vera20k_core::sim::intern::InternedId| {};
                 let mut effects = FrameEffects::default()
                     .with_production_strip(&strip)
@@ -721,8 +737,19 @@ impl Session {
                     }
                 };
                 let reached = game.game_loop();
-                // The labels whose commands executed by this frame.
                 let playback = game.playback.as_mut().expect("a replay");
+                // The recording seat's strip follows the frame's House and
+                // Sidebar facts, as the live seat's did (`keep_seat_frame`);
+                // its pointer is not replayed.
+                let ares = game.scenario.runtime.resources.rules.ares();
+                for fact in &output.lifecycle_outputs {
+                    let _ = playback.sidebar.apply_lifecycle_output(
+                        fact,
+                        Some(playback.recording_house),
+                        ares,
+                    );
+                }
+                // The labels whose commands executed by this frame.
                 if let Some(player_id) = playback.observed
                     && let Some(labels) = playback.tracked_labels.get(&(player_id, reached))
                 {

@@ -3679,11 +3679,28 @@ impl Game {
         };
         raw_data.events = delivery.events;
         raw_data.alerts = delivery.alerts;
-        let mut ui = if self.playback.is_none() {
-            view.and_then(|index| self.seats.get(index))
-                .and_then(|seat| sidebar_ui(&self.scenario, seat))
-        } else {
-            None
+        let mut ui = match &self.playback {
+            None => view
+                .and_then(|index| self.seats.get(index))
+                .and_then(|seat| sidebar_ui(&self.scenario, seat)),
+            // A replay shows the recording house's own strip to its own
+            // view alone, as its interface track is its own (protocol
+            // 0.27); its pointer is not replayed, so no targeting panel.
+            Some(playback) => match reader {
+                Reader::Seat(player_id) if player_id == playback.recording_player_id => {
+                    sidebar_panel(
+                        &self.scenario,
+                        &playback.sidebar,
+                        playback.recording_house,
+                        &Default::default(),
+                    )
+                    .map(|sidebar| proto::ObservationUi {
+                        sidebar: Some(sidebar),
+                        ..Default::default()
+                    })
+                }
+                _ => None,
+            },
         };
         // A live seat's selection panel: its members in selection order,
         // gated as the raw units it reads (protocol 0.26). A whole-map
@@ -4001,11 +4018,18 @@ fn seat_strip_visits(
     sim: &vera20k_core::sim::world::Simulation,
     seat: &Seat,
 ) -> Vec<vera20k_core::sim::production::ProductionFactoryVisit> {
-    let mut visits = seat
-        .book
-        .sidebar
-        .production_factory_visits(sim, Some(seat.house));
-    for visit in sim.production().factories().strip_visits(seat.house) {
+    strip_visits(sim, &seat.book.sidebar, seat.house)
+}
+
+/// The factory visits `house`'s strip `sidebar` lends a frame: its cameo
+/// order first, then any factory the strip does not hold.
+pub(super) fn strip_visits(
+    sim: &vera20k_core::sim::world::Simulation,
+    sidebar: &vera20k_core::sim::seat_sidebar::SeatSidebar,
+    house: InternedId,
+) -> Vec<vera20k_core::sim::production::ProductionFactoryVisit> {
+    let mut visits = sidebar.production_factory_visits(sim, Some(house));
+    for visit in sim.production().factories().strip_visits(house) {
         if !visits.iter().any(|found| {
             found.type_id == visit.type_id
                 && found.category == visit.category
@@ -4032,14 +4056,48 @@ pub(crate) fn sidebar_tab_proto(
 /// The seat's sidebar panel (RFC 0002 section 12) from its own retained
 /// strip.
 fn sidebar_ui(scenario: &HeadlessScenario, seat: &Seat) -> Option<proto::ObservationUi> {
+    Some(proto::ObservationUi {
+        sidebar: Some(sidebar_panel(
+            scenario,
+            &seat.book.sidebar,
+            seat.house,
+            &seat.book.targeting,
+        )?),
+        targeting: Some(proto::TargetingPanel {
+            placement_type: seat
+                .book
+                .targeting
+                .armed_building_type()
+                .unwrap_or_default()
+                .to_owned(),
+            super_weapon_type: seat
+                .book
+                .targeting
+                .armed_super_weapon_type()
+                .unwrap_or_default()
+                .to_owned(),
+        }),
+        // Filled beside the raw units it is gated by.
+        selection: None,
+    })
+}
+
+/// `house`'s strip `sidebar` as the observation's panel, its cameos armed
+/// as `targeting` arms them.
+fn sidebar_panel(
+    scenario: &HeadlessScenario,
+    sidebar: &vera20k_core::sim::seat_sidebar::SeatSidebar,
+    house: InternedId,
+    targeting: &vera20k_core::sim::seat_targeting::SeatTargeting,
+) -> Option<proto::SidebarPanel> {
     let sim = scenario.sim();
     let rules = &scenario.runtime.resources.rules;
-    let observed = seat.book.sidebar.observe(
+    let observed = sidebar.observe(
         sim,
         rules,
-        seat.house,
+        house,
         vera20k_core::sim::seat_sidebar::DEFAULT_VISIBLE_ROWS,
-        &seat.book.targeting,
+        targeting,
     )?;
     let active = observed.active_tab.tab_index();
     let strips = observed
@@ -4069,29 +4127,11 @@ fn sidebar_ui(scenario: &HeadlessScenario, seat: &Seat) -> Option<proto::Observa
                 .collect(),
         })
         .collect();
-    Some(proto::ObservationUi {
-        sidebar: Some(proto::SidebarPanel {
-            active_tab: sidebar_tab_proto(observed.active_tab) as i32,
-            scroll_row: observed.scroll_rows[active] as u32,
-            max_scroll_rows: observed.max_scroll_rows[active] as u32,
-            strips,
-        }),
-        targeting: Some(proto::TargetingPanel {
-            placement_type: seat
-                .book
-                .targeting
-                .armed_building_type()
-                .unwrap_or_default()
-                .to_owned(),
-            super_weapon_type: seat
-                .book
-                .targeting
-                .armed_super_weapon_type()
-                .unwrap_or_default()
-                .to_owned(),
-        }),
-        // Filled beside the raw units it is gated by.
-        selection: None,
+    Some(proto::SidebarPanel {
+        active_tab: sidebar_tab_proto(observed.active_tab) as i32,
+        scroll_row: observed.scroll_rows[active] as u32,
+        max_scroll_rows: observed.max_scroll_rows[active] as u32,
+        strips,
     })
 }
 
@@ -6629,6 +6669,67 @@ mod tests {
                     .expect("the replay verifies");
             assert_eq!(verified.final_tick, saved.game_loop);
             assert!(verified.checked_hashes > 0);
+        });
+    }
+
+    /// A replay observed as its recording house shows that seat's own strip,
+    /// the one the played frames lend, cameo for cameo as the live seat saw
+    /// it; another house and the whole map get no panel (protocol 0.27).
+    #[test]
+    #[ignore = "requires the retail install: plays the first frames of a stock map"]
+    fn a_replay_shows_the_recording_seat_its_own_strip_and_no_one_else() {
+        fn strips(observation: &proto::ResponseObservation) -> Option<Vec<(i32, Vec<String>)>> {
+            let ui = observation.observation.as_ref()?.ui.as_ref()?;
+            Some(
+                ui.sidebar
+                    .as_ref()?
+                    .strips
+                    .iter()
+                    .map(|strip| {
+                        let types = strip.cameos.iter().map(|c| c.r#type.clone()).collect();
+                        (strip.tab, types)
+                    })
+                    .collect(),
+            )
+        }
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            let seat = start(&mut session, 9);
+            step(&mut session, 10);
+            let mcv = mcv(&mut session);
+            deploy(&mut session, mcv);
+            step(&mut session, 300);
+            let live = strips(&observe(&mut session)).expect("the live seat's strip");
+            assert!(live.iter().any(|(_, types)| !types.is_empty()));
+            let saved = save_replay(&mut session, true);
+            send(
+                &mut session,
+                true,
+                request::Request::LeaveGame(proto::RequestLeaveGame {}),
+            );
+            let other = 1 - seat;
+            for observed in [Some(seat), Some(other), None] {
+                start_replay(&mut session, saved.data.clone(), observed);
+                step(&mut session, 310);
+                let shown = strips(&observe(&mut session));
+                if observed == Some(seat) {
+                    assert_eq!(
+                        shown.as_ref(),
+                        Some(&live),
+                        "the recording seat's own strip"
+                    );
+                } else {
+                    assert_eq!(
+                        shown, None,
+                        "{observed:?} holds no strip of the recording seat"
+                    );
+                }
+                send(
+                    &mut session,
+                    true,
+                    request::Request::LeaveGame(proto::RequestLeaveGame {}),
+                );
+            }
         });
     }
 

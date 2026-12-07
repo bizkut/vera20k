@@ -1,7 +1,7 @@
 # Machine API protocol
 
 How a program plays VERA20k without the window: the wire, the roles, the match's statuses and
-every request of protocol version 0.26. The design and its later phases are
+every request of protocol version 0.27. The design and its later phases are
 [RFC 0002](../rfcs/0002-machine-api-and-rl-environment.md); the messages are
 [`api/proto/vera20k_api/api.proto`](../../api/proto/vera20k_api/api.proto) and
 [`raw.proto`](../../api/proto/vera20k_api/raw.proto), whose comments describe each field. A
@@ -302,7 +302,7 @@ know. A value the seat may not read is absent, never guessed.
 | `raw_data.snapshots` | Under Fog of War, the buildings the seat remembers |
 | `raw_data.effects`, `projectiles` | Area effects the screen shows; projectiles in sight on request |
 | `raw_data.events`, `alerts`, `actions`, `action_errors` | The seat's reports, below |
-| `ui` | The seat's panels: its sidebar strips (`sidebar`), its armed pointer (`targeting`) and its selection in selection order (`selection`, 0.26: gated as `raw_data.units`, so a member the seat cannot read is left out) |
+| `ui` | The seat's panels: its sidebar strips (`sidebar`), its armed pointer (`targeting`) and its selection in selection order (`selection`, 0.26: gated as `raw_data.units`, so a member the seat cannot read is left out). A replay observed as its recording house shows that seat's strip alone (0.27) |
 | `abilities` | What the seat's selection can do now: the union of the selected units' `abilities` answers |
 
 `disable_fog` reads the whole map as a spectator instead, in a match created with
@@ -948,7 +948,12 @@ recording (E12) is not built.
 
 Field numbers and enum values never change meaning. A later version adds fields, enum values and
 request kinds; the numbers of the kinds the RFC plans are reserved in `Request` and `Response`
-now. A server answers a kind it does not know with `Response.error`. Version 0.26 adds
+now. A server answers a kind it does not know with `Response.error`. Version 0.27 shows a
+replay observed as its recording house that seat's own sidebar strip (`ui.sidebar`): the strip
+the played frames lend, reconciled and following each played frame's House and Sidebar facts as
+the live seat's did, so a cameo's index is the one the player pressed. It is the seat's own
+interface, private as its interface track: another house, the whole map and observers get no
+`ui`, and since the seat's pointer is not replayed there is no `targeting` panel. Version 0.26 adds
 `ObservationUI.selection` (`SelectionPanel`): a live seat's selection in selection order, gated
 as its raw units (a whole-map read, an observer and a replay have none); `pyvera`'s feature-layer
 functions read it to give a `_quick` order to the selection. `SuperWeaponData.fires_on_press`

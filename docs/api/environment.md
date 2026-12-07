@@ -196,7 +196,7 @@ fast on the CPU; measure.
 | `pyvera.bin.valid_actions` | The action spec for a map and window, with the flattened action count; `--action-space features` counts `FUNCTIONS` over their arguments' sizes |
 | `pyvera.bin.map_list`, `installed_maps` | The registry's maps; the installation's maps |
 | `pyvera.bin.replay_info` | What a replay holds: map, seed, players, results, length, the build that recorded it |
-| `pyvera.bin.replay_actions` | Replays converted to raw samples: one JSON-lines file per replay and human player. Tracked labels contain the original action and decision frame; labels without one use execution-frame alignment ([replays](protocol.md#replays)). `--action-space features` names each label's feature function (`function`), or why it has none (`function_unrepresentable`: a targeted order needs a screen point, and a replay records no camera) |
+| `pyvera.bin.replay_actions` | Replays converted to raw samples: one JSON-lines file per replay and human player. Tracked labels contain the original action and decision frame; labels without one use execution-frame alignment ([replays](protocol.md#replays)). `--action-space features` names each label's feature function (`function`, `actions.label_functions`, the inverse of the lowering, read against the sample's observation), or why it has none (`function_unrepresentable`: a raw order with a cell or unit target, chat, resign, Planning Mode nodes, minimap forms); a placement's or launch's cameo press is `function_merged` into the release's `Place_`/`Launch_` call, its type from the recording seat's strip |
 
 `RemoteController.save_replay`, `replay_info` and `start_replay` are the [replay
 requests](protocol.md#replays): a match's replay is the game's own, and a replay plays back as

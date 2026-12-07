@@ -248,16 +248,16 @@ def test_the_match_sizes_the_house_and_cameo_arguments():
     assert actions.argument_sizes((8, 8), (8, 8), table.argument_sizes)[actions.PLAYER_ID] == (34,)
 
 
-def test_a_replay_label_names_its_feature_function_or_why_not():
+def test_a_raw_order_label_names_its_feature_function_or_why_not():
     table = functions()
 
     def order(command: int, **fields) -> raw_pb2.Action:
         return raw_pb2.Action(order=raw_pb2.ActionRawOrder(command=command, **fields))
 
     def name(action: raw_pb2.Action) -> str:
-        call, why = actions.label_function(table, action)
-        assert (call is None) == bool(why)
-        return table[call.function].name if call else why
+        [read] = actions.label_functions(table, [action])
+        assert (read.call is None) == bool(read.reason)
+        return table[read.call.function].name if read.call else read.reason
 
     assert name(order(2, unit_tags=[5])) == 'Stop_quick'
     # Guard without a target is its quick form.
@@ -267,9 +267,9 @@ def test_a_replay_label_names_its_feature_function_or_why_not():
     assert name(order(19, type='ShieldSpecial', cell=raw_pb2.CellPoint(x=3, y=4))) == \
         'Launch_ShieldSpecial_quick'
     assert name(raw_pb2.Action(cheer=raw_pb2.ActionCheer())) == 'cheer'
-    call, _ = actions.label_function(
-        table, raw_pb2.Action(diplomacy=raw_pb2.ActionDiplomacy(player_id=3)))
-    assert call.arguments == [3]
+    [read] = actions.label_functions(
+        table, [raw_pb2.Action(diplomacy=raw_pb2.ActionDiplomacy(player_id=3))])
+    assert read.call.arguments == [3]
     # A target needs a screen point; a replay records no camera.
     assert 'camera' in name(order(0, unit_tags=[5], cell=raw_pb2.CellPoint(x=3, y=4)))
     assert 'camera' in name(order(12, type='GAPOWR', cell=raw_pb2.CellPoint(x=3, y=4)))
@@ -292,3 +292,56 @@ def test_an_interface_table_sizes_every_argument_and_counts_its_actions():
     assert counts['Move_screen'] == 48 and counts['Stop_quick'] == 1
     with pytest.raises(ValueError):
         functions().sizes()
+
+
+def test_a_label_reads_back_as_the_call_that_lowered_it():
+    # Every lowering, its actions labelled in batch order, reads back as the
+    # call: the inverse of `to_actions` against the same observation.
+    table = functions()
+    strips = ((raw_pb2.SIDEBAR_TAB_BUILDING, (_cameo('GAPILE'), _cameo('GAPOWR', ready=True),
+                                              _cameo('NukeSpecial', superweapon=True),
+                                              _cameo('ShieldSpecial', superweapon=True))),)
+    context = _context(selection=(11, 12), strips=strips)
+    calls = [
+        table.move_camera((9, 10)), table.move_camera_screen((3, 4)),
+        table.select_point(2, (3, 4)), table.select_rect(1, (1, 2), (5, 6)),
+        table.select_control_group(4, 3), table.select_combatants(), table.Smart_screen((7, 8)),
+        table.formation_line(1, (1, 1), (9, 1)), table.sidebar_tab(2), table.sidebar_scroll(1),
+        table.cameo_click(0, 0), table.cameo_cancel(1, 3), table.toggle_mode(4),
+        table.camera_center_view(), table.camera_bookmark_recall(2), table.camera_scroll(2),
+        table.ui_ferry(1), table.right_click(), table.delete_marked(), table.auto_load(),
+        table.cheer(), table.diplomacy(5), table.Move_screen((20, 21)), table.Guard_screen((2, 2)),
+        table.Stop_quick(), table.Guard_quick(), table.Build_E1_quick(), table.Hold_E1_quick(),
+        table.TakeProduct_3_quick(), table.SetOffline_quick(), table.Place_GAPOWR_screen((30, 31)),
+        table.Launch_NukeSpecial_screen((5, 6)), table.Launch_ShieldSpecial_quick(),
+    ]
+    for call in calls:
+        batch = actions.to_actions(table, call, context)
+        for action_id, action in enumerate(batch, start=40):
+            action.action_id = action_id
+        read = actions.label_functions(table, batch, context)
+        assert [entry.call for entry in read if not entry.merged] == [call], table[call.function].name
+    # Another pointer armed: its right click, the press and the release are
+    # one placement.
+    armed = context._replace(super_weapon_type='NukeSpecial')
+    batch = actions.to_actions(table, table.Place_GAPOWR_screen((30, 31)), armed)
+    for action_id, action in enumerate(batch, start=7):
+        action.action_id = action_id
+    read = actions.label_functions(table, batch, armed)
+    assert [entry.merged for entry in read] == [True, True, False]
+    assert read[2].call == table.Place_GAPOWR_screen((30, 31))
+    # Already armed: the release alone is the placement of the armed type.
+    [release] = actions.to_actions(table, table.Place_GAPOWR_screen((4, 5)),
+                                   context._replace(placement_type='GAPOWR'))
+    [read] = actions.label_functions(table, [release], context._replace(placement_type='GAPOWR'))
+    assert read.call == table.Place_GAPOWR_screen((4, 5))
+    # Without the press's type (no strip) the parts stay their own.
+    batch = actions.to_actions(table, table.Place_GAPOWR_screen((30, 31)), context)
+    for action_id, action in enumerate(batch, start=1):
+        action.action_id = action_id
+    press, place = actions.label_functions(table, batch, _context())
+    assert press.call == table.cameo_click(0, 1) and place.call is None
+    assert 'no armed type' in place.reason
+    # A kind no function sends says so.
+    [chat] = actions.label_functions(table, [raw_pb2.Action(chat=raw_pb2.ActionChat())])
+    assert chat.call is None and chat.reason.startswith('chat:')

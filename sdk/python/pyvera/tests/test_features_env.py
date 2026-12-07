@@ -7,6 +7,7 @@ import pytest
 
 from pyvera import run_configs
 from pyvera.agents import random_agent
+from pyvera.bin import replay_actions
 from pyvera.env import run_loop
 from pyvera.env.gym import VeraFeatureGymEnv
 from pyvera.env.vera_env import VeraEnv
@@ -227,3 +228,51 @@ def test_the_feature_gym_env_moves_the_gi_with_masked_multi_discrete_actions(ret
             assert env.observation_space.contains(observation)
     finally:
         env.close()
+
+
+def test_a_feature_sessions_replay_labels_read_back_as_its_functions(retail_config, tmp_path):
+    interface = features.AgentInterfaceFormat(
+        action_space=features.FEATURES, ensure_available_actions=False)
+    with VeraEnv(map_name='CollectOre', random_seed=3, step_mul=16,
+                 agent_interface_format=interface, run_config=retail_config) as env:
+        functions = env.action_spec()[0]
+        env.reset()
+        timestep = env.step([[functions.camera_center_base()]])[0]
+        relative = timestep.observation['feature_screen'][_PLANES['ground_player_relative']]
+        own = _bin(relative, relative == raw_pb2.ALLIANCE_SELF)
+        timestep = env.step([[functions.select_point(0, own), functions.Move_screen((20, 20))]])[0]
+        timestep = env.step([[functions.Build_GAPOWR_quick()]])[0]
+        for _ in range(120):
+            if _available(timestep, functions.Place_GAPOWR_screen):
+                break
+            timestep = env.step([[functions.no_op()]])[0]
+        strips = timestep.observation['_response_observation']().observation.ui.sidebar.strips
+        [cameos] = [strip.cameos for strip in strips if strip.tab == raw_pb2.SIDEBAR_TAB_BUILDING]
+        index = [cameo.type for cameo in cameos].index('GAPOWR')
+        timestep = env.step([[functions.cameo_click(0, index)]])[0]
+        spot = _bin(None, timestep.observation['feature_screen'][_PLANES['placement']] == 1)
+        env.step([[functions.right_click()]])
+        env.step([[functions.Place_GAPOWR_screen(spot)]])
+        env.step([[functions.no_op()]])
+        controller = env._controller
+        replay = controller.save_replay()
+        seat = controller.game_info().player_info
+        controller.leave()
+        [player] = list(controller.start_replay(replay).participant_player_ids)
+        controller.leave()
+        out = tmp_path / 'features.jsonl'
+        replay_actions.convert(controller, replay, player, 16, out, feature_labels=True)
+    del seat
+    import json
+    labels = [label for line in out.read_text().splitlines()
+              for label in json.loads(line)['labels']]
+    named = [label['function']['name'] if 'function' in label else
+             'merged' if 'function_merged' in label else label['function_unrepresentable']
+             for label in labels]
+    # The arming press and its right click are their own functions; the
+    # placement's press is merged into the release, named by its strip.
+    assert named == ['select_point', 'Move_screen', 'Build_GAPOWR_quick', 'cameo_click',
+                     'merged', 'Place_GAPOWR_screen'], named
+    place = labels[-1]['function']
+    assert place['arguments'] == [list(spot)]
+    assert labels[1]['function']['arguments'] == [[20, 20]]

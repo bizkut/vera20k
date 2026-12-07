@@ -2,7 +2,7 @@
 
 | | |
 | --- | --- |
-| RFC version | 0.30.1 |
+| RFC version | 0.30.2 |
 | Status | Draft. Phases 1 to 3 are implemented as protocol 0.3 (one seat against computers, raw interface, the `pyvera` environment and the mini-games: [protocol](../api/protocol.md), [environment](../api/environment.md), [mini-games](../api/mini_games.md)); each phase's residuals are listed below its as-built section ([2](#phase-2-as-built), [3](#phase-3-as-built)). Phase 4's replay, exchange, observers, chat, interface track and mod launches are built ([as built so far](#phase-4-as-built-so-far)); the LAN comparison is recorded below. The phase 0 budget targets remain to be measured when asked for. |
 | Created | 2026-11-30 |
 | APIs | `vera:api@0.16` (preview) |
@@ -2180,7 +2180,7 @@ way, for the raw scripted agent as for a screen one. `select_unit` is dropped (a
 `feature_minimap` (chain 6), `feature_units` (a per-unit screen anchor from the server), the
 Gymnasium feature environment, feature agents and the action-count tool (chain 5b, below).
 
-### Phase 6, chain 5b as built (no protocol change)
+### Phase 6, chain 5b as built (protocol 0.27)
 
 The learner's side of the feature-layer interface, all in `pyvera`:
 
@@ -2201,12 +2201,24 @@ The learner's side of the feature-layer interface, all in `pyvera`:
   as the raw one does.
 - `bin.valid_actions --action-space features`: each function's flattened count, the product of
   its arguments' sizes (`feature_counts`).
-- `bin.replay_actions --action-space features`: each label names its feature function
-  (`actions.label_function`: a target-less order is its `_quick` function, the label's units
-  the selection; a Super its press fires is its `_quick` press; cheer and diplomacy their
-  general functions) or why it has none: a targeted order needs a screen point, which needs the
-  player's camera, and a native replay records none; resign and a row with no function (the
-  wall sale) are marked as such.
+- `bin.replay_actions --action-space features`: each label names its feature function or why
+  it has none, by `actions.label_functions`, the inverse of `to_actions` in one table
+  (`actions.INVERSE`, by `Action` kind) read against the sample's observation. A feature
+  session's tracked labels carry the interface actions themselves: `unit_command` is its
+  `<Row>_screen` at the point, `cameo_click` `cameo_click`/`cameo_cancel` by button (a Super its
+  press fires, its `Launch_<Type>_quick`), the selection, camera, sidebar, mode, key and spatial
+  kinds their general functions; a cameo press followed in its batch by `place_building` or
+  `super_weapon_target` (and a right click just before it) is one `Place_<Type>_screen` /
+  `Launch_<Type>_screen` call on the release, the type read from the recording seat's strip
+  (protocol 0.27), the press `function_merged`; a release alone is the armed type's. A raw
+  order with no target is its `_quick` function (the label's units the selection); a raw order
+  with a cell or unit target, chat, taunt, resign, Planning Mode nodes, a selection by tags,
+  the minimap forms and FireTacticalSW have none, each with its reason.
+- Protocol 0.27: a replay observed as its recording house shows that seat's sidebar strip, the
+  one owner the played frames lend (the replay's own `SeatSidebar`, reconciled before each
+  played frame and following its House and Sidebar facts as `keep_seat_frame` does for a live
+  seat; it was the factories' bare visits before), and no one else's view gets it. The pointer
+  is not replayed, so no targeting panel.
 - `actions.match_feature_functions` builds one match's table (abilities, rules hash,
   superweapons, houses, layer sizes) for `VeraEnv` and the replay tool alike.
 
@@ -2255,6 +2267,7 @@ Residuals: feature labels for targeted orders (a recorded camera, or a minimap f
 
 | Version | Date | Change |
 | --- | --- | --- |
+| 0.30.2 | 2026-12-07 | Phase 6, chain 5b (protocol 0.27): feature-session replay labels read back as their `FUNCTIONS` (`actions.label_functions`, one inverse table), and a replay observed as its recording house shows that seat's own sidebar strip, the one the played frames lend. |
 | 0.30.1 | 2026-12-07 | Phase 6, chain 5b: `VeraFeatureGymEnv` (Dict observation, masked `MultiDiscrete` action), `RandomFeatureAgent` and `MoveToBeaconFeatures`, `valid_actions` and `replay_actions` for the feature-layer `FUNCTIONS`. |
 | 0.30.0 | 2026-12-07 | Phase 6, chain 5a (protocol 0.26): `ObservationUI.selection`; `pyvera`'s feature-layer `FUNCTIONS` (pinned general block, rules-hash-keyed generated block), `feature_screen`, `available_actions` as a projection of the server's answers, and `VeraEnv`'s feature-layer interface. `select_unit` dropped: the game has no multi-select panel. |
 | 0.29.0 | 2026-12-06 | Phase 6, chain 4e (protocol 0.25): VERA's guard zone moved to `sim::seat_guard_zone` for the client and every seat; `spatial_order` is the armed Guard click, `ui_mode.MODE_GUARD_SUPPORT`, `ObservationRaw.guard_zones`; the driver runs per seat for its own house with its own sight as viewer; manual orders end zones at their place in the batch. |
