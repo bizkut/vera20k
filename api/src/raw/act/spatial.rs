@@ -2110,8 +2110,8 @@ mod tests {
     /// `Order` resolves the release as the client does: a ground click moves
     /// the selected MCV and a click on the MCV itself deploys it.
     /// `UnitCommand` sends its row at the pick: Move to the clicked cell, and
-    /// an Attack with no object there is refused. The radar forms wait for
-    /// the radar's object pick.
+    /// an Attack with no object there is refused. The radar form does nothing
+    /// while the seat's radar is offline (`0x006539E6..0x00653A0A`).
     #[test]
     #[ignore = "requires the retail install: set RA2_DIR to the game folder"]
     fn screen_orders_resolve_at_the_seats_pick() {
@@ -2209,16 +2209,17 @@ mod tests {
                 refused[0].code,
                 proto::ActionResultCode::ActionResultInvalidTarget as i32
             );
-            let refused = check(
+            let checked = check(
                 &scenario,
                 &[order(6, at_mcv, true)],
                 &mut selection,
                 &mut camera,
             )
-            .expect_err("the radar order is a later chain");
-            assert_eq!(
-                refused[0].code,
-                proto::ActionResultCode::ActionResultNotSupported as i32
+            .expect("an offline radar's click is admitted");
+            assert!(
+                checked[0].commands.is_empty(),
+                "an offline radar orders nothing: {:?}",
+                checked[0].commands
             );
         });
     }

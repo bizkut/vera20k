@@ -381,3 +381,34 @@ fn special_place_names_the_first_type_of_the_release_action() {
         Some("Storm")
     );
 }
+
+/// A minimap target click launches only a type whose index the radar keeps
+/// and whose release names it: retail's seven kept indices launch their own
+/// type; Iron Curtain and the Genetic Mutator (dropped) and the unlisted
+/// Chronosphere, Chronowarp and Force Shield do not. A stock rule whose kept
+/// index lists another action's type launches the first type of the radar's
+/// action, so its own minimap launch does not exist.
+#[test]
+fn the_radar_launches_a_kept_index_that_names_the_armed_type() {
+    if let Some(battle) = crate::rules::retail_ini_fixture::retail_battle_rules()
+        && !battle.rules.ares_form()
+    {
+        let rules = &battle.rules;
+        let launches: Vec<usize> = (0..rules.super_weapon_order.len())
+            .filter(|&index| radar_launches_super_weapon(rules, index))
+            .collect();
+        assert_eq!(launches, [0, 2, 5, 6, 7, 8, 11]);
+    }
+    let ini = "[SuperWeaponTypes]\n0=Bomb\n1=Storm\n2=Storm2\n\
+        [Bomb]\nType=Nuke\nAction=Nuke\n\
+        [Storm]\nType=LightningStorm\nAction=LightningStorm\n\
+        [Storm2]\nType=LightningStorm\nAction=LightningStorm\n";
+    let rules = RuleSet::from_ini(&crate::rules::ini_parser::IniFile::from_str(ini)).unwrap();
+    assert!(!rules.ares_form());
+    // Index 0's Nuke names Bomb; index 1 is dropped; index 2's
+    // LightningStorm names Storm, the first of its action.
+    assert!(radar_launches_super_weapon(&rules, 0));
+    assert!(!radar_launches_super_weapon(&rules, 1));
+    assert!(!radar_launches_super_weapon(&rules, 2));
+    assert!(!radar_launches_super_weapon(&rules, 3));
+}

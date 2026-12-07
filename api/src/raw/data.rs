@@ -190,6 +190,9 @@ pub(crate) fn data(rules: &RuleSet, request: &proto::RequestData) -> proto::Resp
                         rules,
                         &super_weapon.id,
                     ),
+                    radar_launch: vera20k_core::sim::seat_radar::action::radar_launches_super_weapon(
+                        rules, index,
+                    ),
                 }
             })
             .collect();

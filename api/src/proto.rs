@@ -2358,6 +2358,14 @@ pub struct SuperWeaponData {
     /// picks the cell (`SelectClass::Action 0x006AAF10`, protocol 0.26).
     #[prost(bool, tag = "7")]
     pub fires_on_press: bool,
+    /// A minimap target click launches it (`ActionSuperWeaponTarget
+    /// {on_minimap}`, protocol 0.28): with nothing selected the radar keeps a
+    /// targeting action for it (`RadarClass::Action`'s armed index map
+    /// `0x00653B3A..0x00653C63`, or Ares `10034D00` with a launch cursor that
+    /// has radar frames) and that action's SPECIAL_PLACE (`0x004AC20C`) names
+    /// this type.
+    #[prost(bool, tag = "8")]
+    pub radar_launch: bool,
 }
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct NameTable {

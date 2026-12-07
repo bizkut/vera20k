@@ -249,6 +249,43 @@ pub fn radar_action(
     action
 }
 
+/// Whether a minimap target click with nothing selected launches the
+/// superweapon at `[SuperWeaponTypes]` index `armed` where its targeting
+/// allows the cell: [`radar_action`] keeps an action for it (the index map,
+/// or Ares `10034D00` with a launch cursor that has radar frames) and that
+/// action's SPECIAL_PLACE names this type
+/// ([`crate::sim::seat_targeting::special_place_type`]); a stock radar action
+/// may name the first type of its action instead.
+pub fn radar_launches_super_weapon(rules: &crate::rules::ruleset::RuleSet, armed: usize) -> bool {
+    let Some(section) = rules.super_weapon_order.get(armed) else {
+        return false;
+    };
+    let action = match super_weapon_cursor(rules, section, true) {
+        Some(cursor) => {
+            if rules
+                .ares_mouse_cursors()
+                .get(cursor)
+                .is_none_or(|entry| entry.mini_frame < 0)
+            {
+                return false;
+            }
+            RadarAction::AresSuperWeapon {
+                cursor,
+                launch: true,
+                vanilla: None,
+            }
+        }
+        None => match armed_action(armed) {
+            Armed::Kept(super_weapon) => RadarAction::SuperWeapon(super_weapon),
+            Armed::Dropped | Armed::Unlisted => return false,
+        },
+    };
+    action
+        .place_action()
+        .and_then(|place| crate::sim::seat_targeting::special_place_type(rules, section, place))
+        == Some(section.as_str())
+}
+
 /// `RadarClass_GetMouseAction_AllowMinimap @ 100583F0` (hook `0x653CA6`)
 /// for a What_Action answer: with an override the radar keeps the action
 /// only when its cursor has radar frames (`MiniFrame >= 0`); without one the
@@ -310,9 +347,14 @@ fn ares_super_weapon(
     {
         return Some(None);
     }
-    // An allowed launch whose index-map action is the armed type's own
-    // `Action=` names the armed type through either SPECIAL_PLACE (hook
-    // `0x4AC20C`, `seat_targeting::special_place_type`).
+    // `vanilla`: under `ares_form` SPECIAL_PLACE (hook `0x4AC20C`,
+    // `seat_targeting::special_place_type`) names the armed type both for
+    // `PlaceAction::Ares` and for `PlaceAction::Stock(name)` when the armed
+    // type's own `Action=` is `name`; for any other name it names none. Core
+    // sets `vanilla` only under that condition (an allowed launch whose
+    // index-map action is the armed type's `Action=`), so the client's path
+    // that draws the stock cursor where the Ares one has equal frames
+    // launches the same type as the Ares path.
     let vanilla = vanilla.filter(|stock| {
         allowed
             && rules

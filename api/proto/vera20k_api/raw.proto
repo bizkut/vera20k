@@ -1659,6 +1659,13 @@ message SuperWeaponData {
   // a target click: it has no target `Action=`, or Ares' `SW.UseAITargeting`
   // picks the cell (`SelectClass::Action 0x006AAF10`, protocol 0.26).
   bool fires_on_press = 7;
+  // A minimap target click launches it (`ActionSuperWeaponTarget
+  // {on_minimap}`, protocol 0.28): with nothing selected the radar keeps a
+  // targeting action for it (`RadarClass::Action`'s armed index map
+  // `0x00653B3A..0x00653C63`, or Ares `10034D00` with a launch cursor that
+  // has radar frames) and that action's SPECIAL_PLACE (`0x004AC20C`) names
+  // this type.
+  bool radar_launch = 8;
 }
 
 message NameTable {
