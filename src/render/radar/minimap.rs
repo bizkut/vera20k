@@ -24,7 +24,6 @@
 //! - Reads the objects from the presentation frame (`app::presentation::frame`) and
 //!   the rest of the world from sim/, but NEVER mutates sim state.
 
-use crate::map::entities::EntityCategory;
 use crate::map::houses::HouseColorMap;
 use crate::map::playfield::PlayfieldBounds;
 use crate::map::terrain::TerrainGrid;
@@ -40,8 +39,7 @@ use std::collections::HashMap;
 
 use super::compose::{RadarCompositor, RadarStore, RadarVisibility};
 use super::current_cell::CurrentRadarCellAuthority;
-use crate::sim::seat_radar::events::{RadarEventSource, RadarEvents};
-use crate::sim::seat_radar::geometry::NativeRadarSurfaceGeometry;
+use super::dots::{radar_combat_flash_inverts, radar_entity_owner_color};
 use super::hd::HdRadar;
 use super::helpers::{
     COLOR_SHROUD, MINIMAP_DEPTH, MINIMAP_HEIGHT, MINIMAP_WIDTH, cell_visibility_color, dim_color,
@@ -55,16 +53,13 @@ use super::terrain::NativeRadarTerrainSurface;
 use super::terrain_updates::{
     RadarTerrainBacklog, RadarTerrainUpdateLayers, stage_radar_terrain_dirty_generation,
 };
-#[cfg(test)]
-use super::tracker::RadarTrackerEntry;
-use super::tracker::{
-    RetainedRadarTracker, radar_combat_flash_inverts, radar_entity_owner_color,
-};
 use super::viewport::NativeRadarViewportState;
-use crate::sim::seat_radar::visibility::{
-    RadarObjectUpdate, RadarProjectionFacts, build_radar_object_update,
-    radar_object_update_is_dummy_free, radar_pixel_candidate_eligible,
-};
+use crate::sim::seat_radar::events::{RadarEventSource, RadarEvents};
+use crate::sim::seat_radar::geometry::NativeRadarSurfaceGeometry;
+#[cfg(test)]
+use crate::sim::seat_radar::tracker::RadarTrackerEntry;
+use crate::sim::seat_radar::tracker::{RadarSyncView, RetainedRadarTracker};
+use crate::sim::seat_radar::visibility::{RadarProjectionFacts, radar_pixel_candidate_eligible};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MinimapCellRadarSource {
@@ -98,69 +93,6 @@ fn playfield_authority_needs_reconcile(
     revision: u64,
 ) -> bool {
     installed != Some(PlayfieldAuthorityStamp { bounds, revision })
-}
-
-#[derive(Default)]
-struct RadarProjectionScratch<'a> {
-    cells: Option<crate::map::resolved_terrain::NativeCellQuery<'a>>,
-}
-
-impl Clone for RadarProjectionScratch<'_> {
-    fn clone(&self) -> Self {
-        // map_with clones its seed per worker; a query's Dummy must stay private.
-        Self::default()
-    }
-}
-
-fn prepare_logic_order_updates<'a>(
-    frame: &impl crate::render::snapshot::SnapshotObjects,
-    logic_order: &[u64],
-    local_owner: Option<InternedId>,
-    fog: &FogState,
-    alliances: &crate::sim::house_diplomacy::HouseAlliances,
-    full_visibility: bool,
-    control: &ControlProjection<'_>,
-    rules: Option<&RuleSet>,
-    interner: Option<&crate::sim::intern::StringInterner>,
-    projection: RadarProjectionFacts,
-    playfield_bounds: Option<PlayfieldBounds>,
-    resolved_terrain: Option<&'a crate::map::resolved_terrain::ResolvedTerrainGrid>,
-) -> Vec<Option<RadarObjectUpdate>> {
-    crate::sim::parallel::map_with(
-        logic_order,
-        RadarProjectionScratch::default(),
-        |scratch, stable_id| {
-            let entity = frame.object(*stable_id)?;
-            if !radar_object_update_is_dummy_free(
-                entity,
-                local_owner,
-                full_visibility,
-                projection,
-                playfield_bounds,
-                resolved_terrain,
-            ) {
-                return None;
-            }
-            let cells = resolved_terrain.map(|terrain| {
-                scratch.cells.get_or_insert_with(|| {
-                    crate::map::resolved_terrain::NativeCellQuery::isolated(terrain)
-                })
-            });
-            Some(build_radar_object_update(
-                entity,
-                local_owner,
-                fog,
-                alliances,
-                full_visibility,
-                control,
-                rules,
-                interner,
-                projection,
-                playfield_bounds,
-                cells.as_deref(),
-            ))
-        },
-    )
 }
 
 /// Minimap renderer — manages terrain image, unit overlay, and viewport rectangle.
@@ -563,75 +495,28 @@ impl MinimapRenderer {
         // Trigger/action precedes LogicClass: action 40 clears all, forces the
         // reverse Building tail, then mobiles return on ordinary +0x4A0 visits.
         let projection = self.radar_projection_facts();
-        // One isolated query per pass: radar lookups stamp their own copy
-        // of the fallback Cell, never the simulation's.
-        let cells = resolved_terrain.map(crate::map::resolved_terrain::NativeCellQuery::isolated);
-        self.radar_tracker.remove_absent_or_ineligible(frame);
-        if self.radar_tracker.take_action40_building_tail_pending() {
-            // The frame's records are in stable-id order.
-            let records: Vec<_> = frame.objects().collect();
-            for entity in records.into_iter().rev() {
-                if entity.category() != EntityCategory::Structure {
-                    continue;
-                }
-                if !entity.lifecycle().object_alive() || entity.lifecycle().in_limbo() {
-                    continue;
-                }
-                let update = build_radar_object_update(
-                    entity,
-                    local_owner,
-                    fog,
-                    alliances,
-                    full_visibility,
-                    &control,
-                    rules,
-                    interner,
-                    projection,
-                    self.playfield_bounds,
-                    cells.as_ref(),
-                );
-                if let Some(event) = self.radar_tracker.update_object(update, true) {
-                    self.create_enemy_sensed_event(event, sim_tick, rules);
-                }
-            }
-        }
-        let prepared = prepare_logic_order_updates(
-            frame,
-            logic_order,
+        let view = RadarSyncView {
             local_owner,
             fog,
             alliances,
             full_visibility,
-            &control,
+            control,
             rules,
             interner,
             projection,
-            self.playfield_bounds,
+            playfield_bounds: self.playfield_bounds,
             resolved_terrain,
-        );
-        for (&stable_id, prepared) in logic_order.iter().zip(prepared) {
-            let Some(entity) = frame.object(stable_id) else {
-                continue;
-            };
-            let update = prepared.unwrap_or_else(|| {
-                build_radar_object_update(
-                    entity,
-                    local_owner,
-                    fog,
-                    alliances,
-                    full_visibility,
-                    &control,
-                    rules,
-                    interner,
-                    projection,
-                    self.playfield_bounds,
-                    cells.as_ref(),
-                )
-            });
-            if let Some(event) = self.radar_tracker.update_object(update, false) {
-                self.create_enemy_sensed_event(event, sim_tick, rules);
-            }
+        };
+        let mut sensed = Vec::new();
+        self.radar_tracker
+            .sync(frame, logic_order, &view, |event| sensed.push(event));
+        for event in sensed {
+            self.create_enemy_sensed_event(event, sim_tick, rules);
         }
+        let control = view.control;
+        // One isolated query per pass: radar lookups stamp their own copy
+        // of the fallback Cell, never the simulation's.
+        let cells = resolved_terrain.map(crate::map::resolved_terrain::NativeCellQuery::isolated);
         self.radar_events.finish_baseline();
         let default_event_config = crate::rules::radar_event_config::RadarEventConfig::default();
         let event_config = rules
@@ -860,7 +745,7 @@ impl MinimapRenderer {
 
     fn create_enemy_sensed_event(
         &mut self,
-        event: super::tracker::RadarSensedPresentationEvent,
+        event: crate::sim::seat_radar::tracker::RadarSensedEvent,
         sim_tick: u64,
         rules: Option<&RuleSet>,
     ) {

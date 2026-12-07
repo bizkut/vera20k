@@ -1066,7 +1066,7 @@ impl crate::render::snapshot::SnapshotObject for ObjectRecord {
     fn world_z_leptons_off_map(&self) -> i32 {
         self.place.world_z_leptons_off_map
     }
-    fn radar(&self) -> &crate::render::radar::RadarFacts {
+    fn radar(&self) -> &crate::sim::seat_radar::RadarFacts {
         &self.scene.radar
     }
 }
@@ -1129,7 +1129,7 @@ impl crate::sim::seat_radar::visibility::RadarSubject for ObjectRecord {
     }
 }
 
-impl crate::render::snapshot::SnapshotObjects for PresentationFrame {
+impl crate::sim::seat_radar::tracker::RadarObjects for PresentationFrame {
     type Object = ObjectRecord;
     fn object(&self, id: u64) -> Option<&ObjectRecord> {
         PresentationFrame::object(self, id)

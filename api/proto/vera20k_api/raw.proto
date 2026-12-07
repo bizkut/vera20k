@@ -198,6 +198,50 @@ message PlayerCommon {
 // requested screen size; off the map or without a value a bin is 0.
 message SpatialObservation {
   SpatialScreenLayers screen = 1;
+  // The seat's minimap (protocol 0.28).
+  SpatialMinimapLayers minimap = 2;
+}
+
+// The minimap layers (RFC 0002 section 11): the seat's radar picture,
+// `RadarClass` with the seat's house as the viewer, resampled onto the
+// seat's minimap grid. A layer pixel stands for the generated radar-surface
+// pixel holding its centre, and that pixel's cell is the radar's own inverse
+// (`RenderCellPixel 0x00655CB8`). While the seat's radar is offline
+// (`HouseClass::Has_Radar 0x00508DF0`: no radar building, low power, a
+// jammer, the outage timer) the radar shows nothing: every layer is zero and
+// `PlayerCommon.radar_online` is false. The radar shows no object types, so
+// there is no type layer.
+message SpatialMinimapLayers {
+  // 8 bits: the live terrain level of the pixel's cell.
+  ImageData height_map = 1;
+  // 8 bits: 0 shrouded (the radar's shroud test, `0x00655D06..0x00655D5B`),
+  // 1 explored, 2 in sight.
+  ImageData visibility_map = 2;
+  // 8 bits: 1 inside the radar's camera window (`RadarClass::Update
+  // 0x00656F5E..0x00657117`) for the seat's camera.
+  ImageData camera = 3;
+  // 8 bits: the radar dot's house index + 1: the house its colour shows
+  // (`Radar655F48`: a disguised object's disguise house, 0 for one disguised
+  // as no house). The dots are `RenderCellPixel 0x00655C50`'s: the seat's
+  // tracked objects (`TechnoClass+0x4A0`, the seat's shroud, cloak,
+  // `RadarInvisible`, sensors), each pixel the first eligible in the
+  // tracker's scan. A layer pixel shows the first dot that falls in it.
+  ImageData player_id = 4;
+  // 8 bits: that house's `Alliance` to the seat.
+  ImageData player_relative = 5;
+  // 8 bits: 1 where the dot is one of the seat's selected objects.
+  ImageData selected = 6;
+  // 32 bits: as the screen's `resources`, in current sight only.
+  ImageData resources = 7;
+  // 8 bits: what the radar draws over the dots: 1 an attack event's
+  // outline, 2 an enemy sensed, 3 another notice (`TickAndDrawRadarEvents
+  // 0x00660000`, the seat's own event array, at the event's centre), 4 a
+  // beacon the seat sees.
+  ImageData alerts = 8;
+  // 8 bits: as the screen's `buildable`.
+  ImageData buildable = 9;
+  // 8 bits: as the screen's `pathable`, in current sight only.
+  ImageData pathable = 10;
 }
 
 // One bundle of screen object layers (RFC 0002 section 11): the seat's raw

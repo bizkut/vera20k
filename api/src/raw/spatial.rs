@@ -212,16 +212,16 @@ fn dynamic_layers(
         object_bundles(scenario, camera, sampler, units, selected);
 
     proto::SpatialScreenLayers {
-        height_map: Some(image8(setup, terrain_bytes.height.clone())),
-        visibility_map: Some(image8(setup, visibility)),
-        land_type: Some(image8(setup, terrain_bytes.land_type.clone())),
-        resources: Some(image32(setup, &resources)),
-        overlay: Some(image8(setup, overlay)),
-        radiation: Some(image32(setup, &radiation)),
-        effects: Some(image8(setup, effects)),
-        buildable: Some(image8(setup, terrain_bytes.buildable.clone())),
-        pathable: Some(image8(setup, pathable)),
-        placement: Some(image8(setup, placement)),
+        height_map: Some(image8(setup.screen(), terrain_bytes.height.clone())),
+        visibility_map: Some(image8(setup.screen(), visibility)),
+        land_type: Some(image8(setup.screen(), terrain_bytes.land_type.clone())),
+        resources: Some(image32(setup.screen(), &resources)),
+        overlay: Some(image8(setup.screen(), overlay)),
+        radiation: Some(image32(setup.screen(), &radiation)),
+        effects: Some(image8(setup.screen(), effects)),
+        buildable: Some(image8(setup.screen(), terrain_bytes.buildable.clone())),
+        pathable: Some(image8(setup.screen(), pathable)),
+        placement: Some(image8(setup.screen(), placement)),
         ground_objects: Some(ground_objects),
         bridge_objects: Some(bridge_objects),
         air_objects: Some(air_objects),
@@ -460,20 +460,20 @@ fn bundle_images(
         }
     }
     proto::SpatialObjectBundle {
-        unit_type: Some(image32(setup, &unit_type)),
-        player_id: Some(image8(setup, player_id)),
-        player_relative: Some(image8(setup, player_relative)),
-        unit_category: Some(image8(setup, unit_category)),
-        unit_hit_points: Some(image32(setup, &hit_points)),
-        unit_hit_points_ratio: Some(image8(setup, hit_points_ratio)),
-        rank: Some(image8(setup, rank)),
-        timed_state: Some(image8(setup, timed_state)),
-        selected: Some(image8(setup, selected)),
-        cloaked: Some(image8(setup, cloaked)),
-        unit_density: Some(image8(setup, bins.density)),
-        build_progress: ground.then(|| image8(setup, build_progress)),
-        active: ground.then(|| image8(setup, active)),
-        powered: ground.then(|| image8(setup, powered)),
+        unit_type: Some(image32(setup.screen(), &unit_type)),
+        player_id: Some(image8(setup.screen(), player_id)),
+        player_relative: Some(image8(setup.screen(), player_relative)),
+        unit_category: Some(image8(setup.screen(), unit_category)),
+        unit_hit_points: Some(image32(setup.screen(), &hit_points)),
+        unit_hit_points_ratio: Some(image8(setup.screen(), hit_points_ratio)),
+        rank: Some(image8(setup.screen(), rank)),
+        timed_state: Some(image8(setup.screen(), timed_state)),
+        selected: Some(image8(setup.screen(), selected)),
+        cloaked: Some(image8(setup.screen(), cloaked)),
+        unit_density: Some(image8(setup.screen(), bins.density)),
+        build_progress: ground.then(|| image8(setup.screen(), build_progress)),
+        active: ground.then(|| image8(setup.screen(), active)),
+        powered: ground.then(|| image8(setup.screen(), powered)),
     }
 }
 
@@ -562,7 +562,7 @@ fn radiation_level(sim: &Simulation, rx: u16, ry: u16) -> u32 {
 }
 
 /// The gate property name of the setup's speed type.
-fn passable_property(speed: SpeedType) -> Option<i32> {
+pub(super) fn passable_property(speed: SpeedType) -> Option<i32> {
     let name = match speed {
         SpeedType::Foot => "Passable.Foot",
         SpeedType::Track => "Passable.Track",
@@ -579,15 +579,16 @@ fn passable_property(speed: SpeedType) -> Option<i32> {
 
 /// One gate read by property id (the layer already knows the cell is in
 /// sight and names the same name `read` would).
-fn read_in(view: &ClientView<'_>, reference: i64, prop: i32) -> Option<i64> {
+pub(super) fn read_in(view: &ClientView<'_>, reference: i64, prop: i32) -> Option<i64> {
     match client_reads::get(view, reference, prop) {
         Ok((value, vera20k_wasm_ext::Status::Ok)) => Some(value),
         _ => None,
     }
 }
 
-fn image8(setup: SpatialCameraSetup, data: Vec<u8>) -> proto::ImageData {
-    let (x, y) = setup.screen();
+/// An 8-bit layer of `size` layer pixels, row-major.
+pub(super) fn image8(size: (u32, u32), data: Vec<u8>) -> proto::ImageData {
+    let (x, y) = size;
     debug_assert_eq!(data.len(), x as usize * y as usize);
     proto::ImageData {
         bits_per_pixel: 8,
@@ -596,8 +597,9 @@ fn image8(setup: SpatialCameraSetup, data: Vec<u8>) -> proto::ImageData {
     }
 }
 
-fn image32(setup: SpatialCameraSetup, values: &[u32]) -> proto::ImageData {
-    let (x, y) = setup.screen();
+/// A 32-bit layer of `size` layer pixels, row-major, little-endian.
+pub(super) fn image32(size: (u32, u32), values: &[u32]) -> proto::ImageData {
+    let (x, y) = size;
     debug_assert_eq!(values.len(), x as usize * y as usize);
     proto::ImageData {
         bits_per_pixel: 32,

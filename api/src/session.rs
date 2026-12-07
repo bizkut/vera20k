@@ -353,6 +353,12 @@ struct SeatBook {
     /// The seat's cached generated radar surface, rebuilt on the playfield
     /// authority revision.
     radar_geometry: raw::alerts::RadarGeometryCache,
+    /// The seat's radar tracker (`RadarClass+0x1258`, phase 6), its house the
+    /// viewer, passed every frame as `TechnoClass+0x4A0` does: the minimap's
+    /// dots and the radar click's pick. Interface state, never hashed,
+    /// exchanged or replayed; its EnemyObjectSensed events reach only
+    /// `radar`. Cloned by a quick save.
+    seat_radar: vera20k_core::sim::seat_radar::seat::SeatRadar,
     /// The seat's cached screen sampling and terrain bytes for the feature
     /// layers, rebuilt when the camera, the setup or the terrain changes.
     spatial_cache: raw::spatial::SpatialCache,
@@ -3638,8 +3644,24 @@ impl Game {
                 seat.book.selection.ordered(),
                 &raw_data.units,
             );
+            let surface = seat.book.radar_geometry.geometry(self.scenario.sim());
+            let minimap = raw::minimap::minimap_layers(
+                &self.scenario,
+                &gate,
+                &raw::minimap::MinimapSeat {
+                    house: seat.house,
+                    camera: &seat.book.camera,
+                    setup,
+                    radar: &seat.book.seat_radar,
+                    events: &seat.book.radar,
+                    beacons: &seat.book.beacons.store,
+                    selected: seat.book.selection.ordered(),
+                    surface,
+                },
+            );
             Some(proto::SpatialObservation {
                 screen: Some(screen),
+                minimap: Some(minimap),
             })
         } else {
             None
@@ -4448,6 +4470,17 @@ fn keep_seat_frame(
         reached,
         &mut book.radar,
         &mut book.radar_geometry,
+    );
+    // The seat's radar tracker pass after the frame's radar requests, as the
+    // client's picture follows its dispatch (`MinimapRenderer::sync`).
+    let surface = book.radar_geometry.geometry(scenario.sim());
+    book.seat_radar.sync(
+        scenario.sim(),
+        rules,
+        sidebar_house,
+        surface,
+        &mut book.radar,
+        reached,
     );
     book.radar.advance_to_frame(
         reached,
@@ -11487,6 +11520,98 @@ mod tests {
             };
             assert_eq!(panel(&mut session, SEAT_A), Some(vec![gi, mcv]));
             assert_eq!(panel(&mut session, SEAT_B), Some(Vec::new()));
+        });
+    }
+
+    /// The minimap is the seat's radar picture (protocol 0.28): nothing at
+    /// all while the seat has no working radar; with one, its own objects'
+    /// dots in its own house, its camera window, the radar's shroud, and no
+    /// enemy dot its shroud hides.
+    #[test]
+    #[ignore = "requires the retail install: a stock map and its assets"]
+    fn the_minimap_is_the_seats_radar_picture() {
+        fn layers(session: &mut Session) -> (bool, proto::SpatialMinimapLayers) {
+            let observation = request::Request::Observation(proto::RequestObservation {
+                spatial_layers: true,
+                ..Default::default()
+            });
+            let Some(response::Response::Observation(observation)) =
+                send(session, false, observation).response
+            else {
+                panic!("the observation was refused");
+            };
+            let observation = observation.observation.expect("an observation");
+            let online = observation
+                .player_common
+                .as_ref()
+                .is_some_and(|player| player.radar_online);
+            let minimap = observation
+                .spatial
+                .and_then(|spatial| spatial.minimap)
+                .expect("the minimap layers");
+            (online, minimap)
+        }
+        fn bytes(image: &Option<proto::ImageData>) -> Vec<u8> {
+            image.as_ref().expect("a layer").data.clone()
+        }
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            let seat = start(&mut session, 3);
+            step(&mut session, 5);
+            let (online, minimap) = layers(&mut session);
+            assert!(!online);
+            for plane in [&minimap.player_id, &minimap.camera, &minimap.visibility_map] {
+                assert!(
+                    bytes(plane).iter().all(|&value| value == 0),
+                    "no radar, no picture"
+                );
+            }
+            // A radar building and the power to run it, beside the seat's MCV.
+            let observation = observe(&mut session);
+            let mcv = seat_mcv(&observation, seat);
+            let cell = observation
+                .observation
+                .as_ref()
+                .and_then(|observation| observation.raw_data.as_ref())
+                .and_then(|raw| raw.units.iter().find(|unit| unit.tag == mcv))
+                .and_then(|unit| unit.cell)
+                .expect("the MCV's cell");
+            for (r#type, dx) in [("GAPOWR", 4), ("GAAIRC", 8)] {
+                send(
+                    &mut session,
+                    true,
+                    request::Request::Debug(proto::RequestDebug {
+                        debug: vec![proto::DebugCommand {
+                            command: Some(proto::debug_command::Command::CreateUnit(
+                                proto::DebugCreateUnit {
+                                    r#type: r#type.into(),
+                                    player_id: seat,
+                                    cell: Some(proto::CellPoint {
+                                        x: cell.x + dx,
+                                        y: cell.y,
+                                    }),
+                                    count: 1,
+                                },
+                            )),
+                        }],
+                    }),
+                );
+            }
+            step(&mut session, 120);
+            let (online, minimap) = layers(&mut session);
+            assert!(online, "the radar building brings the radar up");
+            let own = u8::try_from(seat + 1).unwrap();
+            let player_id = bytes(&minimap.player_id);
+            let relative = bytes(&minimap.player_relative);
+            assert!(player_id.contains(&own), "the seat's own dots");
+            assert!(relative.contains(&(proto::Alliance::Self_ as u8)));
+            assert!(
+                !relative.contains(&(proto::Alliance::Enemy as u8)),
+                "the shroud hides the enemy base"
+            );
+            assert!(bytes(&minimap.camera).contains(&1), "the camera window");
+            let visibility = bytes(&minimap.visibility_map);
+            assert!(visibility.contains(&2) && visibility.contains(&0));
         });
     }
 

@@ -1,106 +1,152 @@
-//! Retained live-radar object tracker.
+//! The radar's retained object tracker (`RadarClass+0x1258`), its
+//! once-per-frame object pass and its pick (RFC 0002 section 11, phase 6).
 //!
-//! This is presentation state, deliberately not simulation state. Active YR's
-//! registered byte (`TechnoClass+0x423`) and discovery/visibility decisions are
-//! local-client facts: they read `g_PlayerPtr` and that client's shroud. The
-//! tracker is also recreated by `FUN_00655990` and on load. Its dots are
-//! drawn by `RadarClass::RenderCellPixel @ 0x00655C50` (RefreshRadar
-//! `0x00657D77`, Update `0x006574C3`/`0x00657520`). `RenderTrackedObjects @
-//! 0x00656150`, which draws every tracked pixel without RenderCellPixel's
-//! eligibility tests, is RefreshRadar's windowless branch (`g_hWnd` null,
-//! `0x00657D30`) and does not run in a windowed game. Serializing or
-//! world-hashing it would therefore make a local view cache part of lockstep.
+//! Moved from `render/radar/tracker.rs` and the object pass of
+//! `MinimapRenderer::update_unit_dots`: the windowed client drives it from
+//! its presentation frame and draws over it (colours, the combat flash and
+//! textures stay in the client); a headless seat drives it from the live
+//! simulation once per frame, the native `TechnoClass+0x4A0 @ 0x0070D990`
+//! cadence, in its `SeatBook`.
+//!
+//! It is interface state, not simulation state. Active YR's registered byte
+//! (`TechnoClass+0x423`) and the discovery decisions are local-client facts:
+//! they read the viewer (`g_PlayerPtr`) and that viewer's shroud. The tracker
+//! is recreated by `FUN_00655990` and on load. Its dots are drawn by
+//! `RadarClass::RenderCellPixel @ 0x00655C50` (RefreshRadar `0x00657D77`,
+//! Update `0x006574C3`/`0x00657520`). `RenderTrackedObjects @ 0x00656150`,
+//! which draws every tracked pixel without RenderCellPixel's eligibility
+//! tests, is RefreshRadar's windowless branch (`g_hWnd` null, `0x00657D30`)
+//! and does not run in a windowed game. Nothing here is hashed, exchanged or
+//! replayed, and the sensed events it raises ([`RadarSensedEvent`]) reach only
+//! the viewer's own radar event array: serializing or world-hashing it would
+//! make a local view cache part of lockstep.
 //!
 //! `RadarClass::MarkPixelDirty @ 0x006562D0` queues one pixel for Update's
-//! RenderCellPixel pass; this owner recomputes every dot on each minimap
-//! update instead, so its callers' requests are subsumed.
+//! RenderCellPixel pass; the readers here recompute every dot instead, so
+//! its callers' requests are subsumed.
 //!
-//! Sim-scale deviation, the maintainer's choice: the tracker syncs once per
-//! drawn picture, not once per Logic frame (`TechnoClass+0x4A0`,
-//! `0x0070D990`), so that no per-tick pass runs over every unit. When several
-//! frames pass between pictures, objects sharing one exact pixel can take
-//! another order there: only which of them colours that pixel or answers a
-//! click on it differs.
+//! Sim-scale deviation, the maintainer's choice: the windowed client syncs
+//! the tracker once per drawn picture, not once per Logic frame
+//! (`TechnoClass+0x4A0`, `0x0070D990`), so that no per-tick pass runs over
+//! every unit. When several frames pass between pictures, objects sharing one
+//! exact pixel can take another order there: only which of them colours that
+//! pixel or answers a click on it differs. A headless seat syncs every frame.
+//!
+//! ## Dependency rules
+//! - Part of sim/; depends on map/, rules/ and util/ only.
+//! - NEVER depends on render/, ui/, audio/, net/.
 
-use crate::map::houses::HouseColorMap;
-use crate::render::snapshot::SnapshotObject;
-use crate::rules::house_colors::HouseColorRamps;
+use crate::map::entities::EntityCategory;
+use crate::map::playfield::PlayfieldBounds;
 use crate::rules::ruleset::RuleSet;
 use crate::sim::intern::InternedId;
+use crate::sim::vision::FogState;
+use crate::sim::world::ControlProjection;
 use crate::util::lookup_hash::{LookupMap, LookupSet};
 
-use super::helpers::owner_dot_color;
-use crate::sim::seat_radar::visibility::RadarObjectUpdate;
+use super::visibility::{
+    RadarObjectUpdate, RadarProjectionFacts, RadarSubject, build_radar_object_update,
+    radar_object_update_is_dummy_free,
+};
 
 const TRACKER_BUCKET_COUNT: usize = 256;
 
+/// One tracked pixel of one object.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct RadarTrackerEntry {
+pub struct RadarTrackerEntry {
     pub stable_id: u64,
     pub x: i32,
     pub y: i32,
 }
 
-pub(super) fn radar_entity_owner_color(
-    entity: &impl crate::render::snapshot::SnapshotObject,
-    interner: Option<&crate::sim::intern::StringInterner>,
-    house_colors: &HouseColorMap,
-    ramps: &HouseColorRamps,
-    owner_allied_with_observer: bool,
-) -> [u8; 4] {
-    // Radar655F48 asks the class's +D0(0) only when +C4 says disguised.
-    let color_owner = if entity.disguise().is_some_and(|d| d.is_disguised()) {
-        // `GameEntity::disguise_house(false, observer, ..)`, captured for
-        // the frame's local player, the observer.
-        entity.radar().disguise_house[usize::from(owner_allied_with_observer)]
-    } else {
-        Some(entity.owner())
-    };
-    let Some(color_owner) = color_owner else {
-        // 655FD6..655FE5 finds literal LightGrey but copies ColorScheme+330
-        // directly. Constructor68C769..68C7DC writes palette index16 there;
-        // the admitted pixel suffix stores WORD0010, not that scheme's RGB.
-        // Executed source/pixel controls: spatial_oracle/mirage_disguise.json.
-        let rgb = crate::render::native_surface_format::RGB565.unpack_rgb8(16);
-        return crate::render::native_surface_format::ACTIVE_RETAIL_RGB565_PRESENTATION
-            .quantize_rgba8([rgb[0], rgb[1], rgb[2], 255]);
-    };
-    let owner_str = interner.map_or("", |interner| interner.resolve(color_owner));
-    // Building and mobile tracker entries share RenderCellPixel's owner/remap
-    // path. Khaki is terrain-only.
-    owner_dot_color(owner_str, house_colors, ramps)
+/// The objects a tracker pass reads: the windowed client's presentation
+/// frame, or a headless seat's view of the live simulation.
+pub trait RadarObjects: Sync {
+    type Object: RadarSubject + Sync;
+    fn object(&self, id: u64) -> Option<&Self::Object>;
+    /// Every object, in stable-id order.
+    fn objects(&self) -> impl Iterator<Item = &Self::Object>;
 }
 
-/// RenderCellPixel's combat flash (`0x00655FEB..0x00656042`): while an
-/// object of the current player has frames `r > 0` left on its radar combat
-/// flash (`TechnoClass+0x174`), its pixel word is inverted whenever
-/// `(r - 1) / FlashFrameTime` is odd. TechnoClass+0x4A0's matching redraw
-/// request at each period boundary (`0x0070DBCC..0x0070DC37`) is subsumed:
-/// every dot is recomputed on each minimap update.
-///
-/// Deliberate differences:
-/// - `FlashFrameTime=0` divides by zero natively (`0x0070DC29`); here it
-///   never flashes, as outside data never stops the game.
-/// - The maintainer's choice, with the per-update recompute above: a re-hit
-///   while the dot is inverted restarts the flash, and natively the request
-///   at the restart's first boundary (`r % FlashFrameTime == 0`,
-///   `0x0070DC29..0x0070DC37`) is missed when the hit lands after the
-///   victim's own update that frame, leaving the dot inverted about six
-///   frames longer with retail 49/7; here the new phase shows at once.
-pub(super) fn radar_combat_flash_inverts(
-    entity: &impl crate::render::snapshot::SnapshotObject,
-    current_player: Option<InternedId>,
-    rules: Option<&RuleSet>,
-) -> bool {
-    let Some(period) = rules
-        .map(|rules| rules.general.flash_frame_time)
-        .filter(|&period| period != 0)
-    else {
-        return false;
-    };
-    // Captured at the frame's committed binary frame.
-    let remaining = entity.radar().combat_flash_remaining;
-    remaining > 0 && (remaining - 1) / period % 2 == 1 && current_player == Some(entity.owner())
+/// What one tracker pass reads besides the objects: the viewer
+/// (`g_PlayerPtr`), its shroud and alliances, and the radar's projection.
+pub struct RadarSyncView<'a> {
+    pub local_owner: Option<InternedId>,
+    pub fog: &'a FogState,
+    pub alliances: &'a crate::sim::house_diplomacy::HouseAlliances,
+    pub full_visibility: bool,
+    pub control: ControlProjection<'a>,
+    pub rules: Option<&'a RuleSet>,
+    pub interner: Option<&'a crate::sim::intern::StringInterner>,
+    pub projection: RadarProjectionFacts,
+    pub playfield_bounds: Option<PlayfieldBounds>,
+    pub resolved_terrain: Option<&'a crate::map::resolved_terrain::ResolvedTerrainGrid>,
+}
+
+impl RadarSyncView<'_> {
+    fn update(
+        &self,
+        entity: &impl RadarSubject,
+        cells: Option<&crate::map::resolved_terrain::NativeCellQuery<'_>>,
+    ) -> RadarObjectUpdate {
+        build_radar_object_update(
+            entity,
+            self.local_owner,
+            self.fog,
+            self.alliances,
+            self.full_visibility,
+            &self.control,
+            self.rules,
+            self.interner,
+            self.projection,
+            self.playfield_bounds,
+            cells,
+        )
+    }
+}
+
+#[derive(Default)]
+struct RadarProjectionScratch<'a> {
+    cells: Option<crate::map::resolved_terrain::NativeCellQuery<'a>>,
+}
+
+impl Clone for RadarProjectionScratch<'_> {
+    fn clone(&self) -> Self {
+        // map_with clones its seed per worker; a query's Dummy must stay private.
+        Self::default()
+    }
+}
+
+/// The logic-order updates that cannot read or stamp the fallback Cell,
+/// computed side by side; the others stay `None` for the serial pass.
+fn prepare_logic_order_updates<O: RadarObjects>(
+    objects: &O,
+    logic_order: &[u64],
+    view: &RadarSyncView<'_>,
+) -> Vec<Option<RadarObjectUpdate>> {
+    crate::sim::parallel::map_with(
+        logic_order,
+        RadarProjectionScratch::default(),
+        |scratch, stable_id| {
+            let entity = objects.object(*stable_id)?;
+            if !radar_object_update_is_dummy_free(
+                entity,
+                view.local_owner,
+                view.full_visibility,
+                view.projection,
+                view.playfield_bounds,
+                view.resolved_terrain,
+            ) {
+                return None;
+            }
+            let cells = view.resolved_terrain.map(|terrain| {
+                scratch.cells.get_or_insert_with(|| {
+                    crate::map::resolved_terrain::NativeCellQuery::isolated(terrain)
+                })
+            });
+            Some(view.update(entity, cells.as_deref()))
+        },
+    )
 }
 
 #[derive(Debug, Clone)]
@@ -114,19 +160,21 @@ struct RadarObjectCache {
     pixels: Vec<(i32, i32)>,
 }
 
+/// TechnoClass+0x4A0's EnemyObjectSensed request (`0x0070DA95..0x0070DAD7`):
+/// the viewer's own radar event, never simulation state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct RadarSensedPresentationEvent {
+pub struct RadarSensedEvent {
     pub stable_id: u64,
     pub out_code: u8,
     pub cell: (u16, u16),
 }
 
-/// Client-local equivalent of RadarClass+0x1258 plus the per-object cached
+/// The viewer's equivalent of RadarClass+0x1258 plus the per-object cached
 /// `+0x208/+0x20C`, registered `+0x423`, and discovery facts needed to update
 /// it. Bucket order is observable because `RenderCellPixel @ 0x00655C50`
 /// selects the first eligible exact-coordinate entry.
 #[derive(Debug, Clone)]
-pub(super) struct RetainedRadarTracker {
+pub struct RetainedRadarTracker {
     buckets: Vec<Vec<RadarTrackerEntry>>,
     /// By stable id. Its order reaches nothing: stale objects' entries leave
     /// the same buckets in whatever order they are removed.
@@ -181,16 +229,13 @@ impl RetainedRadarTracker {
     /// Remove objects which no longer exist or have reached an unregistering
     /// lifecycle state. Objects merely absent from LogicClass are retained:
     /// native radar registration is independent of LogicVector membership.
-    pub fn remove_absent_or_ineligible(
-        &mut self,
-        frame: &impl crate::render::snapshot::SnapshotObjects,
-    ) {
+    pub fn remove_absent_or_ineligible<O: RadarObjects>(&mut self, objects: &O) {
         let stale: Vec<u64> = self
             .objects
             .keys()
             .copied()
             .filter(|&stable_id| {
-                frame.object(stable_id).is_none_or(|entity| {
+                objects.object(stable_id).is_none_or(|entity| {
                     entity.lifecycle().in_limbo() || !entity.lifecycle().object_alive()
                 })
             })
@@ -201,7 +246,52 @@ impl RetainedRadarTracker {
         }
     }
 
-    /// Presentation-frame equivalent of `TechnoClass+0x4A0 @ 0x0070D990`.
+    /// One pass over `objects` as `TechnoClass+0x4A0` visits them: the
+    /// stale entries out, action 40's forced Building tail in reverse
+    /// BuildingClass array order (`FUN_006E21E0`) when pending, then every
+    /// object in `logic_order`. Each EnemyObjectSensed request goes to
+    /// `sensed`, for the viewer's own radar event array.
+    pub fn sync<O: RadarObjects>(
+        &mut self,
+        objects: &O,
+        logic_order: &[u64],
+        view: &RadarSyncView<'_>,
+        mut sensed: impl FnMut(RadarSensedEvent),
+    ) {
+        // One isolated query per pass: radar lookups stamp their own copy
+        // of the fallback Cell, never the simulation's.
+        let cells = view
+            .resolved_terrain
+            .map(crate::map::resolved_terrain::NativeCellQuery::isolated);
+        self.remove_absent_or_ineligible(objects);
+        if self.take_action40_building_tail_pending() {
+            // The objects come in stable-id order.
+            let records: Vec<_> = objects.objects().collect();
+            for entity in records.into_iter().rev() {
+                if entity.category() != EntityCategory::Structure
+                    || !entity.lifecycle().object_alive()
+                    || entity.lifecycle().in_limbo()
+                {
+                    continue;
+                }
+                if let Some(event) = self.update_object(view.update(entity, cells.as_ref()), true) {
+                    sensed(event);
+                }
+            }
+        }
+        let prepared = prepare_logic_order_updates(objects, logic_order, view);
+        for (&stable_id, prepared) in logic_order.iter().zip(prepared) {
+            let Some(entity) = objects.object(stable_id) else {
+                continue;
+            };
+            let update = prepared.unwrap_or_else(|| view.update(entity, cells.as_ref()));
+            if let Some(event) = self.update_object(update, false) {
+                sensed(event);
+            }
+        }
+    }
+
+    /// `TechnoClass+0x4A0 @ 0x0070D990` for one object.
     /// The exact native order is remove OLD, write cached coordinates, then add
     /// NEW. Buildings retain their old cached coordinate on ordinary param=0;
     /// action 40 passes param=1 and therefore forces recomputation.
@@ -209,7 +299,7 @@ impl RetainedRadarTracker {
         &mut self,
         update: RadarObjectUpdate,
         force_building_coord: bool,
-    ) -> Option<RadarSensedPresentationEvent> {
+    ) -> Option<RadarSensedEvent> {
         let existing = self.objects.get(&update.stable_id);
         let old_origin = existing.map(|cache| (cache.cached_x, cache.cached_y));
         let origin = if update.foundation.is_some() && !force_building_coord {
@@ -265,24 +355,28 @@ impl RetainedRadarTracker {
             });
 
         if visible && !registered_after_remove {
-            let offsets = update.foundation.map_or_else(
-                || vec![(0, 0)],
-                |(width, height)| radar_foundation_brush(width, height, update.radar_scale),
-            );
-            let pixels: Vec<(i32, i32)> = offsets
-                .into_iter()
-                .map(|(x, y)| (origin.0.wrapping_add(x), origin.1.wrapping_add(y)))
-                .collect();
-            self.register(update.stable_id, &pixels, update.local_front);
+            // A mobile's one pixel registers without allocating; only a
+            // Building's brush is built (`0x00656580`).
+            match update.foundation {
+                None => self.register(update.stable_id, [origin], update.local_front),
+                Some((width, height)) => {
+                    let brush = radar_foundation_brush(width, height, update.radar_scale);
+                    self.register(
+                        update.stable_id,
+                        brush
+                            .into_iter()
+                            .map(|(x, y)| (origin.0.wrapping_add(x), origin.1.wrapping_add(y))),
+                        update.local_front,
+                    );
+                }
+            }
         }
         if visibility.out_code != 0 && update.enemy_sensed_prefilter && update.sensor_array_warn {
-            update
-                .event_source_cell
-                .map(|cell| RadarSensedPresentationEvent {
-                    stable_id: update.stable_id,
-                    out_code: visibility.out_code,
-                    cell,
-                })
+            update.event_source_cell.map(|cell| RadarSensedEvent {
+                stable_id: update.stable_id,
+                out_code: visibility.out_code,
+                cell,
+            })
         } else {
             None
         }
@@ -290,8 +384,12 @@ impl RetainedRadarTracker {
 
     /// AddObjectToTracker @ 0x00655560: reject an exact duplicate, insert the
     /// local player's object at bucket front, append every non-local object.
-    fn add(&mut self, entry: RadarTrackerEntry, local_front: bool) -> bool {
-        let bucket = &mut self.buckets[tracker_bucket(entry.x, entry.y)];
+    fn add(
+        buckets: &mut [Vec<RadarTrackerEntry>],
+        entry: RadarTrackerEntry,
+        local_front: bool,
+    ) -> bool {
+        let bucket = &mut buckets[tracker_bucket(entry.x, entry.y)];
         if bucket.contains(&entry) {
             return false;
         }
@@ -303,21 +401,27 @@ impl RetainedRadarTracker {
         true
     }
 
-    fn register(&mut self, stable_id: u64, pixels: &[(i32, i32)], local_front: bool) {
-        let mut inserted = Vec::with_capacity(pixels.len());
-        for &(x, y) in pixels {
+    fn register(
+        &mut self,
+        stable_id: u64,
+        pixels: impl IntoIterator<Item = (i32, i32)>,
+        local_front: bool,
+    ) {
+        let Self {
+            buckets, objects, ..
+        } = self;
+        let mut cache = objects.get_mut(&stable_id);
+        for (x, y) in pixels {
             let entry = RadarTrackerEntry { stable_id, x, y };
-            if self.add(entry, local_front) {
-                inserted.push((x, y));
+            if Self::add(buckets, entry, local_front)
+                && let Some(cache) = cache.as_deref_mut()
+                && !cache.pixels.contains(&(x, y))
+            {
+                cache.pixels.push((x, y));
             }
         }
-        if let Some(cache) = self.objects.get_mut(&stable_id) {
+        if let Some(cache) = cache {
             cache.registered = true;
-            for pixel in inserted {
-                if !cache.pixels.contains(&pixel) {
-                    cache.pixels.push(pixel);
-                }
-            }
         }
     }
 
@@ -392,14 +496,14 @@ impl RetainedRadarTracker {
     }
 
     #[cfg(test)]
-    pub(super) fn is_registered(&self, stable_id: u64) -> bool {
+    pub(crate) fn is_registered(&self, stable_id: u64) -> bool {
         self.objects
             .get(&stable_id)
             .is_some_and(|cache| cache.registered)
     }
 
     #[cfg(test)]
-    pub(super) fn entries_at(&self, x: i32, y: i32) -> Vec<u64> {
+    pub(crate) fn entries_at(&self, x: i32, y: i32) -> Vec<u64> {
         self.buckets[tracker_bucket(x, y)]
             .iter()
             .filter(|entry| entry.x == x && entry.y == y)
@@ -422,7 +526,7 @@ fn tracker_bucket(x: i32, y: i32) -> usize {
 /// same rows from its width and height (UpdateFoundationRadarShape 1000F510,
 /// called for every type by 10015580, hook `0x006563B0`) and returns it for
 /// a Foundation past the 22 stock ones (10015540, hook `0x00656584`).
-pub(super) fn radar_foundation_brush(
+pub fn radar_foundation_brush(
     foundation_width: u32,
     foundation_height: u32,
     radar_scale: f32,
@@ -476,7 +580,7 @@ pub(super) fn radar_foundation_brush(
     pixels
 }
 
-#[cfg(all(test, tests_render_a_r))]
+#[cfg(all(test, tests_sim_p_s))]
 mod tests {
     use super::*;
     use crate::sim::intern::test_intern;
@@ -522,7 +626,7 @@ mod tests {
     fn radar_tracker_duplicate_insert_is_rejected_and_removal_preserves_order() {
         let mut tracker = RetainedRadarTracker::default();
         tracker.update_object(update(1, false), false);
-        tracker.register(1, &[(40, 60)], false);
+        tracker.register(1, [(40, 60)], false);
         tracker.update_object(update(2, false), false);
         tracker.update_object(update(3, false), false);
         assert_eq!(tracker.entries_at(40, 60), vec![1, 2, 3]);
@@ -584,7 +688,7 @@ mod tests {
         });
         assert_eq!(
             tracker.update_object(sensed, false),
-            Some(RadarSensedPresentationEvent {
+            Some(RadarSensedEvent {
                 stable_id: 1,
                 out_code: 1,
                 cell: (10, 20),

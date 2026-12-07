@@ -4,26 +4,18 @@
 //! lifetime and the review ring moved to `sim::seat_radar::events`. This
 //! module reads the core owner's live records and paints their outlines.
 
-use crate::sim::radar::RadarEventType;
+use crate::sim::radar::{RadarEventOutline, RadarEventType};
 
 /// `DrawRadarEvent @ 0x00660050` colour switch as `(bright, dim)`, dim being
 /// the bright colour with each channel halved. Every other type takes the
 /// default arm, whose all-zero colour skips the draw block: those events
 /// occupy the array and the review ring but never paint an outline.
 fn outline_colors(event_type: RadarEventType) -> Option<([u8; 4], [u8; 4])> {
-    match event_type {
-        RadarEventType::Combat
-        | RadarEventType::BaseUnderAttack
-        | RadarEventType::HarvesterUnderAttack => {
-            Some(([255, 255, 255, 255], [128, 128, 128, 255]))
-        }
-        RadarEventType::EnemyObjectSensed => Some(([0, 255, 255, 255], [0, 128, 128, 255])),
-        RadarEventType::Noncombat
-        | RadarEventType::Dropzone
-        | RadarEventType::BeaconPlaced
-        | RadarEventType::ConstructionComplete => Some(([255, 255, 0, 255], [128, 128, 0, 255])),
-        _ => None,
-    }
+    Some(match event_type.outline()? {
+        RadarEventOutline::Attack => ([255, 255, 255, 255], [128, 128, 128, 255]),
+        RadarEventOutline::Sensed => ([0, 255, 255, 255], [0, 128, 128, 255]),
+        RadarEventOutline::Notice => ([255, 255, 0, 255], [128, 128, 0, 255]),
+    })
 }
 
 pub(crate) fn draw_radar_events(

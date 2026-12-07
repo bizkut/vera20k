@@ -503,10 +503,36 @@ class PlayerCommon(_message.Message):
     def __init__(self, player_id: _Optional[int] = ..., credits: _Optional[int] = ..., power_output: _Optional[int] = ..., power_drain: _Optional[int] = ..., low_power: _Optional[bool] = ..., tech_level: _Optional[int] = ..., kills: _Optional[int] = ..., losses: _Optional[int] = ..., country: _Optional[str] = ..., side: _Optional[str] = ..., color: _Optional[str] = ..., spent_credits: _Optional[int] = ..., radar_online: _Optional[bool] = ..., units_lost: _Optional[int] = ..., buildings_lost: _Optional[int] = ..., built: _Optional[int] = ..., units_killed: _Optional[int] = ..., buildings_killed: _Optional[int] = ...) -> None: ...
 
 class SpatialObservation(_message.Message):
-    __slots__ = ("screen",)
+    __slots__ = ("screen", "minimap")
     SCREEN_FIELD_NUMBER: _ClassVar[int]
+    MINIMAP_FIELD_NUMBER: _ClassVar[int]
     screen: SpatialScreenLayers
-    def __init__(self, screen: _Optional[_Union[SpatialScreenLayers, _Mapping]] = ...) -> None: ...
+    minimap: SpatialMinimapLayers
+    def __init__(self, screen: _Optional[_Union[SpatialScreenLayers, _Mapping]] = ..., minimap: _Optional[_Union[SpatialMinimapLayers, _Mapping]] = ...) -> None: ...
+
+class SpatialMinimapLayers(_message.Message):
+    __slots__ = ("height_map", "visibility_map", "camera", "player_id", "player_relative", "selected", "resources", "alerts", "buildable", "pathable")
+    HEIGHT_MAP_FIELD_NUMBER: _ClassVar[int]
+    VISIBILITY_MAP_FIELD_NUMBER: _ClassVar[int]
+    CAMERA_FIELD_NUMBER: _ClassVar[int]
+    PLAYER_ID_FIELD_NUMBER: _ClassVar[int]
+    PLAYER_RELATIVE_FIELD_NUMBER: _ClassVar[int]
+    SELECTED_FIELD_NUMBER: _ClassVar[int]
+    RESOURCES_FIELD_NUMBER: _ClassVar[int]
+    ALERTS_FIELD_NUMBER: _ClassVar[int]
+    BUILDABLE_FIELD_NUMBER: _ClassVar[int]
+    PATHABLE_FIELD_NUMBER: _ClassVar[int]
+    height_map: ImageData
+    visibility_map: ImageData
+    camera: ImageData
+    player_id: ImageData
+    player_relative: ImageData
+    selected: ImageData
+    resources: ImageData
+    alerts: ImageData
+    buildable: ImageData
+    pathable: ImageData
+    def __init__(self, height_map: _Optional[_Union[ImageData, _Mapping]] = ..., visibility_map: _Optional[_Union[ImageData, _Mapping]] = ..., camera: _Optional[_Union[ImageData, _Mapping]] = ..., player_id: _Optional[_Union[ImageData, _Mapping]] = ..., player_relative: _Optional[_Union[ImageData, _Mapping]] = ..., selected: _Optional[_Union[ImageData, _Mapping]] = ..., resources: _Optional[_Union[ImageData, _Mapping]] = ..., alerts: _Optional[_Union[ImageData, _Mapping]] = ..., buildable: _Optional[_Union[ImageData, _Mapping]] = ..., pathable: _Optional[_Union[ImageData, _Mapping]] = ...) -> None: ...
 
 class SpatialObjectBundle(_message.Message):
     __slots__ = ("unit_type", "player_id", "player_relative", "unit_category", "unit_hit_points", "unit_hit_points_ratio", "rank", "timed_state", "selected", "cloaked", "unit_density", "build_progress", "active", "powered")

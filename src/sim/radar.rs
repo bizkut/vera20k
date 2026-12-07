@@ -57,6 +57,35 @@ pub enum RadarEventType {
     AllyUnderAttack = 16,
 }
 
+/// The outline `TickAndDrawRadarEvents @ 0x00660000` draws for a radar
+/// event's type; the other types draw nothing on the radar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RadarEventOutline {
+    /// Combat and the attack notices (white).
+    Attack,
+    /// An enemy object sensed (cyan).
+    Sensed,
+    /// A drop zone, a beacon, a completed construction and the other
+    /// non-combat notices (yellow).
+    Notice,
+}
+
+impl RadarEventType {
+    /// The outline the radar draws for this type, if any.
+    pub fn outline(self) -> Option<RadarEventOutline> {
+        Some(match self {
+            Self::Combat | Self::BaseUnderAttack | Self::HarvesterUnderAttack => {
+                RadarEventOutline::Attack
+            }
+            Self::EnemyObjectSensed => RadarEventOutline::Sensed,
+            Self::Noncombat | Self::Dropzone | Self::BeaconPlaced | Self::ConstructionComplete => {
+                RadarEventOutline::Notice
+            }
+            _ => return None,
+        })
+    }
+}
+
 impl TryFrom<i32> for RadarEventType {
     type Error = ();
 

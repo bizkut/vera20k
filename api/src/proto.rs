@@ -224,6 +224,61 @@ pub struct PlayerCommon {
 pub struct SpatialObservation {
     #[prost(message, optional, tag = "1")]
     pub screen: ::core::option::Option<SpatialScreenLayers>,
+    /// The seat's minimap (protocol 0.28).
+    #[prost(message, optional, tag = "2")]
+    pub minimap: ::core::option::Option<SpatialMinimapLayers>,
+}
+/// The minimap layers (RFC 0002 section 11): the seat's radar picture,
+/// `RadarClass` with the seat's house as the viewer, resampled onto the
+/// seat's minimap grid. A layer pixel stands for the generated radar-surface
+/// pixel holding its centre, and that pixel's cell is the radar's own inverse
+/// (`RenderCellPixel 0x00655CB8`). While the seat's radar is offline
+/// (`HouseClass::Has_Radar 0x00508DF0`: no radar building, low power, a
+/// jammer, the outage timer) the radar shows nothing: every layer is zero and
+/// `PlayerCommon.radar_online` is false. The radar shows no object types, so
+/// there is no type layer.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SpatialMinimapLayers {
+    /// 8 bits: the live terrain level of the pixel's cell.
+    #[prost(message, optional, tag = "1")]
+    pub height_map: ::core::option::Option<ImageData>,
+    /// 8 bits: 0 shrouded (the radar's shroud test, `0x00655D06..0x00655D5B`),
+    /// 1 explored, 2 in sight.
+    #[prost(message, optional, tag = "2")]
+    pub visibility_map: ::core::option::Option<ImageData>,
+    /// 8 bits: 1 inside the radar's camera window (`RadarClass::Update
+    /// 0x00656F5E..0x00657117`) for the seat's camera.
+    #[prost(message, optional, tag = "3")]
+    pub camera: ::core::option::Option<ImageData>,
+    /// 8 bits: the radar dot's house index + 1: the house its colour shows
+    /// (`Radar655F48`: a disguised object's disguise house, 0 for one disguised
+    /// as no house). The dots are `RenderCellPixel 0x00655C50`'s: the seat's
+    /// tracked objects (`TechnoClass+0x4A0`, the seat's shroud, cloak,
+    /// `RadarInvisible`, sensors), each pixel the first eligible in the
+    /// tracker's scan. A layer pixel shows the first dot that falls in it.
+    #[prost(message, optional, tag = "4")]
+    pub player_id: ::core::option::Option<ImageData>,
+    /// 8 bits: that house's `Alliance` to the seat.
+    #[prost(message, optional, tag = "5")]
+    pub player_relative: ::core::option::Option<ImageData>,
+    /// 8 bits: 1 where the dot is one of the seat's selected objects.
+    #[prost(message, optional, tag = "6")]
+    pub selected: ::core::option::Option<ImageData>,
+    /// 32 bits: as the screen's `resources`, in current sight only.
+    #[prost(message, optional, tag = "7")]
+    pub resources: ::core::option::Option<ImageData>,
+    /// 8 bits: what the radar draws over the dots: 1 an attack event's
+    /// outline, 2 an enemy sensed, 3 another notice (`TickAndDrawRadarEvents
+    /// 0x00660000`, the seat's own event array, at the event's centre), 4 a
+    /// beacon the seat sees.
+    #[prost(message, optional, tag = "8")]
+    pub alerts: ::core::option::Option<ImageData>,
+    /// 8 bits: as the screen's `buildable`.
+    #[prost(message, optional, tag = "9")]
+    pub buildable: ::core::option::Option<ImageData>,
+    /// 8 bits: as the screen's `pathable`, in current sight only.
+    #[prost(message, optional, tag = "10")]
+    pub pathable: ::core::option::Option<ImageData>,
 }
 /// One bundle of screen object layers (RFC 0002 section 11): the seat's raw
 /// units (`ObservationRaw.units`) that are drawn on one surface, ground,

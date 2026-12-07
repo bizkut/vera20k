@@ -24,6 +24,7 @@ pub(crate) mod events;
 pub(crate) mod labels;
 pub(crate) mod ledger;
 pub(crate) mod map;
+pub(crate) mod minimap;
 pub(crate) mod observe;
 pub(crate) mod player;
 pub(crate) mod query;

@@ -17,9 +17,14 @@
 //! - NEVER depends on render/, ui/, audio/, net/.
 
 pub mod events;
+pub mod facts;
 pub mod geometry;
+pub mod pick;
+pub mod seat;
+pub mod tracker;
 pub mod visibility;
 
+pub use facts::RadarFacts;
 pub use events::{RadarEvent, RadarEventSource, RadarEvents, SavedRadarEventsError};
 #[cfg(any(test, feature = "test-support"))]
 pub use events::saved_radar_fixture;

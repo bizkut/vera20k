@@ -242,6 +242,11 @@ impl RadarEvent {
         self.needs_draw
     }
 
+    /// The event's centre on the generated surface.
+    pub fn radar_pixel(&self) -> (i32, i32) {
+        self.source.radar_pixel
+    }
+
     pub fn fade(&self) -> f32 {
         self.fade
     }

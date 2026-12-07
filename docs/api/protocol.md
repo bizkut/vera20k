@@ -1,7 +1,7 @@
 # Machine API protocol
 
 How a program plays VERA20k without the window: the wire, the roles, the match's statuses and
-every request of protocol version 0.27. The design and its later phases are
+every request of protocol version 0.28. The design and its later phases are
 [RFC 0002](../rfcs/0002-machine-api-and-rl-environment.md); the messages are
 [`api/proto/vera20k_api/api.proto`](../../api/proto/vera20k_api/api.proto) and
 [`raw.proto`](../../api/proto/vera20k_api/raw.proto), whose comments describe each field. A
@@ -464,6 +464,23 @@ disguise), `player_id` (house index + 1, the worn house), `player_relative`, `un
 animation) and `selected` (the seat's selection). There is no `cargo_ratio`, `storage_ratio` or
 `placeholder` layer, and another house's detected cloaked object is not marked cloaked, because
 the raw unit carries none of them.
+
+`Observation.spatial.minimap` (`SpatialMinimapLayers`, 0.28) is the seat's radar picture,
+`RadarClass` with the seat's house as the viewer, in its minimap grid: a layer pixel stands for
+the generated radar-surface pixel holding its centre and that pixel's cell (the radar's own
+inverse). `height_map` and `buildable` are the public terrain; `visibility_map` is 0 where the
+radar's shroud test hides the cell, 1 explored, 2 in sight; `resources` and `pathable` only in
+current sight. `camera` marks the radar's camera window for the seat's camera. The dots are the
+seat's radar tracker's (`sim::seat_radar`, passed every frame as `TechnoClass+0x4A0` does): the
+objects the seat's own radar draws (its shroud, cloak, `RadarInvisible`, sensors), each layer
+pixel showing the first dot in it: `player_id` (the house the dot's colour shows + 1, a
+disguised object's disguise house), `player_relative` and `selected`. `alerts` is what the radar
+draws over the dots: 1 an attack outline, 2 an enemy sensed, 3 another notice (the seat's own
+radar events), 4 a beacon the seat sees. There is no type layer: the radar shows no types.
+While the seat's radar is offline (no radar building, low power, a jammer, the outage) every
+layer is zero and `PlayerCommon.radar_online` is false. The seat's tracker also raises the
+radar's EnemyObjectSensed events into the seat's own event array; like the array they are
+interface state, never hashed or sent to the simulation.
 
 `camera` is the remaining keyboard camera commands on the seat's own camera (RFC 0002
 section 10, `ActionUI`): `KIND_CENTER_BASE` (the house's `Get_Base_Or_Starting_Coord
@@ -948,7 +965,8 @@ recording (E12) is not built.
 
 Field numbers and enum values never change meaning. A later version adds fields, enum values and
 request kinds; the numbers of the kinds the RFC plans are reserved in `Request` and `Response`
-now. A server answers a kind it does not know with `Response.error`. Version 0.27 shows a
+now. A server answers a kind it does not know with `Response.error`. Version 0.28 adds the
+minimap layers (`SpatialMinimapLayers`, the seat's radar picture). Version 0.27 shows a
 replay observed as its recording house that seat's own sidebar strip (`ui.sidebar`): the strip
 the played frames lend, reconciled and following each played frame's House and Sidebar facts as
 the live seat's did, so a cameo's index is the one the player pressed. It is the seat's own

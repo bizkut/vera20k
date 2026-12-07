@@ -1078,7 +1078,7 @@ pub(crate) fn minimap_input_target(
     frontend: &FrontendState,
     match_state: &MatchState,
     persistence: &PersistenceState,
-) -> Option<crate::render::radar::NativeRadarInputTarget> {
+) -> Option<crate::sim::seat_radar::pick::RadarInputTarget> {
     let rect = active_minimap_screen_rect(platform, renderer, frontend, match_state, persistence);
     // Input may run before any render: the frame of the current world.
     let frame = match_state.sim_runtime.frame()?;

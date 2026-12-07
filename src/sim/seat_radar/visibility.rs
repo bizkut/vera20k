@@ -28,7 +28,7 @@ use super::geometry::{NativeRadarSurfaceGeometry, world_to_minimap_pixel};
 /// facts its presentation record captures.
 ///
 /// The client implements it for `ObjectRecord` from the frame it already
-/// captured (`render::radar::RadarFacts`); a headless seat or the core tests
+/// captured (`sim::seat_radar::RadarFacts`); a headless seat or the core tests
 /// can implement it from a `GameEntity` and the live map. The predicate is
 /// the same code either way.
 pub trait RadarSubject {
@@ -73,6 +73,22 @@ pub struct RadarProjectionFacts {
 }
 
 impl RadarProjectionFacts {
+    /// The facts for a radar with a generated surface, whose projection is
+    /// the surface's alone: the mapless fallback's fields stay unused.
+    pub fn generated(surface: NativeRadarSurfaceGeometry) -> Self {
+        Self {
+            native_surface: Some(surface),
+            world_origin_x: 0.0,
+            world_origin_y: 0.0,
+            world_width: 0.0,
+            world_height: 0.0,
+            map_offset_x: 0.0,
+            map_offset_y: 0.0,
+            map_pixel_w: 0.0,
+            map_pixel_h: 0.0,
+        }
+    }
+
     pub fn cell_axis_scale(self) -> f32 {
         if let Some(surface) = self.native_surface {
             return surface.zoom();

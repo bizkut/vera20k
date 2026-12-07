@@ -621,7 +621,7 @@ pub(crate) enum LeftUp {
     /// and, when the action the radar kept is a superweapon's, that action
     /// ([`crate::app::input::radar`]).
     Radar {
-        target: crate::render::radar::NativeRadarInputTarget,
+        target: crate::sim::seat_radar::pick::RadarInputTarget,
         super_weapon: Option<crate::sim::seat_targeting::PlaceAction<'static>>,
         /// VERA minimap beacons: the radar answered the beacon action
         /// ([`crate::app::input::radar::with_minimap_beacon`]).

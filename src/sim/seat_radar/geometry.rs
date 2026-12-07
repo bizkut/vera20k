@@ -518,6 +518,90 @@ pub fn world_to_minimap_pixel(
     (px, py)
 }
 
+/// The radar's camera-window rectangle in generated-primary pixels
+/// (`RadarClass+0x14DC..0x14F8`). Moved from `render/radar/viewport.rs`: the
+/// windowed client draws it and a seat's minimap `camera` layer fills it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NativeRadarRect {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+
+/// `RadarClass::Update @ 0x00656F5E..0x00657117` camera-window rectangle in
+/// generated-primary coordinates. The x origin-minus-one fix lives in
+/// `cell_to_surface_pixel`; sizes preserve the native x87 operation order.
+pub fn native_viewport_rect(
+    surface: NativeRadarSurfaceGeometry,
+    center_cell: (u16, u16),
+    tactical_width: i32,
+    tactical_height: i32,
+    world_zoom: f32,
+) -> NativeRadarRect {
+    // VERA's wheel zoom changes the visible world extent, independently of
+    // the radar/UI scale. Feed world pixels to the unchanged native worker.
+    let tactical_width = (tactical_width as f32 / world_zoom).round() as i32;
+    let tactical_height = (tactical_height as f32 / world_zoom).round() as i32;
+    let center = surface.cell_to_surface_pixel(center_cell);
+    native_viewport_rect_from_center(surface, center, tactical_width, tactical_height)
+}
+
+pub fn native_viewport_rect_from_center(
+    surface: NativeRadarSurfaceGeometry,
+    center: (i32, i32),
+    tactical_width: i32,
+    tactical_height: i32,
+) -> NativeRadarRect {
+    let zoom = load_f32(surface.zoom());
+    let denom_x = div(load_f32(60.0), zoom);
+    // `0x00657031..0x00657054` executes FSTP dword before either vertical
+    // division. Keeping the quotient in extended precision changes boundary
+    // results (for example raw 19x10, tactical height 570: 280 instead of
+    // native 279).
+    let denom_y = load_f32(store_f32(div(load_f32(30.0), zoom)));
+    let width_twice = add(load_i32(tactical_width), load_i32(tactical_width));
+    let height_twice = add(load_i32(tactical_height), load_i32(tactical_height));
+    let w = native_ftol(add(div(width_twice, denom_x), load_f32(1.0)));
+    let h_float = div(height_twice, denom_y);
+    let h = native_ftol(h_float);
+    let mut x = center
+        .0
+        .wrapping_sub(native_ftol(div(load_i32(tactical_width), denom_x)));
+    let mut y = center
+        .1
+        .wrapping_sub(native_ftol(mul(h_float, load_f32(0.5))));
+    let size = surface.generated_size();
+
+    if x < 0 {
+        x = 0;
+    } else if size.0 <= x.wrapping_add(w) {
+        x = size.0.wrapping_sub(1).wrapping_sub(w);
+    }
+    if y < 0 {
+        y = 0;
+    } else if size.1 <= y.wrapping_add(h) {
+        y = size.1.wrapping_sub(1).wrapping_sub(h);
+    }
+    NativeRadarRect { x, y, w, h }
+}
+
+fn load_i32(value: i32) -> X87Value {
+    X87Chop53::load_i32(value)
+}
+
+fn add(lhs: X87Value, rhs: X87Value) -> X87Value {
+    X87Chop53::add(lhs, rhs)
+}
+
+fn mul(lhs: X87Value, rhs: X87Value) -> X87Value {
+    X87Chop53::mul(lhs, rhs)
+}
+
+fn div(lhs: X87Value, rhs: X87Value) -> X87Value {
+    X87Chop53::div(lhs, rhs).expect("positive radar divisor")
+}
+
 #[cfg(all(test, tests_sim_p_s))]
 #[path = "geometry_tests.rs"]
 mod tests;

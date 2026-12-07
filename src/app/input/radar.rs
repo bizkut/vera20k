@@ -4,7 +4,7 @@
 //! (`0x006539E6..0x00653A83`) except a held left button (flags `0x22`; the
 //! map gadget's mask `0xDF` drops RIGHTHELD, `0x00652D79`). It picks
 //! the radar pixel with `GetObjectAtRadarPixel @ 0x00656750`
-//! ([`crate::render::radar::NativeRadarInputTarget`]) and does nothing for
+//! ([`crate::sim::seat_radar::pick::RadarInputTarget`]) and does nothing for
 //! the empty Cell (0,0) that pick starts from (`0x00653AC6..0x00653AD6`).
 //!
 //! A left event then asks one action ([`action`]): the armed superweapon's,
@@ -35,15 +35,15 @@ use crate::app::PlatformState;
 use crate::app::diagnostics::state::DiagnosticsState;
 use crate::app::frontend::state::FrontendState;
 use crate::app::input::dispatch::LeftUp;
-use crate::sim::seat_cursor::HoverObject;
 use crate::app::match_runtime::state::MatchState;
 use crate::app::persistence::PersistenceState;
 use crate::app::process_assets::ProcessAssets;
 use crate::app::renderer_state::RendererState;
 use crate::app::types::{CursorFeedbackKind, CursorId};
 use crate::audio::sfx::SfxPlayer;
-use crate::render::radar::NativeRadarInputTarget;
 use crate::sim::seat_cursor::ActionQuery;
+use crate::sim::seat_cursor::HoverObject;
+use crate::sim::seat_radar::pick::RadarInputTarget;
 use crate::sim::seat_targeting::PlaceAction;
 use winit::event::MouseButton;
 
@@ -359,7 +359,7 @@ pub(crate) fn minimap_beacon_armed(
 /// The radar action for the pixel under the cursor, as [`begin_context_press`],
 /// [`finish_order_press`] and [`cursor`] ask it.
 struct Hover {
-    target: NativeRadarInputTarget,
+    target: RadarInputTarget,
     action: Option<RadarAction>,
     /// Whether the player has not mapped the pick's Cell
     /// (`MapClass::IsShrouded @ 0x00586360`, `0x00653B1E`).
