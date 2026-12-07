@@ -12,12 +12,14 @@ the observation (another house's unit's facing, say) is -1 in its column.
 
 The feature-layer interface (`AgentInterfaceFormat` with
 `action_space=FEATURES`) adds `feature_screen`, the screen layers as int32
-[plane, y, x] in `SCREEN_FEATURES` order, `available_actions`,
-`camera_position`/`camera_size`, `control_groups`, `single_select` and
-`multi_select`. `available_actions` is a projection of the server's own
-answers in that observation (the selection's abilities, the sidebar's
-cameos and the armed pointer): the server stays the judge of every action,
-and a function listed available may still be refused when it is issued.
+[plane, y, x] in `SCREEN_FEATURES` order, `feature_minimap`, the seat's radar
+picture as int32 [plane, y, x] in `MINIMAP_FEATURES` order (all zero while
+its radar is offline), `available_actions`, `camera_position`/`camera_size`,
+`control_groups`, `single_select` and `multi_select`. `available_actions` is
+a projection of the server's own answers in that observation (the
+selection's abilities, the sidebar's cameos, the armed pointer and whether
+the radar is online): the server stays the judge of every action, and a
+function listed available may still be refused when it is issued.
 """
 from __future__ import annotations
 
@@ -433,6 +435,37 @@ def match_screen_features(data: raw_pb2.ResponseData, houses: int) -> tuple[Feat
         max_strength=max((unit.strength for unit in data.unit_types), default=0))
 
 
+# The minimap planes, `SpatialMinimapLayers` in field order: the radar draws
+# no object types, so there is no type plane. `player_id`'s scale is the
+# match's (`minimap_features`).
+_MINIMAP = (
+    ('height_map', FeatureType.SCALAR, 16),
+    ('visibility_map', FeatureType.CATEGORICAL, 3),
+    ('camera', FeatureType.CATEGORICAL, 2),
+    ('player_id', FeatureType.CATEGORICAL, 0),
+    ('player_relative', FeatureType.CATEGORICAL, 5),
+    ('selected', FeatureType.CATEGORICAL, 2),
+    ('resources', FeatureType.SCALAR, _RESOURCE_CAP),
+    ('alerts', FeatureType.CATEGORICAL, 5),
+    ('buildable', FeatureType.CATEGORICAL, 2),
+    ('pathable', FeatureType.CATEGORICAL, 2),
+)
+
+
+def minimap_features(houses: int = -1) -> tuple[Feature, ...]:
+    """The planes of `feature_minimap` in order. `houses` (the match's
+    houses) scales the owner plane; left out, its scale is 0.
+    `VeraEnv.minimap_features` is the current match's table."""
+    return tuple(Feature(index, name, 'minimap', name, kind,
+                         houses + 1 if name == 'player_id' else scale)
+                 for index, (name, kind, scale) in enumerate(_MINIMAP))
+
+
+# The planes' order, names and fixed scales; the match's scales are
+# `VeraEnv.minimap_features` (`minimap_features` with its houses).
+MINIMAP_FEATURES = minimap_features()
+
+
 class SelectUnit(enum.IntEnum):
     """Columns of `single_select` and `multi_select`: the seat's selection,
     in its order, from its raw units."""
@@ -452,11 +485,14 @@ class ControlGroupColumn(enum.IntEnum):
     count = 1
 
 
-def feature_observation_spec(screen: tuple[int, int]) -> dict[str, tuple]:
+def feature_observation_spec(screen: tuple[int, int],
+                             minimap: tuple[int, int]) -> dict[str, tuple]:
     """The keys the feature-layer interface adds, and their shapes."""
     width, height = screen
+    minimap_width, minimap_height = minimap
     return {
         'feature_screen': (len(SCREEN_FEATURES), height, width),
+        'feature_minimap': (len(MINIMAP_FEATURES), minimap_height, minimap_width),
         'available_actions': (None,),
         'camera_position': (2,),
         'camera_size': (2,),
@@ -486,6 +522,17 @@ def feature_screen(observation: Any, screen: tuple[int, int]) -> np.ndarray:
     return out
 
 
+def feature_minimap(observation: Any, minimap: tuple[int, int]) -> np.ndarray:
+    """`Observation.spatial.minimap` as int32 [plane, y, x] in
+    `MINIMAP_FEATURES` order; a plane the observation left out is zeros."""
+    width, height = minimap
+    layers = observation.spatial.minimap
+    out = np.zeros((len(MINIMAP_FEATURES), height, width), dtype=np.int32)
+    for feature in MINIMAP_FEATURES:
+        out[feature.index] = _plane(getattr(layers, feature.field), height, width)
+    return out
+
+
 def available_actions(observation: Any, functions: Sequence[Any]) -> list[int]:
     """The function ids the observation offers, in id order: the general
     block (camera, selection, sidebar, modes, keys: the server answers them
@@ -494,9 +541,11 @@ def available_actions(observation: Any, functions: Sequence[Any]) -> list[int]:
     when not), each production row its type's sidebar cameo allows (Build:
     enabled and not at its limit; Hold: building; Cancel and CancelAll:
     building, held, queued or ready; Place: ready), each launch its ready
-    superweapon cameo, and the house-wide rows that name no type. Only the
-    server's answers are read: an available function may still be refused
-    when it is issued."""
+    superweapon cameo, and the house-wide rows that name no type. The
+    minimap forms (`Smart_minimap`, `<Row>_minimap`, `Launch_<Type>_minimap`)
+    also need the seat's radar online (`PlayerCommon.radar_online`): an
+    offline radar takes no click. Only the server's answers are read: an
+    available function may still be refused when it is issued."""
     abilities: dict[int, set[str]] = {}
     for ability in observation.abilities:
         abilities.setdefault(int(ability.command), set()).add(
@@ -508,28 +557,36 @@ def available_actions(observation: Any, functions: Sequence[Any]) -> list[int]:
     for strip in observation.ui.sidebar.strips:
         for cameo in strip.cameos:
             cameos[(cameo.type, bool(cameo.superweapon))] = cameo
+    radar = bool(observation.player_common.radar_online)
     available = []
     for function in functions:
+        kind = function.kind
+        if kind in _MINIMAP_KINDS and not radar:
+            continue
         if isinstance(function, actions_lib.FeatureFunction) and function.id < len(
                 actions_lib.GENERAL_FUNCTIONS):
             available.append(function.id)
             continue
-        kind = function.kind
-        if kind in ('unit_command', 'selection_order'):
+        if kind in ('unit_command', 'unit_command_minimap', 'selection_order'):
             forms = abilities.get(function.command, ())
-            if kind in forms or (forms and function.target in both):
+            form = 'unit_command' if kind == 'unit_command_minimap' else kind
+            if form in forms or (forms and function.target in both):
                 available.append(function.id)
         elif kind == 'house_order' and not function.type:
             available.append(function.id)
-        elif kind in ('house_order', 'place', 'launch', 'launch_now'):
-            cameo = cameos.get((function.type, kind in ('launch', 'launch_now')))
+        elif kind in ('house_order', 'place', 'launch', 'launch_minimap', 'launch_now'):
+            cameo = cameos.get((function.type, kind != 'house_order' and kind != 'place'))
             if cameo is not None and _cameo_allows(function, cameo):
                 available.append(function.id)
     return available
 
 
+# The lowering kinds of the radar's clicks.
+_MINIMAP_KINDS = ('smart_minimap', 'unit_command_minimap', 'launch_minimap')
+
+
 def _cameo_allows(function: Any, cameo: Any) -> bool:
-    if function.kind in ('place', 'launch', 'launch_now'):
+    if function.kind in ('place', 'launch', 'launch_minimap', 'launch_now'):
         return bool(cameo.ready)
     if function.command == 9:  # Produce: Build_<Type>_quick
         return bool(cameo.enabled) and not cameo.at_build_limit
@@ -542,13 +599,17 @@ def _cameo_allows(function: Any, cameo: Any) -> bool:
 class FeatureLayers:
     """The feature-layer keys of one match's observations."""
 
-    def __init__(self, screen: tuple[int, int], functions: Sequence[Any],
-                 type_ids: Mapping[str, int], screen_features: Sequence[Feature]) -> None:
+    def __init__(self, screen: tuple[int, int], minimap: tuple[int, int],
+                 functions: Sequence[Any], type_ids: Mapping[str, int],
+                 screen_features: Sequence[Feature],
+                 minimap_features: Sequence[Feature]) -> None:
         self.screen = screen
+        self.minimap = minimap
         self.functions = functions
         self.type_ids = type_ids
         # The planes with the match's scales.
         self.screen_features = tuple(screen_features)
+        self.minimap_features = tuple(minimap_features)
 
     def transform(self, response: pb.ResponseObservation) -> dict[str, Any]:
         observation = response.observation
@@ -557,6 +618,7 @@ class FeatureLayers:
         units = {unit.tag: unit for unit in raw.units}
         out: dict[str, Any] = {
             'feature_screen': feature_screen(observation, self.screen),
+            'feature_minimap': feature_minimap(observation, self.minimap),
             'available_actions': np.array(
                 available_actions(observation, self.functions), dtype=np.int64),
             'camera_position': np.array([camera.x, camera.y], dtype=np.float32),

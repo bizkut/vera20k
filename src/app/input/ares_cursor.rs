@@ -51,10 +51,10 @@
 //! The action query owns the override table in core; cursor art stays in
 //! the client. No simulation state, RNG draw or hash depends on the table.
 
-use crate::sim::seat_cursor::ActionQuery;
 use crate::app::types::{CursorFeedbackKind, CursorId};
 use crate::rules::ares_mouse_cursor::{MouseCursors, index};
 use crate::rules::ruleset::RuleSet;
+use crate::sim::seat_radar::action::{RadarOrder, RadarSuperWeapon};
 
 use crate::sim::seat_cursor::ares_cursor::action;
 /// Whether the match cursor draws every cursor through the `[MouseCursors]`
@@ -94,47 +94,15 @@ impl CursorPresentation for CursorOverrides {
             .unwrap_or_else(|| action_cursor(action))
     }
 
-    /// The native action of a What_Action answer, as 10057F10 receives it.
-    /// With more than one object selected an out-of-range Attack reaches its
-    /// switch as action 6, the vanilla fall-through into Harvest's cursor.
+    /// The native action of a What_Action answer, as 10057F10 receives it
+    /// ([`CursorOverrides::native_action`]); the on-line mode's TogglePower
+    /// cursors are the client's own answers.
     fn native_action(&self, kind: CursorFeedbackKind, selected_count: usize) -> Option<u8> {
-        use CursorFeedbackKind as Kind;
-        use action::*;
-        Some(match kind {
-            Kind::Default => NONE,
-            Kind::Select | Kind::FriendlyUnit | Kind::FriendlyStructure => SELECT,
-            Kind::Move => MOVE,
-            Kind::AttackMove => ATTACK_MOVE_NAV,
-            Kind::GuardArea => GUARD_AREA,
-            Kind::EnemyUnit | Kind::EnemyStructure => ATTACK,
-            Kind::EnemyOutOfRange if selected_count == 1 => ATTACK,
-            Kind::EnemyOutOfRange | Kind::Harvest => HARVEST,
-            Kind::Invalid => NO_MOVE,
-            Kind::NoIvanBomb => NO_IVAN_BOMB,
-            Kind::Enter if self.answered_capture() => CAPTURE,
-            Kind::Enter => ENTER,
-            Kind::EnterTunnel => 0x23,
-            Kind::Grind => REPAIR,
-            Kind::NoEnter => NO_ENTER,
-            Kind::Tote => TOTE,
-            Kind::Heal => HEAL,
-            Kind::EngineerDamage => DAMAGE,
-            Kind::RepairAction(true) => GREPAIR,
-            Kind::RepairAction(false) => NO_GREPAIR,
-            Kind::Demolish => SABOTAGE,
-            Kind::WeaponDemolish => DEMOLISH,
-            Kind::AirStrike => AIRSTRIKE,
-            Kind::IvanBomb => IVAN_BOMB,
-            Kind::DisarmBomb => DISARM_BOMB,
-            Kind::Detonate => DETONATE,
-            Kind::Deploy => SELF_DEPLOY,
-            Kind::NoDeploy => NO_DEPLOY,
-            Kind::TogglePower(true) => TOGGLE_POWER,
-            Kind::TogglePower(false) => NO_TOGGLE_POWER,
-            // DetermineAction's other modes and the cursor's, never a What_Action
-            // answer.
-            _ => return None,
-        })
+        match kind {
+            CursorFeedbackKind::TogglePower(true) => Some(action::TOGGLE_POWER),
+            CursorFeedbackKind::TogglePower(false) => Some(action::NO_TOGGLE_POWER),
+            kind => CursorOverrides::native_action(self, kind.what_action()?, selected_count),
+        }
     }
 }
 
@@ -232,7 +200,7 @@ pub(crate) fn tactical(
     rules: Option<&RuleSet>,
 ) -> CursorFeedbackKind {
     let (Some(action), Some(rules)) = (
-        overrides.native_action(kind, selected_count),
+        CursorPresentation::native_action(overrides, kind, selected_count),
         rules.filter(|rules| rules.ares()),
     ) else {
         return kind;
@@ -265,122 +233,60 @@ fn drawn(cursors: &MouseCursors, cursor: i32, mini: bool) -> Option<[i32; 5]> {
     Some([frame, count, entry.interval, entry.hot_x, entry.hot_y])
 }
 
-/// `RadarClass_GetMouseAction_AllowMinimap @ 100583F0` (hook `0x653CA6`) for
-/// a What_Action answer: with an override the radar keeps the action only
-/// when its cursor has radar frames (`MiniFrame >= 0`) and draws the cursor
-/// 10057F10 picks; without one `vanilla`, the stock keep table (`0x653CAB`),
-/// decides. A kept action that draws the stock frames stays `vanilla`.
-/// `vanilla` without Ares. `overrides` is the table the query answering
-/// `kind` wrote.
-pub(crate) fn radar_action(
-    query: &ActionQuery<'_>,
-    kind: CursorFeedbackKind,
+/// The radar cursor 10057F10 draws for an action `AllowMinimap` kept
+/// (`RadarClass_GetMouseAction_AllowMinimap @ 100583F0`, hook `0x653CA6`;
+/// [`crate::sim::seat_radar::action::RadarAction::Ares`]): its override over
+/// a mapped or a shrouded Cell, or the stock keep table's cursor (`vanilla`)
+/// where that draws the same frames in both.
+pub(crate) fn radar_order_cursor(
+    action: u8,
     overrides: &CursorOverrides,
-    vanilla: Option<crate::app::input::radar::RadarAction>,
-) -> Option<crate::app::input::radar::RadarAction> {
-    if !query.rules.is_some_and(|rules| rules.ares()) {
-        return vanilla;
-    }
-    let Some(action) = overrides.native_action(kind, query.selected.len()) else {
-        return vanilla;
-    };
-    let Some(cursor) = overrides.override_for(action) else {
-        return vanilla;
-    };
-    let cursors = query.rules?.ares_mouse_cursors();
-    if cursors.get(cursor)?.mini_frame < 0 {
-        return None;
-    }
-    let lead = query.lead_moves_to_shroud();
-    let (main, shrouded) = (
+    vanilla: Option<RadarOrder>,
+    shrouded: bool,
+    lead: bool,
+    rules: Option<&RuleSet>,
+) -> CursorId {
+    let (main, under_shroud) = (
         overrides.cursor_from_action(action, false, lead),
         overrides.cursor_from_action(action, true, lead),
     );
-    let stock = |shrouded: bool| {
-        let (row, mini) =
-            crate::render::cursor_atlas::vanilla_row(vanilla?.cursor(shrouded, lead))?;
-        drawn(cursors, i32::from(row), mini)
-    };
-    if vanilla.is_some()
-        && stock(false) == drawn(cursors, main, true)
-        && stock(true) == drawn(cursors, shrouded, true)
-    {
-        return vanilla;
+    if let (Some(vanilla), Some(rules)) = (vanilla, rules) {
+        let cursors = rules.ares_mouse_cursors();
+        let stock = |shrouded: bool| {
+            let (row, mini) = crate::render::cursor_atlas::vanilla_row(
+                crate::app::input::radar::order_cursor(vanilla, shrouded, lead),
+            )?;
+            drawn(cursors, i32::from(row), mini)
+        };
+        if stock(false) == drawn(cursors, main, true)
+            && stock(true) == drawn(cursors, under_shroud, true)
+        {
+            return crate::app::input::radar::order_cursor(vanilla, shrouded, lead);
+        }
     }
-    Some(crate::app::input::radar::RadarAction::Ares { main, shrouded })
+    cursor_id(if shrouded { under_shroud } else { main }, true)
 }
 
-/// A superweapon cursor: `SWTypeExt::ExtData::WhatAction @ 10033EB0` for a
-/// type with Ares cursors ([`crate::rules::ruleset::RuleSet::
-/// ares_super_weapon_cursors`]): `Cursor` over a cell it may fire at (`allowed`: its
-/// SW.FireIntoShroud test and its handler's CanFireAt, the shared
-/// `super_weapon_target_check`), `NoCursor` elsewhere. Ares sets it as the
-/// override of every action (`Actions::Set @ 10057E40`, action -1), so it is
-/// the cursor whatever the shroud mode does to the action. `None` for the
-/// other types, and without the Ares superweapons.
-pub(crate) fn super_weapon_cursor(rules: &RuleSet, section: &str, allowed: bool) -> Option<i32> {
-    if !rules.ares_form() {
-        return None;
+/// The radar cursor for an armed Ares superweapon
+/// ([`crate::sim::seat_radar::action::RadarAction::AresSuperWeapon`]): its
+/// `Cursor`/`NoCursor`, or the index map's targeting cursor (`vanilla`, an
+/// allowed launch of the armed type) where that draws the same frames.
+pub(crate) fn radar_super_weapon_cursor(
+    cursor: i32,
+    vanilla: Option<RadarSuperWeapon>,
+    rules: Option<&RuleSet>,
+) -> CursorId {
+    if let (Some(vanilla), Some(rules)) = (vanilla, rules) {
+        let cursors = rules.ares_mouse_cursors();
+        let stock = crate::render::cursor_atlas::vanilla_row(
+            crate::app::input::radar::super_weapon_cursor(vanilla),
+        )
+        .and_then(|(row, mini)| drawn(cursors, i32::from(row), mini));
+        if stock.is_some() && stock == drawn(cursors, cursor, true) {
+            return crate::app::input::radar::super_weapon_cursor(vanilla);
+        }
     }
-    let cursors = rules.ares_super_weapon_cursors(section)?;
-    Some(if allowed {
-        cursors.cursor
-    } else {
-        cursors.no_cursor
-    })
-}
-
-/// The radar's armed Ares superweapon (`RadarClass_GetMouseAction_
-/// CustomSWAction @ 10034D00`, hook `0x653B3A`, then `0x653CA6`): kept only
-/// when its cursor has radar frames; a disallowed cell keeps no launch. An
-/// allowed launch stays the stock index map's answer (`vanilla`) when that
-/// draws the same frames and its action is the armed type's `Action=`, so
-/// SPECIAL_PLACE launches the armed type from it too (hook `0x4AC20C`,
-/// `seat_targeting::special_place_type`). `None` for a type without Ares cursors,
-/// and without the Ares superweapons.
-pub(crate) fn radar_super_weapon(
-    query: &ActionQuery<'_>,
-    armed: usize,
-    cell: (u16, u16),
-    vanilla: Option<crate::app::input::radar::RadarAction>,
-) -> Option<Option<crate::app::input::radar::RadarAction>> {
-    let rules = query.rules.filter(|rules| rules.ares_form())?;
-    let section = rules.super_weapon_order.get(armed)?;
-    rules.ares_super_weapon_cursors(section)?;
-    let allowed = query
-        .viewer
-        .zip(query.sim.interner().get(section))
-        .is_some_and(|(viewer, sw_type)| {
-            query
-                .sim
-                .super_weapon_target_check(rules, viewer, sw_type, cell, false)
-                .is_ok()
-        });
-    let cursor = super_weapon_cursor(rules, section, allowed)?;
-    let cursors = rules.ares_mouse_cursors();
-    if cursors.get(cursor).is_none_or(|entry| entry.mini_frame < 0) {
-        return Some(None);
-    }
-    let stock = vanilla.and_then(|vanilla| {
-        let (row, mini) = crate::render::cursor_atlas::vanilla_row(vanilla.cursor(false, false))?;
-        drawn(cursors, i32::from(row), mini)
-    });
-    let launches_armed = matches!(
-        vanilla,
-        Some(crate::app::input::radar::RadarAction::SuperWeapon(stock))
-            if rules
-                .super_weapon(section)
-                .is_some_and(|sw| sw.has_action(stock.action_name()))
-    );
-    if allowed && launches_armed && stock.is_some() && stock == drawn(cursors, cursor, true) {
-        return Some(vanilla);
-    }
-    Some(Some(
-        crate::app::input::radar::RadarAction::AresSuperWeapon {
-            cursor,
-            launch: allowed,
-        },
-    ))
+    cursor_id(cursor, true)
 }
 
 

@@ -16,13 +16,20 @@ seat's `unit_tags` when the row takes units, then a `world` cell or a
 
 Feature-layer functions. `feature_functions` builds the screen interface's
 table: a general block whose ids are pinned (`GENERAL_FUNCTIONS`: camera,
-selection, the sidebar, the input modes and keys), then a block generated
-from the same `RequestData.abilities`, in ability order: each order row the
-seat's units take as `<Row>_screen` (`ActionUnitCommand` at a screen point)
-and `<Row>_quick` (the row for the seat's selection), each production row as
-`Build_<Type>_quick`, `Hold_<Type>_quick`, `Cancel_<Type>_quick`,
-`CancelAll_<Type>_quick`, and `Place_<Type>_screen` / `Launch_<Type>_screen`
-through the type's sidebar cameo. The generated ids hold for the rules hash
+selection, the sidebar, the input modes and keys, the minimap's order click
+`Smart_minimap`), then a block generated from the same
+`RequestData.abilities`, in ability order: each order row the seat's units
+take as `<Row>_screen` (`ActionUnitCommand` at a screen point),
+`<Row>_minimap` (the same at a minimap point, the radar's pick, for a row
+whose target takes a cell) and `<Row>_quick` (the row for the seat's
+selection), each production row as `Build_<Type>_quick`, `Hold_<Type>_quick`,
+`Cancel_<Type>_quick`, `CancelAll_<Type>_quick`, and `Place_<Type>_screen` /
+`Launch_<Type>_screen` through the type's sidebar cameo, with
+`Launch_<Type>_minimap` for a superweapon the radar launches
+(`SuperWeaponData.radar_launch`). There is no `Place_<Type>_minimap`: the
+cameo press that arms a building clears the selection, and with nothing
+selected and no superweapon armed the radar answers no action (its press
+only recentres the view). The generated ids hold for the rules hash
 the abilities came from (`ResponseData.rules_hash`): `Functions.rules_hash`
 carries it, and a client checks it against the match's before reusing ids.
 `to_actions` lowers a `FunctionCall` to the wire actions of one batch, with
@@ -311,6 +318,8 @@ GENERAL_FUNCTIONS = _general((
     ('auto_load', 'auto_load', (), 0),
     ('cheer', 'cheer', (), 0),
     ('diplomacy', 'diplomacy', (PLAYER_ID,), 0),
+    # The radar's order click at a minimap point (protocol 0.28).
+    ('Smart_minimap', 'smart_minimap', (MINIMAP,), 0),
 ))
 
 # Order-table rows by number (RFC 0001 appendix 8.3) the lowering names.
@@ -319,20 +328,24 @@ _ROW_PLACE = 12
 _ROW_LAUNCH = 19
 _ROWS_BY_VALUE = (27, 28, 31)
 
+# The generated forms of an order row the seat's units take, by its target:
+# `_quick` without a point, `_screen` at the screen's pick, `_minimap` at the
+# radar's pick for a row whose target takes a cell.
 _UNIT_FORMS = {
     raw_pb2.ABILITY_TARGET_NONE: ('quick',),
-    raw_pb2.ABILITY_TARGET_CELL: ('screen',),
+    raw_pb2.ABILITY_TARGET_CELL: ('screen', 'minimap'),
     raw_pb2.ABILITY_TARGET_UNIT: ('screen',),
-    raw_pb2.ABILITY_TARGET_CELL_OR_UNIT: ('screen',),
-    raw_pb2.ABILITY_TARGET_CELL_OR_NONE: ('quick', 'screen'),
-    raw_pb2.ABILITY_TARGET_ANY: ('quick', 'screen'),
+    raw_pb2.ABILITY_TARGET_CELL_OR_UNIT: ('screen', 'minimap'),
+    raw_pb2.ABILITY_TARGET_CELL_OR_NONE: ('quick', 'screen', 'minimap'),
+    raw_pb2.ABILITY_TARGET_ANY: ('quick', 'screen', 'minimap'),
 }
 
 
 def feature_functions(abilities: Iterable[raw_pb2.Ability], rules_hash: int,
                       fires_on_press: Iterable[str] = (), houses: int | None = None,
                       cameos: int | None = None, screen: tuple[int, int] | None = None,
-                      minimap: tuple[int, int] | None = None) -> Functions:
+                      minimap: tuple[int, int] | None = None,
+                      radar_launch: Iterable[str] = ()) -> Functions:
     """`GENERAL_FUNCTIONS`, then the functions generated from `abilities`
     (`RequestData.abilities` of the match whose rules hash is `rules_hash`),
     in ability order. A row that takes a cell but no units and is neither a
@@ -340,13 +353,16 @@ def feature_functions(abilities: Iterable[raw_pb2.Ability], rules_hash: int,
     mode's click is its screen input. A superweapon in `fires_on_press`
     (`SuperWeaponData.fires_on_press`: its cameo's press fires it) is
     `Launch_<Type>_quick`, the press alone; the others are
-    `Launch_<Type>_screen`. `houses` (the match's house count) and `cameos`
-    (the most cameos a strip can hold: its buildable types and
-    superweapons) size the `player_id` and `cameo_id` arguments in place of
-    the engine bounds; `screen` and `minimap` (the interface's layer sizes)
-    size the points (`Functions.sizes`)."""
+    `Launch_<Type>_screen`, and those in `radar_launch`
+    (`SuperWeaponData.radar_launch`) `Launch_<Type>_minimap` too. `houses`
+    (the match's house count) and `cameos` (the most cameos a strip can
+    hold: its buildable types and superweapons) size the `player_id` and
+    `cameo_id` arguments in place of the engine bounds; `screen` and
+    `minimap` (the interface's layer sizes) size the points
+    (`Functions.sizes`)."""
     functions = list(GENERAL_FUNCTIONS)
     immediate = set(fires_on_press)
+    on_radar = set(radar_launch)
 
     def add(name: str, kind: str, args: tuple[str, ...], ability: raw_pb2.Ability) -> None:
         functions.append(FeatureFunction(
@@ -360,8 +376,10 @@ def feature_functions(abilities: Iterable[raw_pb2.Ability], rules_hash: int,
             for form in _UNIT_FORMS.get(ability.target, ()):
                 if form == 'quick':
                     add(f'{ability.name}_quick', 'selection_order', (), ability)
-                else:
+                elif form == 'screen':
                     add(f'{ability.name}_screen', 'unit_command', (SCREEN,), ability)
+                else:
+                    add(f'{ability.name}_minimap', 'unit_command_minimap', (MINIMAP,), ability)
         elif ability.type:
             stem = ability.name
             if ability.command == _ROW_PLACE:
@@ -370,6 +388,8 @@ def feature_functions(abilities: Iterable[raw_pb2.Ability], rules_hash: int,
                 add(f'{stem}_quick', 'launch_now', (), ability)
             elif ability.command == _ROW_LAUNCH:
                 add(f'{stem}_screen', 'launch', (SCREEN,), ability)
+                if ability.type in on_radar:
+                    add(f'{stem}_minimap', 'launch_minimap', (MINIMAP,), ability)
             elif ability.target == raw_pb2.ABILITY_TARGET_NONE:
                 if ability.command == _ROW_PRODUCE:
                     stem = 'Build_' + ability.type
@@ -405,7 +425,8 @@ def match_feature_functions(data: raw_pb2.ResponseData, game_info: Any,
         data.abilities, data.rules_hash,
         [weapon.name for weapon in data.superweapons if weapon.fires_on_press],
         houses=match_houses(game_info), cameos=len(data.unit_types) + len(data.superweapons),
-        screen=screen, minimap=minimap)
+        screen=screen, minimap=minimap,
+        radar_launch=[weapon.name for weapon in data.superweapons if weapon.radar_launch])
 
 
 class LoweringContext(NamedTuple):
@@ -492,6 +513,13 @@ STATE_EFFECTS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
     # A press that fires at once arms no pointer and keeps the selection
     # (`SuperWeaponClick::Launch` adds only the launch command).
     'launch_now': (frozenset(), frozenset()),
+    # The minimap forms read no camera: a minimap point is the radar's,
+    # whatever the view. The radar's order click never selects; without an
+    # action it recentres the view, with one its release may place the armed
+    # building or fire the Super.
+    'smart_minimap': (frozenset({CAMERA, POINTER}), frozenset()),
+    'unit_command_minimap': (frozenset(), frozenset()),
+    'launch_minimap': (frozenset({SELECTION, POINTER}), frozenset({POINTER})),
 }
 
 
@@ -548,7 +576,8 @@ def _enum(value: Any, size: int, name: str) -> int:
 def to_actions(functions: Functions, call: FunctionCall,
                context: LoweringContext) -> list[raw_pb2.Action]:
     """The wire actions for `call`, without ids, in batch order: empty for
-    `no_op`. Spatial actions carry the context's camera revision. A
+    `no_op`. Spatial actions carry the context's camera revision; the
+    minimap forms carry none (a minimap point is the radar's). A
     `Place_`/`Launch_` call is its cameo's press and the release together,
     so one batch takes or refuses both.
 
@@ -596,6 +625,9 @@ def to_actions(functions: Functions, call: FunctionCall,
     if kind == 'smart':
         return [action(spatial, spatial_order=raw_pb2.ActionSpatialOrder(
             point=_point(args[SCREEN])))]
+    if kind == 'smart_minimap':
+        return [action(spatial_order=raw_pb2.ActionSpatialOrder(
+            point=_point(args[MINIMAP]), on_minimap=True))]
     if kind == 'formation_line':
         return [action(spatial, formation_line=raw_pb2.ActionFormationLine(
             path=[_point(args[SCREEN]), _point(args[SCREEN2])],
@@ -633,6 +665,9 @@ def to_actions(functions: Functions, call: FunctionCall,
     if kind == 'unit_command':
         return [action(spatial, unit_command=raw_pb2.ActionUnitCommand(
             command=function.command, point=_point(args[SCREEN])))]
+    if kind == 'unit_command_minimap':
+        return [action(unit_command=raw_pb2.ActionUnitCommand(
+            command=function.command, point=_point(args[MINIMAP]), on_minimap=True))]
     if kind in ('selection_order', 'house_order'):
         order = raw_pb2.ActionRawOrder(command=function.command)
         if function.type:
@@ -650,8 +685,8 @@ def to_actions(functions: Functions, call: FunctionCall,
         # The press fires it: no target click follows.
         return [action(cameo_click=raw_pb2.ActionCameoClick(
             tab=tab, index=index, button=raw_pb2.CAMEO_BUTTON_LEFT))]
-    if kind in ('place', 'launch'):
-        superweapon = kind == 'launch'
+    if kind in ('place', 'launch', 'launch_minimap'):
+        superweapon = kind != 'place'
         armed = context.super_weapon_type if superweapon else context.placement_type
         batch = []
         if armed != function.type:
@@ -665,6 +700,11 @@ def to_actions(functions: Functions, call: FunctionCall,
             tab, index = cameo
             batch.append(action(cameo_click=raw_pb2.ActionCameoClick(
                 tab=tab, index=index, button=raw_pb2.CAMEO_BUTTON_LEFT)))
+        if kind == 'launch_minimap':
+            # The radar's release: a minimap point, no camera revision.
+            batch.append(action(super_weapon_target=raw_pb2.ActionSuperWeaponTarget(
+                point=_point(args[MINIMAP]), on_minimap=True)))
+            return batch
         point = _point(args[SCREEN])
         if superweapon:
             batch.append(action(spatial, super_weapon_target=raw_pb2.ActionSuperWeaponTarget(
@@ -705,7 +745,8 @@ def _order_forms(functions: Functions, command: int, type_name: str = '',
             if function.command == command and function.type == type_name
             and function.factory_kind == factory_kind
             and function.kind in ('selection_order', 'house_order', 'launch_now',
-                                  'unit_command', 'place', 'launch')]
+                                  'unit_command', 'unit_command_minimap', 'place', 'launch',
+                                  'launch_minimap')]
 
 
 def _no(reason: str) -> LabelFunction:
@@ -753,12 +794,11 @@ def _inverse_selection(functions: Functions, selection: Any, context: Any) -> La
 
 
 def _inverse_spatial_order(functions: Functions, order: Any, context: Any) -> LabelFunction:
-    if order.on_minimap:
-        return _no('spatial_order: the minimap form (a later chain)')
+    name = 'Smart_minimap' if order.on_minimap else 'Smart_screen'
     held = order.modifiers
     if held.ctrl or held.shift or held.alt:
-        return _no('spatial_order: held modifiers, which Smart_screen does not take')
-    return LabelFunction(functions.Smart_screen(_unpoint(order.point)))
+        return _no(f'spatial_order: held modifiers, which {name} does not take')
+    return LabelFunction(functions[name](_unpoint(order.point)))
 
 
 def _inverse_formation_line(functions: Functions, line: Any, context: Any) -> LabelFunction:
@@ -831,12 +871,12 @@ def _inverse_diplomacy(functions: Functions, diplomacy: Any, context: Any) -> La
 
 
 def _inverse_unit_command(functions: Functions, command: Any, context: Any) -> LabelFunction:
-    if command.on_minimap:
-        return _no('unit_command: the minimap form (a later chain)')
-    screen = [function for function in _order_forms(functions, command.command)
-              if function.kind == 'unit_command']
-    return _call(screen[0] if screen else None, _unpoint(command.point),
-                 why=f'unit_command: row {command.command} has no _screen function')
+    kind, form = ('unit_command_minimap', '_minimap') if command.on_minimap else (
+        'unit_command', '_screen')
+    forms = [function for function in _order_forms(functions, command.command)
+             if function.kind == kind]
+    return _call(forms[0] if forms else None, _unpoint(command.point),
+                 why=f'unit_command: row {command.command} has no {form} function')
 
 
 def _inverse_order(functions: Functions, order: Any, context: Any) -> LabelFunction:
@@ -857,13 +897,26 @@ def _inverse_order(functions: Functions, order: Any, context: Any) -> LabelFunct
                'camera, which a replay records none of')
 
 
-def _inverse_release(kind: str) -> Callable[[Functions, Any, Any], LabelFunction]:
+def _release_kind(which: str, release: Any) -> str | None:
+    """The function kind of a `place_building` / `super_weapon_target`
+    release; None for the minimap placement, which no function sends."""
+    if which == 'super_weapon_target':
+        return 'launch_minimap' if release.on_minimap else 'launch'
+    return None if release.on_minimap else 'place'
+
+
+def _inverse_release(which: str) -> Callable[[Functions, Any, Any], LabelFunction]:
     """`place_building` / `super_weapon_target` alone: the release of the
     pointer the observation shows armed (a press in the same batch is
     merged by `label_functions`)."""
-    superweapon = kind == 'launch'
+    superweapon = which == 'super_weapon_target'
 
     def inverse(functions: Functions, release: Any, context: Any) -> LabelFunction:
+        kind = _release_kind(which, release)
+        if kind is None:
+            return _no('place_building: the minimap form has no function (a cameo press that '
+                       'arms a building clears the selection, and with nothing selected the '
+                       'radar answers no action)')
         armed = (context.super_weapon_type if superweapon else context.placement_type) \
             if context is not None else ''
         return _release(functions, kind, armed, release.point)
@@ -874,7 +927,7 @@ def _release(functions: Functions, kind: str, armed: str, point: Any) -> LabelFu
     if not armed:
         return _no(f'{kind}: no armed type is known (no press in its batch, none armed)')
     forms = [function for function in _order_forms(
-        functions, _ROW_LAUNCH if kind == 'launch' else _ROW_PLACE, armed)
+        functions, _ROW_PLACE if kind == 'place' else _ROW_LAUNCH, armed)
         if function.kind == kind]
     return _call(forms[0] if forms else None, _unpoint(point),
                  why=f'{kind}: {armed} has no {kind} function')
@@ -917,8 +970,8 @@ INVERSE: dict[str, Callable[[Functions, Any, Any], LabelFunction]] = {
     'select_rect': _inverse_select_rect,
     'spatial_order': _inverse_spatial_order,
     'unit_command': _inverse_unit_command,
-    'place_building': _inverse_release('place'),
-    'super_weapon_target': _inverse_release('launch'),
+    'place_building': _inverse_release('place_building'),
+    'super_weapon_target': _inverse_release('super_weapon_target'),
     'right_click': _fixed('right_click'),
     'formation_line': _inverse_formation_line,
 }
@@ -949,7 +1002,10 @@ def label_functions(functions: Functions, labels: Sequence[raw_pb2.Action],
         if which not in ('place_building', 'super_weapon_target') or context is None \
                 or not action.action_id:
             continue
-        kind = 'launch' if which == 'super_weapon_target' else 'place'
+        release = getattr(action, which)
+        kind = _release_kind(which, release)
+        if kind is None:
+            continue
         presses = [i for i in by_id.get(int(action.action_id) - 1, ())
                    if labels[i].WhichOneof('action') == 'cameo_click'
                    and labels[i].cameo_click.button == raw_pb2.CAMEO_BUTTON_LEFT]
@@ -957,9 +1013,9 @@ def label_functions(functions: Functions, labels: Sequence[raw_pb2.Action],
             continue
         click = labels[presses[0]].cameo_click
         cameo = context.cameo_at(click.tab, click.index)
-        if cameo is None or bool(cameo.superweapon) != (kind == 'launch'):
+        if cameo is None or bool(cameo.superweapon) != (kind != 'place'):
             continue
-        merged = _release(functions, kind, cameo.type, getattr(action, which).point)
+        merged = _release(functions, kind, cameo.type, release.point)
         if merged.call is None:
             continue
         for i in by_id[int(action.action_id)]:

@@ -24,7 +24,7 @@ use crate::sim::seat_click::LeftRelease;
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum ContextOrderTarget {
     ScreenPoint(f32, f32),
-    Radar(crate::render::radar::NativeRadarInputTarget),
+    Radar(crate::sim::seat_radar::pick::RadarInputTarget),
 }
 
 /// What a click that reached the context order leaves to the selection.

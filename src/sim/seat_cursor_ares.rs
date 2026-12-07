@@ -38,6 +38,31 @@ pub mod action {
     pub const AIRSTRIKE: u8 = 0x47;
 }
 
+/// A superweapon cursor: `SWTypeExt::ExtData::WhatAction @ 10033EB0` for a
+/// type with Ares cursors ([`crate::rules::ruleset::RuleSet::
+/// ares_super_weapon_cursors`]): `Cursor` over a cell it may fire at (`allowed`: its
+/// SW.FireIntoShroud test and its handler's CanFireAt, the shared
+/// `super_weapon_target_check`), `NoCursor` elsewhere. Ares sets it as the
+/// override of every action (`Actions::Set @ 10057E40`, action -1), so it is
+/// the cursor whatever the shroud mode does to the action. `None` for the
+/// other types, and without the Ares superweapons. Moved from
+/// `app/input/ares_cursor.rs`: the radar keeps the action by its frames.
+pub fn super_weapon_cursor(
+    rules: &crate::rules::ruleset::RuleSet,
+    section: &str,
+    allowed: bool,
+) -> Option<i32> {
+    if !rules.ares_form() {
+        return None;
+    }
+    let cursors = rules.ares_super_weapon_cursors(section)?;
+    Some(if allowed {
+        cursors.cursor
+    } else {
+        cursors.no_cursor
+    })
+}
+
 /// Overrides written during a single What_Action query.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CursorOverrides {
@@ -76,6 +101,47 @@ impl CursorOverrides {
             .get(usize::from(action) + 1)
             .copied()
             .filter(|&cursor| cursor != 0)
+    }
+
+    /// The native action of a What_Action answer, as `10057F10` receives
+    /// it. With more than one object selected an out-of-range Attack reaches
+    /// its switch as action 6, the vanilla fall-through into Harvest's
+    /// cursor. Moved from `app/input/ares_cursor.rs`: the radar's
+    /// `AllowMinimap` gate reads it as the tactical cursor does.
+    pub fn native_action(&self, kind: CursorFeedbackKind, selected_count: usize) -> Option<u8> {
+        use CursorFeedbackKind as Kind;
+        use action::*;
+        Some(match kind {
+            Kind::Default => NONE,
+            Kind::Select | Kind::FriendlyUnit | Kind::FriendlyStructure => SELECT,
+            Kind::Move => MOVE,
+            Kind::AttackMove => ATTACK_MOVE_NAV,
+            Kind::GuardArea => GUARD_AREA,
+            Kind::EnemyUnit | Kind::EnemyStructure => ATTACK,
+            Kind::EnemyOutOfRange if selected_count == 1 => ATTACK,
+            Kind::EnemyOutOfRange | Kind::Harvest => HARVEST,
+            Kind::Invalid => NO_MOVE,
+            Kind::NoIvanBomb => NO_IVAN_BOMB,
+            Kind::Enter if self.answered_capture() => CAPTURE,
+            Kind::Enter => ENTER,
+            Kind::EnterTunnel => 0x23,
+            Kind::Grind => REPAIR,
+            Kind::NoEnter => NO_ENTER,
+            Kind::Tote => TOTE,
+            Kind::Heal => HEAL,
+            Kind::EngineerDamage => DAMAGE,
+            Kind::RepairAction(true) => GREPAIR,
+            Kind::RepairAction(false) => NO_GREPAIR,
+            Kind::Demolish => SABOTAGE,
+            Kind::WeaponDemolish => DEMOLISH,
+            Kind::AirStrike => AIRSTRIKE,
+            Kind::IvanBomb => IVAN_BOMB,
+            Kind::DisarmBomb => DISARM_BOMB,
+            Kind::Detonate => DETONATE,
+            Kind::Deploy => SELF_DEPLOY,
+            Kind::NoDeploy => NO_DEPLOY,
+            Kind::AresAction(_) => return None,
+        })
     }
 }
 /// The hooks the best object's What_Action reaches before its own rungs:

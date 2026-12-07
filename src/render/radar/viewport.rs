@@ -7,18 +7,11 @@
 //! cannot drift into independent 200x200 transforms.
 
 use crate::render::batch::SpriteInstance;
-use crate::util::native_x87::{NativeF32Bits, X87Chop53, X87Value};
 
-use crate::sim::seat_radar::geometry::{NativeRadarSurfaceGeometry, RADAR_APERTURE_HEIGHT, RADAR_APERTURE_WIDTH};
 use super::helpers::MINIMAP_DEPTH;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct NativeRadarRect {
-    pub x: i32,
-    pub y: i32,
-    pub w: i32,
-    pub h: i32,
-}
+use crate::sim::seat_radar::geometry::{
+    NativeRadarRect, NativeRadarSurfaceGeometry, RADAR_APERTURE_HEIGHT, RADAR_APERTURE_WIDTH,
+};
 
 /// Generated-primary placement inside one screen-space 140x108 aperture.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -108,63 +101,6 @@ impl NativeRadarScreenGeometry {
             self.aperture[3] / RADAR_APERTURE_HEIGHT as f32,
         )
     }
-}
-
-/// `RadarClass::Update @ 0x00656F5E..0x00657117` camera-window rectangle in
-/// generated-primary coordinates. The x origin-minus-one fix lives in
-/// `cell_to_surface_pixel`; sizes preserve the native x87 operation order.
-pub(super) fn native_viewport_rect(
-    surface: NativeRadarSurfaceGeometry,
-    center_cell: (u16, u16),
-    tactical_width: i32,
-    tactical_height: i32,
-    world_zoom: f32,
-) -> NativeRadarRect {
-    // VERA's wheel zoom changes the visible world extent, independently of
-    // the radar/UI scale. Feed world pixels to the unchanged native worker.
-    let tactical_width = (tactical_width as f32 / world_zoom).round() as i32;
-    let tactical_height = (tactical_height as f32 / world_zoom).round() as i32;
-    let center = surface.cell_to_surface_pixel(center_cell);
-    native_viewport_rect_from_center(surface, center, tactical_width, tactical_height)
-}
-
-fn native_viewport_rect_from_center(
-    surface: NativeRadarSurfaceGeometry,
-    center: (i32, i32),
-    tactical_width: i32,
-    tactical_height: i32,
-) -> NativeRadarRect {
-    let zoom = load_f32(surface.zoom());
-    let denom_x = div(load_constant(60.0), zoom);
-    // `0x00657031..0x00657054` executes FSTP dword before either vertical
-    // division. Keeping the quotient in extended precision changes boundary
-    // results (for example raw 19x10, tactical height 570: 280 instead of
-    // native 279).
-    let denom_y = load_f32(store_f32(div(load_constant(30.0), zoom)));
-    let width_twice = add(load_i32(tactical_width), load_i32(tactical_width));
-    let height_twice = add(load_i32(tactical_height), load_i32(tactical_height));
-    let w = native_ftol(add(div(width_twice, denom_x), load_constant(1.0)));
-    let h_float = div(height_twice, denom_y);
-    let h = native_ftol(h_float);
-    let mut x = center
-        .0
-        .wrapping_sub(native_ftol(div(load_i32(tactical_width), denom_x)));
-    let mut y = center
-        .1
-        .wrapping_sub(native_ftol(mul(h_float, load_constant(0.5))));
-    let size = surface.generated_size();
-
-    if x < 0 {
-        x = 0;
-    } else if size.0 <= x.wrapping_add(w) {
-        x = size.0.wrapping_sub(1).wrapping_sub(w);
-    }
-    if y < 0 {
-        y = 0;
-    } else if size.1 <= y.wrapping_add(h) {
-        y = size.1.wrapping_sub(1).wrapping_sub(h);
-    }
-    NativeRadarRect { x, y, w, h }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -388,42 +324,6 @@ fn nearest_scaled_interval(
         }
     }
     first.map(|start| (start, end.wrapping_sub(start)))
-}
-
-fn load_i32(value: i32) -> X87Value {
-    X87Chop53::load_i32(value)
-}
-
-fn load_constant(value: f32) -> X87Value {
-    load_f32(value)
-}
-
-fn load_f32(value: f32) -> X87Value {
-    X87Chop53::load_f32(NativeF32Bits::from_bits(value.to_bits())).expect("finite radar value")
-}
-
-fn store_f32(value: X87Value) -> f32 {
-    f32::from_bits(
-        X87Chop53::store_f32(value)
-            .expect("native radar viewport value remains finite")
-            .bits(),
-    )
-}
-
-fn add(lhs: X87Value, rhs: X87Value) -> X87Value {
-    X87Chop53::add(lhs, rhs)
-}
-
-fn mul(lhs: X87Value, rhs: X87Value) -> X87Value {
-    X87Chop53::mul(lhs, rhs)
-}
-
-fn div(lhs: X87Value, rhs: X87Value) -> X87Value {
-    X87Chop53::div(lhs, rhs).expect("positive radar divisor")
-}
-
-fn native_ftol(value: X87Value) -> i32 {
-    X87Chop53::ftol_i64(value).expect("radar viewport value fits i32") as i32
 }
 
 #[cfg(all(test, tests_render_a_r))]

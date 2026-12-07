@@ -39,12 +39,14 @@ pub(crate) trait SnapshotObject: Sync {
     /// `ground_pose::object_world_z_leptons` without the map.
     fn world_z_leptons_off_map(&self) -> i32;
     /// What the radar reads of it beyond its record.
-    fn radar(&self) -> &crate::render::radar::RadarFacts;
+    fn radar(&self) -> &crate::sim::seat_radar::RadarFacts;
 }
 
-/// The presentation frame's objects, by stable id.
-pub(crate) trait SnapshotObjects: Sync {
-    type Object: SnapshotObject + crate::sim::seat_radar::visibility::RadarSubject + Sync;
-    fn object(&self, id: u64) -> Option<&Self::Object>;
-    fn objects(&self) -> impl Iterator<Item = &Self::Object>;
+pub(crate) use crate::sim::seat_radar::tracker::RadarObjects;
+
+/// The presentation frame's objects, by stable id; the frame is also the
+/// radar tracker's object source ([`RadarObjects`]).
+pub(crate) trait SnapshotObjects: RadarObjects + Sync {
+    type Record: SnapshotObject + crate::sim::seat_radar::visibility::RadarSubject + Sync;
+    fn object(&self, id: u64) -> Option<&Self::Record>;
 }

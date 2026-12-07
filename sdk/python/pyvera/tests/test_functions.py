@@ -1,5 +1,6 @@
-"""The feature-layer functions, their lowering, `available_actions` and
-`feature_screen` (RFC 0002 sections 11, 12 and 22), without a server."""
+"""The feature-layer functions, their lowering, `available_actions`,
+`feature_screen` and `feature_minimap` (RFC 0002 sections 11, 12 and 22),
+without a server."""
 from __future__ import annotations
 
 import numpy as np
@@ -19,6 +20,7 @@ GENERAL = [
     'camera_bookmark_recall', 'camera_radar_event', 'camera_follow', 'camera_scroll',
     'ui_formation_line', 'ui_formation_lock', 'ui_ferry', 'ui_ferry_waypoint', 'ui_guard_zone',
     'ui_guard_support', 'right_click', 'delete_marked', 'auto_load', 'cheer', 'diplomacy',
+    'Smart_minimap',
 ]
 
 ABILITIES = [
@@ -44,22 +46,34 @@ ABILITIES = [
                     target=raw_pb2.ABILITY_TARGET_NONE),
     raw_pb2.Ability(ability_id=9, name='SetOffline', command=28, factory_kind=0,
                     target=raw_pb2.ABILITY_TARGET_NONE, takes_units=True),
+    # A row that takes only an object: no minimap form.
+    raw_pb2.Ability(ability_id=11, name='Attack', command=3,
+                    target=raw_pb2.ABILITY_TARGET_UNIT, takes_units=True),
 ]
 
 
 def functions() -> actions.Functions:
-    # ShieldSpecial has no target action: its cameo's press fires it.
+    # ShieldSpecial has no target action: its cameo's press fires it. The
+    # radar launches NukeSpecial.
     return actions.feature_functions(ABILITIES, rules_hash=0xABC,
-                                     fires_on_press=['ShieldSpecial'])
+                                     fires_on_press=['ShieldSpecial'],
+                                     radar_launch=['NukeSpecial'])
 
 
 def test_the_general_block_keeps_its_ids_and_the_rows_follow_in_ability_order():
     table = functions()
     assert [f.name for f in actions.GENERAL_FUNCTIONS] == GENERAL
     assert [f.name for f in table][len(GENERAL):] == [
-        'Move_screen', 'Stop_quick', 'Guard_quick', 'Guard_screen', 'Build_E1_quick',
-        'Hold_E1_quick', 'Place_GAPOWR_screen', 'Launch_NukeSpecial_screen',
-        'Launch_ShieldSpecial_quick', 'TakeProduct_3_quick', 'SetOffline_quick']
+        'Move_screen', 'Move_minimap', 'Stop_quick', 'Guard_quick', 'Guard_screen',
+        'Guard_minimap', 'Build_E1_quick', 'Hold_E1_quick', 'Place_GAPOWR_screen',
+        'Launch_NukeSpecial_screen', 'Launch_NukeSpecial_minimap', 'Launch_ShieldSpecial_quick',
+        'TakeProduct_3_quick', 'SetOffline_quick', 'Attack_screen']
+    # The match's data names the superweapons the radar launches.
+    data = raw_pb2.ResponseData(abilities=ABILITIES, superweapons=[
+        raw_pb2.SuperWeaponData(name='NukeSpecial', radar_launch=True),
+        raw_pb2.SuperWeaponData(name='ShieldSpecial', fires_on_press=True)])
+    assert [f.name for f in actions.match_feature_functions(data, pb.ResponseGameInfo())] == [
+        f.name for f in table]
     assert table.rules_hash == 0xABC
     assert all(f.id == index for index, f in enumerate(table))
     assert table.select_rect.args == (actions.SELECT_ADD, actions.SCREEN, actions.SCREEN2)
@@ -92,6 +106,14 @@ def test_each_family_lowers_to_its_wire_action():
     assert camera.camera_move.minimap_point.x == 9 and camera.camera_revision == 0
     [move] = lower(table.Move_screen((20, 21)))
     assert (move.unit_command.command, move.unit_command.point.x) == (0, 20)
+    assert not move.unit_command.on_minimap and move.camera_revision == 7
+    # The minimap forms are the radar's: a minimap point, no camera revision.
+    [move] = lower(table.Move_minimap((2, 3)))
+    assert (move.unit_command.command, move.unit_command.point.y) == (0, 3)
+    assert move.unit_command.on_minimap and move.camera_revision == 0
+    [smart] = lower(table.Smart_minimap((4, 5)))
+    assert smart.spatial_order.on_minimap and smart.spatial_order.point.x == 4
+    assert smart.camera_revision == 0
     [stop] = lower(table.Stop_quick())
     assert (stop.order.command, list(stop.order.unit_tags)) == (2, [11, 12])
     [offline] = lower(table.SetOffline_quick())
@@ -135,6 +157,17 @@ def test_a_placement_presses_its_cameo_and_releases_in_one_batch():
         'right_click', 'cameo_click', 'place_building']
     with pytest.raises(ValueError):
         actions.to_actions(table, table.Launch_NukeSpecial_screen((1, 1)), _context())
+    # The radar's launch: the press, then the minimap release.
+    strips = ((raw_pb2.SIDEBAR_TAB_DEFENSE, (_cameo('NukeSpecial', superweapon=True),)),)
+    batch = actions.to_actions(table, table.Launch_NukeSpecial_minimap((6, 7)),
+                               _context(strips=strips))
+    assert [action.WhichOneof('action') for action in batch] == [
+        'cameo_click', 'super_weapon_target']
+    target = batch[1]
+    assert target.super_weapon_target.on_minimap and target.camera_revision == 0
+    assert (target.super_weapon_target.point.x, target.super_weapon_target.point.y) == (6, 7)
+    # No placement from the minimap: arming a building clears the selection.
+    assert not any(f.name.startswith('Place_') and f.name.endswith('_minimap') for f in table)
 
 
 def test_a_superweapon_its_press_fires_is_the_press_alone():
@@ -148,9 +181,10 @@ def test_a_superweapon_its_press_fires_is_the_press_alone():
     assert table.Launch_ShieldSpecial_quick.id in features.available_actions(observation, table)
 
 
-def _observation(abilities=(), cameos=()) -> pb.Observation:
+def _observation(abilities=(), cameos=(), radar_online=False) -> pb.Observation:
     observation = pb.Observation()
     observation.abilities.extend(abilities)
+    observation.player_common.radar_online = radar_online
     strip = observation.ui.sidebar.strips.add(tab=raw_pb2.SIDEBAR_TAB_INFANTRY)
     strip.cameos.extend(cameos)
     return observation
@@ -158,20 +192,25 @@ def _observation(abilities=(), cameos=()) -> pb.Observation:
 
 def test_available_actions_project_the_servers_answers():
     table = functions()
-    general = set(range(len(GENERAL)))
+    general = set(range(len(GENERAL))) - {table.Smart_minimap.id}
     always = general | {table.TakeProduct_3_quick.id}
     assert set(features.available_actions(_observation(), table)) == always
-    observation = _observation(
-        abilities=[raw_pb2.UnitAbility(command=0, needs_point=True),
-                   raw_pb2.UnitAbility(command=2, needs_point=False),
-                   raw_pb2.UnitAbility(command=5, needs_point=True)],
-        cameos=[_cameo('E1', enabled=True, building=True),
-                _cameo('NukeSpecial', superweapon=True, ready=True)])
+    abilities = [raw_pb2.UnitAbility(command=0, needs_point=True),
+                 raw_pb2.UnitAbility(command=2, needs_point=False),
+                 raw_pb2.UnitAbility(command=5, needs_point=True)]
+    cameos = [_cameo('E1', enabled=True, building=True),
+              _cameo('NukeSpecial', superweapon=True, ready=True)]
+    observation = _observation(abilities=abilities, cameos=cameos)
     offered = set(features.available_actions(observation, table)) - always
     # Guard's target is any: its answer names one form, both are offered.
     assert {table[i].name for i in offered} == {
         'Move_screen', 'Stop_quick', 'Guard_quick', 'Guard_screen', 'Build_E1_quick',
         'Hold_E1_quick', 'Launch_NukeSpecial_screen'}
+    # With the radar online the minimap forms join them.
+    online = _observation(abilities=abilities, cameos=cameos, radar_online=True)
+    assert {table[i].name for i in set(features.available_actions(online, table)) - always} == \
+        {table[i].name for i in offered} | {
+            'Smart_minimap', 'Move_minimap', 'Guard_minimap', 'Launch_NukeSpecial_minimap'}
     # At its limit, held: no Build, no Hold.
     limited = _observation(cameos=[_cameo('E1', enabled=True, at_build_limit=True, held=True)])
     assert set(features.available_actions(limited, table)) == always
@@ -187,7 +226,7 @@ def test_feature_screen_stacks_the_layers_in_spec_order():
     ground.unit_type.bits_per_pixel = 32
     ground.unit_type.data = np.arange(12, dtype='<u4').tobytes()
     planes = features.feature_screen(observation, screen)
-    spec = features.feature_observation_spec(screen)['feature_screen']
+    spec = features.feature_observation_spec(screen, (2, 2))['feature_screen']
     assert planes.shape == spec == (46, 3, 4) and planes.dtype == np.int32
     names = [feature.name for feature in features.SCREEN_FEATURES]
     assert names[:2] == ['height_map', 'visibility_map']
@@ -196,6 +235,28 @@ def test_feature_screen_stacks_the_layers_in_spec_order():
     assert not planes[names.index('air_unit_type')].any()
     by_name = {feature.name: feature for feature in features.SCREEN_FEATURES}
     assert by_name['effects'].scale == len(raw_pb2.EffectKind.values()) == 9
+
+
+def test_feature_minimap_stacks_the_radar_layers_in_spec_order():
+    minimap = (4, 3)
+    observation = pb.Observation()
+    layers = observation.spatial.minimap
+    layers.player_id.bits_per_pixel = 8
+    layers.player_id.data = bytes(range(12))
+    layers.resources.bits_per_pixel = 32
+    layers.resources.data = np.arange(12, dtype='<u4').tobytes()
+    planes = features.feature_minimap(observation, minimap)
+    spec = features.feature_observation_spec((8, 8), minimap)['feature_minimap']
+    assert planes.shape == spec == (10, 3, 4) and planes.dtype == np.int32
+    names = [feature.name for feature in features.MINIMAP_FEATURES]
+    assert names == ['height_map', 'visibility_map', 'camera', 'player_id', 'player_relative',
+                     'selected', 'resources', 'alerts', 'buildable', 'pathable']
+    assert planes[names.index('player_id'), 2, 3] == 11
+    assert planes[names.index('resources'), 1, 0] == 4
+    assert not planes[names.index('height_map')].any()
+    # The match scales the owner plane.
+    scaled = {feature.name: feature.scale for feature in features.minimap_features(houses=5)}
+    assert scaled['player_id'] == 6 and scaled['alerts'] == 5
 
 
 def test_the_match_scales_the_type_owner_and_health_planes():
@@ -225,6 +286,13 @@ def test_a_step_refuses_a_call_reading_state_an_earlier_call_changes():
     # A press that fires at once keeps the selection and arms no pointer.
     assert actions.check_step(table, [table.Launch_ShieldSpecial_quick(), table.Stop_quick()]) \
         == [False, False]
+    # The minimap forms read no camera, and a radar click may recentre it.
+    assert actions.check_step(table, [table.camera_center_view(), table.Smart_minimap((1, 1)),
+                                      table.Move_minimap((2, 2))]) == [False, True, True]
+    for calls in ([table.Smart_minimap((1, 1)), table.Move_screen((5, 5))],
+                  [table.cameo_click(0, 0), table.Launch_NukeSpecial_minimap((1, 1))]):
+        with pytest.raises(ValueError):
+            actions.check_step(table, calls)
 
 
 def test_the_match_sizes_the_house_and_cameo_arguments():
@@ -290,6 +358,7 @@ def test_an_interface_table_sizes_every_argument_and_counts_its_actions():
     assert counts['select_rect'] == 2 * (8 * 6) ** 2
     assert counts['cameo_click'] == 4 * 9 and counts['diplomacy'] == 5
     assert counts['Move_screen'] == 48 and counts['Stop_quick'] == 1
+    assert counts['Smart_minimap'] == 12 and counts['Move_minimap'] == 12
     with pytest.raises(ValueError):
         functions().sizes()
 
@@ -314,6 +383,8 @@ def test_a_label_reads_back_as_the_call_that_lowered_it():
         table.Stop_quick(), table.Guard_quick(), table.Build_E1_quick(), table.Hold_E1_quick(),
         table.TakeProduct_3_quick(), table.SetOffline_quick(), table.Place_GAPOWR_screen((30, 31)),
         table.Launch_NukeSpecial_screen((5, 6)), table.Launch_ShieldSpecial_quick(),
+        table.Smart_minimap((7, 8)), table.Move_minimap((3, 3)), table.Guard_minimap((2, 2)),
+        table.Launch_NukeSpecial_minimap((5, 6)),
     ]
     for call in calls:
         batch = actions.to_actions(table, call, context)
@@ -352,3 +423,9 @@ def test_a_label_reads_back_as_the_call_that_lowered_it():
         raw_pb2.Action(selection=raw_pb2.ActionSelection())])
     assert additive.call is None and 'additive select_combatants' in additive.reason
     assert unnamed.call is None and 'names no selection' in unnamed.reason
+    # The radar's placement release has no function.
+    [place] = actions.label_functions(table, [raw_pb2.Action(
+        action_id=3, place_building=raw_pb2.ActionPlaceBuilding(
+            point=raw_pb2.SpatialPoint(x=1, y=1), on_minimap=True))],
+        context._replace(placement_type='GAPOWR'))
+    assert place.call is None and 'minimap form' in place.reason

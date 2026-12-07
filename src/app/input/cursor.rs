@@ -325,9 +325,11 @@ fn find_cursor_feedback_kind(
                 .is_ok();
             // Ares SWTypeExt::ExtData::WhatAction 10033EB0 (hook 0x6CEF84):
             // a handled type shows its Cursor or NoCursor.
-            if let Some(cursor) =
-                super::ares_cursor::super_weapon_cursor(&runtime.resources.rules, section, allowed)
-            {
+            if let Some(cursor) = crate::sim::seat_cursor::ares_cursor::super_weapon_cursor(
+                &runtime.resources.rules,
+                section,
+                allowed,
+            ) {
                 return Some(CursorFeedbackKind::SuperWeaponTarget(
                     super::ares_cursor::cursor_id(cursor, false),
                 ));

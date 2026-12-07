@@ -181,6 +181,8 @@ pub(crate) fn check_actions_with_options(
         &mut SeatAutomation::default(),
         &mut radar,
         SpatialCameraSetup::stock(),
+        None,
+        false,
     )
 }
 
@@ -210,6 +212,8 @@ pub(crate) fn check_actions_with_interface(
     automation: &mut SeatAutomation,
     radar: &mut RadarEvents,
     spatial: SpatialCameraSetup,
+    seat_radar: Option<&vera20k_core::sim::seat_radar::seat::SeatRadar>,
+    minimap_beacons: bool,
 ) -> Result<Vec<CheckedAction>, Vec<proto::ActionResult>> {
     // An empty batch is the no-op (RFC 0002 section 8).
     if actions.is_empty() {
@@ -239,6 +243,8 @@ pub(crate) fn check_actions_with_interface(
         bounds: scenario.runtime.view().playfield_authority().0,
         spatial,
         paid: &[],
+        seat_radar,
+        minimap_beacons,
     };
     let mut paid = staged_paid.to_vec();
     // Checking never mutates the seat's selection: a refused or rate-limited
@@ -502,6 +508,11 @@ struct Context<'a> {
     /// its ledger's, then this batch's earlier actions', in issue order. A
     /// source click allocates its ticket sequence past them.
     paid: &'a [Command],
+    /// The seat's radar (RFC 0002 section 11, phase 6), whose dot tracker
+    /// picks a minimap click's object; none in a check without one.
+    seat_radar: Option<&'a vera20k_core::sim::seat_radar::seat::SeatRadar>,
+    /// `InterfaceOptions.minimap_beacons`.
+    minimap_beacons: bool,
 }
 
 fn check_action(
@@ -640,6 +651,46 @@ fn check_action(
         ),
         proto::action::Action::UnitCommand(command) => {
             spatial::check_unit_command(context, action, command, selection, camera)
+        }
+        proto::action::Action::PlaceBuilding(place) if place.on_minimap => {
+            spatial::check_place_building_on_minimap(
+                context,
+                action,
+                place.point.as_ref(),
+                spatial::OrderInterface {
+                    selection,
+                    camera,
+                    order_modes,
+                    sidebar,
+                    targeting,
+                    beacons,
+                    input_modes,
+                    planning,
+                    plan_reservation,
+                    formation_locks,
+                    automation,
+                },
+            )
+        }
+        proto::action::Action::SuperWeaponTarget(target) if target.on_minimap => {
+            spatial::check_super_weapon_target_on_minimap(
+                context,
+                action,
+                target.point.as_ref(),
+                spatial::OrderInterface {
+                    selection,
+                    camera,
+                    order_modes,
+                    sidebar,
+                    targeting,
+                    beacons,
+                    input_modes,
+                    planning,
+                    plan_reservation,
+                    formation_locks,
+                    automation,
+                },
+            )
         }
         proto::action::Action::PlaceBuilding(place) => spatial::check_place_building(
             context,
@@ -3253,6 +3304,8 @@ mod tests {
                 &mut SeatAutomation::default(),
                 &mut radar,
                 SpatialCameraSetup::stock(),
+                None,
+                false,
             )
             .expect("interface actions are admitted");
             assert_eq!(checked.len(), actions.len());
@@ -3302,6 +3355,8 @@ mod tests {
                 &mut SeatAutomation::default(),
                 &mut radar,
                 SpatialCameraSetup::stock(),
+                None,
+                false,
             )
             .expect_err("the PlaceBeacon key refuses single-player");
             assert_eq!(
@@ -3338,6 +3393,8 @@ mod tests {
                 &mut SeatAutomation::default(),
                 &mut radar,
                 SpatialCameraSetup::stock(),
+                None,
+                false,
             )
             .expect_err("the superweapon sidebar is phase 6");
             assert_eq!(
@@ -4309,6 +4366,8 @@ mod tests {
                 &mut SeatAutomation::default(),
                 &mut RadarEvents::default(),
                 SpatialCameraSetup::stock(),
+                None,
+                false,
             )
             .expect_err("an uncharged superweapon cannot be selected");
             assert_eq!(
@@ -4403,6 +4462,8 @@ mod tests {
                         &mut SeatAutomation::default(),
                         &mut RadarEvents::default(),
                         SpatialCameraSetup::stock(),
+                        None,
+                        false,
                     )
                     .expect("the key is admitted");
                     assert_eq!(
@@ -4950,6 +5011,8 @@ mod tests {
             &mut SeatAutomation::default(),
             &mut vera20k_core::sim::seat_radar::events::RadarEvents::default(),
             SpatialCameraSetup::stock(),
+            None,
+            false,
         )
     }
 
@@ -5194,6 +5257,8 @@ mod tests {
                 &mut self.automation,
                 &mut RadarEvents::default(),
                 SpatialCameraSetup::stock(),
+                None,
+                false,
             )
         }
 
@@ -5784,6 +5849,8 @@ mod tests {
                 &mut SeatAutomation::default(),
                 &mut RadarEvents::default(),
                 SpatialCameraSetup::stock(),
+                None,
+                false,
             )
             .expect("the order is admitted");
             assert_eq!(

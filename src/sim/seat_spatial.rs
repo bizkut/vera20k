@@ -298,7 +298,9 @@ impl SpatialProjection {
 
     /// The generated radar-surface pixel under a minimap layer pixel: the
     /// pixel holding the layer pixel's centre. `None` off the grid or for a
-    /// surface with no generated pixels.
+    /// surface with no generated pixels. Where the surface is at least as
+    /// wide and tall as the layer, it is one of the surface pixels
+    /// [`Self::surface_pixel_minimap_pixel`] gives the layer pixel.
     pub fn minimap_pixel_surface_pixel(
         &self,
         pixel: (u32, u32),
@@ -319,6 +321,34 @@ impl SpatialProjection {
         Some((
             map(pixel.0, generated_w, width),
             map(pixel.1, generated_h, height),
+        ))
+    }
+
+    /// The minimap layer pixel a generated radar-surface pixel belongs to:
+    /// the one holding the surface pixel's centre. A layer pixel so covers
+    /// the half-open run of surface pixels whose centres fall in it (none
+    /// where the layer is finer than the surface). The minimap draws a radar
+    /// dot, event or beacon at the layer pixel its surface pixel belongs to,
+    /// and the radar's order click at a layer pixel picks the dot drawn
+    /// there ([`crate::sim::seat_radar::seat::SeatRadar::pick_minimap_pixel`]).
+    /// `None` off the surface.
+    pub fn surface_pixel_minimap_pixel(
+        &self,
+        pixel: (i32, i32),
+        surface: NativeRadarSurfaceGeometry,
+    ) -> Option<(u32, u32)> {
+        let (width, height) = self.setup.minimap();
+        let (generated_w, generated_h) = surface.generated_size();
+        let map = |index: i32, extent: i32, resolution: u32| {
+            (0..extent).contains(&index).then(|| {
+                // floor((index + 0.5) · resolution / extent), exactly.
+                ((2 * i64::from(index) + 1) * i64::from(resolution) / (2 * i64::from(extent)))
+                    as u32
+            })
+        };
+        Some((
+            map(pixel.0, generated_w, width)?,
+            map(pixel.1, generated_h, height)?,
         ))
     }
 

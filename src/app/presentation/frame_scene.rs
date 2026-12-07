@@ -12,7 +12,7 @@ use crate::sim::game_entity::GameEntity;
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SceneFacts {
     /// What the radar reads of it (`render::radar`).
-    pub(crate) radar: crate::render::radar::RadarFacts,
+    pub(crate) radar: crate::sim::seat_radar::RadarFacts,
 }
 
 impl SceneFacts {
@@ -23,7 +23,7 @@ impl SceneFacts {
         location: crate::sim::components::DriveCoord,
     ) -> Self {
         Self {
-            radar: crate::render::radar::RadarFacts::capture(
+            radar: crate::sim::seat_radar::RadarFacts::capture(
                 entity,
                 location,
                 at.sim,
@@ -31,6 +31,7 @@ impl SceneFacts {
                 at.cells.as_ref(),
                 at.binary_frame,
                 at.observer_id,
+                true,
             ),
         }
     }

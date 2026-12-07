@@ -368,12 +368,14 @@ class RequestJoinGame(_message.Message):
     def __init__(self, seat_token: _Optional[str] = ..., interface: _Optional[_Union[InterfaceOptions, _Mapping]] = ...) -> None: ...
 
 class InterfaceOptions(_message.Message):
-    __slots__ = ("raw_affects_selection", "spatial")
+    __slots__ = ("raw_affects_selection", "spatial", "minimap_beacons")
     RAW_AFFECTS_SELECTION_FIELD_NUMBER: _ClassVar[int]
     SPATIAL_FIELD_NUMBER: _ClassVar[int]
+    MINIMAP_BEACONS_FIELD_NUMBER: _ClassVar[int]
     raw_affects_selection: bool
     spatial: SpatialCameraSetup
-    def __init__(self, raw_affects_selection: _Optional[bool] = ..., spatial: _Optional[_Union[SpatialCameraSetup, _Mapping]] = ...) -> None: ...
+    minimap_beacons: bool
+    def __init__(self, raw_affects_selection: _Optional[bool] = ..., spatial: _Optional[_Union[SpatialCameraSetup, _Mapping]] = ..., minimap_beacons: _Optional[bool] = ...) -> None: ...
 
 class SpatialCameraSetup(_message.Message):
     __slots__ = ("screen_width", "screen_height", "minimap_width", "minimap_height", "viewport_width", "viewport_height", "speed_type")

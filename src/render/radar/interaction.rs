@@ -3,13 +3,14 @@
 use crate::render::batch::SpriteInstance;
 use crate::render::snapshot::SnapshotObject;
 
-use crate::sim::seat_radar::geometry::NativeRadarSurfaceGeometry;
 use super::minimap::MinimapRenderer;
 use super::projection::minimap_screen_point_to_camera_top_left;
 use super::viewport::{
     NativeRadarScreenGeometry, native_content_boundary_outline_instances,
-    native_viewport_outline_instances, native_viewport_rect,
+    native_viewport_outline_instances,
 };
+use crate::sim::seat_radar::geometry::{NativeRadarSurfaceGeometry, native_viewport_rect};
+use crate::sim::seat_radar::pick::RadarInputTarget;
 
 /// Exact result of the native radar click's
 /// `MapClass::Get_CellClass -> CellClass::Get_Center_Coords` tail.
@@ -18,23 +19,6 @@ pub(crate) struct NativeRadarCameraTarget {
     pub(crate) cell: (u16, u16),
     pub(crate) world_leptons: (i32, i32, i32),
     pub(crate) tracker_hit: Option<u64>,
-}
-
-/// `GetObjectAtRadarPixel @ 0x00656750`, before RadarClass applies its
-/// viewport-size clamp. Orders use this cell and retained object identity;
-/// only camera centering uses `NativeRadarCameraTarget`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct NativeRadarInputTarget {
-    pub(crate) cell: (u16, u16),
-    pub(crate) tracker_hit: Option<u64>,
-}
-
-fn signed_tracker_or_inverse_cell(
-    surface: NativeRadarSurfaceGeometry,
-    pixel: (i32, i32),
-    tracker_cell: Option<(i16, i16)>,
-) -> (i16, i16) {
-    tracker_cell.unwrap_or_else(|| surface.surface_pixel_to_signed_cell(pixel))
 }
 
 /// The pixels one radar point reads. Native reads one generated pixel for
@@ -84,31 +68,18 @@ impl RadarPick {
 
 fn native_input_target_at_pixel(
     pick: RadarPick,
-    tracker: &super::tracker::RetainedRadarTracker,
+    tracker: &crate::sim::seat_radar::tracker::RetainedRadarTracker,
     frame: &impl crate::render::snapshot::SnapshotObjects,
-) -> NativeRadarInputTarget {
-    let hit = tracker_object_signed_cell(tracker, frame, pick.object_pixel);
-    let signed =
-        signed_tracker_or_inverse_cell(pick.inverse, pick.cell_pixel, hit.map(|(_, cell)| cell));
-    NativeRadarInputTarget {
-        cell: (signed.0 as u16, signed.1 as u16),
-        tracker_hit: hit.map(|(id, _)| id),
-    }
-}
-
-fn tracker_object_signed_cell(
-    tracker: &super::tracker::RetainedRadarTracker,
-    frame: &impl crate::render::snapshot::SnapshotObjects,
-    pixel: (i32, i32),
-) -> Option<(u64, (i16, i16))> {
-    let stable_id = tracker.object_at_pixel(pixel.0, pixel.1)?;
-    // Original6567EF..656828 dispatches virtual+4C with a null requester,
-    // then truncates signed XY toward zero and packs each low word
-    // (captured as `RadarFacts::navigation_cell_words`). A moving Foot's navigation
-    // head can precede its physical Object+48 cell. Do not perform a Map
-    // lookup here: the handler clamps these words first.
-    let cell = frame.object(stable_id)?.radar().navigation_cell_words?;
-    Some((stable_id, cell))
+) -> RadarInputTarget {
+    crate::sim::seat_radar::pick::radar_pick(
+        tracker,
+        pick.inverse,
+        pick.object_pixel,
+        pick.cell_pixel,
+        // The words the presentation frame captured
+        // (`RadarFacts::navigation_cell_words`).
+        |stable_id| frame.object(stable_id)?.radar().navigation_cell_words,
+    )
 }
 
 fn native_camera_target_from_signed(
@@ -190,7 +161,7 @@ impl MinimapRenderer {
         centre: (f32, f32),
         rect: [f32; 4],
         frame: &impl crate::render::snapshot::SnapshotObjects,
-    ) -> Option<NativeRadarInputTarget> {
+    ) -> Option<RadarInputTarget> {
         let surface = self.native_radar_surface?;
         let pick = RadarPick::at(surface, rect, self.hd_scale(), screen, centre)?;
         Some(native_input_target_at_pixel(
@@ -392,7 +363,7 @@ impl MinimapRenderer {
 mod tests {
     use super::*;
     use crate::sim::seat_radar::geometry::{NativeRadarSurfaceGeometry, clamp_radar_click_cell};
-    use crate::render::radar::tracker::RetainedRadarTracker;
+    use crate::sim::seat_radar::tracker::RetainedRadarTracker;
     use crate::sim::seat_radar::visibility::{
         RadarMobileVisibilityFacts, RadarObjectUpdate, RadarRegistrationVisibilityFacts,
     };
@@ -687,7 +658,7 @@ mod tests {
         // Objects: the native pixel drawn there. Terrain: the HD pixel drawn
         // there, and the cell whose shroud and fog the HD radar paints on it.
         assert_eq!((pick.object_pixel, pick.cell_pixel), ((10, 20), (32, 61)));
-        let cell = signed_tracker_or_inverse_cell(pick.inverse, pick.cell_pixel, None);
+        let cell = pick.inverse.surface_pixel_to_signed_cell(pick.cell_pixel);
         // The cell the HD radar's composition reads for that pixel.
         assert_eq!(
             (cell.0 as u16, cell.1 as u16),
@@ -703,7 +674,7 @@ mod tests {
         let screen = NativeRadarScreenGeometry::new(surface, [100.0, 50.0, 280.0, 216.0]);
         let pixel = screen.screen_to_surface_pixel((100.0, 74.0)).unwrap();
         assert_eq!(pixel, (0, 0));
-        let signed = signed_tracker_or_inverse_cell(surface, pixel, None);
+        let signed = surface.surface_pixel_to_signed_cell(pixel);
         assert_eq!(signed, (-4, 25));
         assert_eq!(
             clamp_radar_click_cell(signed, (100, 100), (632, 570)),
@@ -763,7 +734,7 @@ mod tests {
         ];
         for (surface, pixels, expected) in fixtures {
             let cells = pixels.map(|pixel| {
-                let signed = signed_tracker_or_inverse_cell(surface, pixel, None);
+                let signed = surface.surface_pixel_to_signed_cell(pixel);
                 (
                     signed,
                     clamp_radar_click_cell(signed, (100, 100), (632, 570)),

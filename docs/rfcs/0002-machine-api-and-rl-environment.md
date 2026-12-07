@@ -2,7 +2,7 @@
 
 | | |
 | --- | --- |
-| RFC version | 0.30.2 |
+| RFC version | 0.31.0 |
 | Status | Draft. Phases 1 to 3 are implemented as protocol 0.3 (one seat against computers, raw interface, the `pyvera` environment and the mini-games: [protocol](../api/protocol.md), [environment](../api/environment.md), [mini-games](../api/mini_games.md)); each phase's residuals are listed below its as-built section ([2](#phase-2-as-built), [3](#phase-3-as-built)). Phase 4's replay, exchange, observers, chat, interface track and mod launches are built ([as built so far](#phase-4-as-built-so-far)); the LAN comparison is recorded below. The phase 0 budget targets remain to be measured when asked for. |
 | Created | 2026-11-30 |
 | APIs | `vera:api@0.16` (preview) |
@@ -2223,7 +2223,78 @@ The learner's side of the feature-layer interface, all in `pyvera`:
 - `actions.match_feature_functions` builds one match's table (abilities, rules hash,
   superweapons, houses, layer sizes) for `VeraEnv` and the replay tool alike.
 
-Residuals: feature labels for targeted orders (a recorded camera, or a minimap form, chain 6).
+Residuals: feature labels for raw orders with a cell or unit target (a recorded camera; chain 6
+below gives the minimap forms their labels, but a raw order's cell is no minimap pixel's pick).
+
+### Phase 6, chain 6 as built (protocol 0.28)
+
+The minimap: the seat's radar picture and the radar's order click, from the owners the windowed
+client's radar now shares.
+
+- **The seat's radar.** The radar's dot tracker (`RetainedRadarTracker`, `RadarClass+0x1258`),
+  its once-per-pass object pass (stale entries, action 40's Building tail, `TechnoClass+0x4A0` in
+  logic order), the Building brush and the pick (`GetObjectAtRadarPixel 0x00656750`) moved from
+  `render/radar` to `sim::seat_radar::{tracker, pick}`, the radar facts to `facts`, the camera
+  window (`RadarClass::Update 0x00656F5E..0x00657117`) to `geometry`. The client keeps colours,
+  the combat flash and textures and drives the core pass from its presentation frame. Each API
+  seat holds a `SeatRadar` (its house the viewer) passed every frame in `keep_seat_frame`,
+  reusing its records and stale list; its EnemyObjectSensed events reach only the seat's own
+  radar event array. Interface state: never the simulation, the hash, a frame or a replay.
+- **`Observation.spatial.minimap`** (`SpatialMinimapLayers`): the radar picture in the seat's
+  minimap grid (terrain, the radar's shroud, the camera window, the dots by the house their
+  colour shows, alliance and selection, the radar's event outlines and beacons), all zero while
+  the radar is offline (`HouseClass::Has_Radar 0x00508DF0`). One rule places a dot, event or
+  beacon and picks: a surface pixel belongs to the layer pixel holding its centre
+  (`SpatialProjection::surface_pixel_minimap_pixel`), a layer pixel shows its first dot, and the
+  radar's order click there picks that dot (`SeatRadar::pick_minimap_pixel`), else the cell of
+  the pixel's sample, which on a surface at least as large as the grid is one of the pixel's own
+  (the camera click's sample, so the camera window and the click agree).
+- **The radar's click decision in core** (`sim::seat_radar::action`, `RadarClass::Action
+  0x006539D0`): the armed superweapon's index map (`0x00653B3A..0x00653C63`), the selection's
+  What_Action through the keep table, Ares' `AllowMinimap` (`100583F0`) and custom superweapon
+  gate (`10034D00`), the Planning gate and VERA's minimap beacon; the client draws the cursor and
+  hands the release to its `BandBox_LeftUp` port, the API to the seat's release owners. Under
+  Ares the armed type's action also carries the index map's (`vanilla`) only where SPECIAL_PLACE
+  (hook `0x4AC20C`) names the armed type through both, so the client's equal-frames path launches
+  the same type.
+- **The radar's order click for API seats:** `on_minimap` on `ActionSpatialOrder`,
+  `ActionUnitCommand`, `ActionPlaceBuilding` and `ActionSuperWeaponTarget` ([protocol](../api/protocol.md#the-radars-order-click)):
+  the seat's radar pick and the core action; without one the press recentres the view, with one
+  the release is `BandBox_LeftUp`'s at the pick (placement, minimap beacon, the selection's
+  dispatch, which never selects, SPECIAL_PLACE). An offline radar or the empty pick does
+  nothing. `InterfaceOptions.minimap_beacons` is the client's `[VERA] MinimapBeacons=`, off by
+  default and kept across restarts. `SuperWeaponData.radar_launch`
+  (`seat_radar::action::radar_launches_super_weapon`) names the types whose minimap launch fires
+  the type itself: the index map keeps an action (or Ares' launch cursor has radar frames) and
+  its SPECIAL_PLACE names the armed type (retail: Nuke, Lightning Storm, both paradrops, the
+  Psychic Dominator, the spy plane, the Psychic Reveal).
+- **`pyvera`:** `feature_minimap` (int32 [plane, y, x] in the pinned `MINIMAP_FEATURES` order,
+  the owner plane scaled by the match's houses, `VeraEnv.minimap_features`) in `VeraEnv`'s
+  FEATURES mode and `VeraFeatureGymEnv` (a bounded `Box` key); `Smart_minimap` appended to the
+  general block (the earlier ids unchanged), `<Row>_minimap` for each unit row whose target takes
+  a cell, `Launch_<Type>_minimap` for each `radar_launch` superweapon (the cameo press and the
+  minimap release in one batch); the minimap forms carry no camera stamp, read no camera in
+  `STATE_EFFECTS` (`Smart_minimap` may change the camera and the pointer), are offered only while
+  `PlayerCommon.radar_online`, and their labels read back through `INVERSE`.
+
+Tests: the core decision suite and `radar_launches_super_weapon`; the API's offline radar (no
+order, no recentring), placement at the pick with a kept selection (and none alone), the Nuke's
+launch at the pick and the Iron Curtain's refusal, and the minimap beacon in a lockstep match;
+`pyvera`'s table, lowering, availability, `check_step` and label round trip offline and a
+`Move_minimap` match end to end with its replay label.
+
+Residuals:
+
+- **Placement from the minimap.** The cameo press that arms a building clears the seat's
+  selection (chain 4b), and with nothing selected and no superweapon armed the radar answers no
+  action (`0x00653B91..0x00653BD3` exits to `0x00653D62`), so the press only recentres: a
+  building armed alone cannot be placed from the minimap, only after a later selection the keep
+  table keeps. `place_building{on_minimap}` takes that case; `pyvera` offers no
+  `Place_<Type>_minimap`, and such a label has no function.
+- **Cost.** Each seat's radar pass is O(units) every frame, serial across seats.
+- **Layers.** No `unit_type` layer (the radar shows no types) and no cheat layers.
+- **EnemyObjectSensed** is the seat's own radar state only, never the simulation or the hash.
+- `move_camera` stays in the always-offered general block although an offline radar ignores it.
 
 ## Risks
 
@@ -2268,6 +2339,7 @@ Residuals: feature labels for targeted orders (a recorded camera, or a minimap f
 
 | Version | Date | Change |
 | --- | --- | --- |
+| 0.31.0 | 2026-12-07 | Phase 6, chain 6 (protocol 0.28): the radar's dot tracker, pick and click decision moved to `sim::seat_radar` for the client and every seat; `Observation.spatial.minimap`; `on_minimap` order, unit-command, placement and superweapon releases through the seat's radar, `InterfaceOptions.minimap_beacons`, `SuperWeaponData.radar_launch`; `pyvera`'s `feature_minimap`, `Smart_minimap`, `<Row>_minimap` and `Launch_<Type>_minimap`. Residuals: no placement from the minimap with nothing selected (the radar answers no action), the per-seat radar pass's cost. |
 | 0.30.2 | 2026-12-07 | Phase 6, chain 5b (protocol 0.27): feature-session replay labels read back as their `FUNCTIONS` (`actions.label_functions`, one inverse table), and a replay observed as its recording house shows that seat's own sidebar strip, the one the played frames lend. |
 | 0.30.1 | 2026-12-07 | Phase 6, chain 5b: `VeraFeatureGymEnv` (Dict observation, masked `MultiDiscrete` action), `RandomFeatureAgent` and `MoveToBeaconFeatures`, `valid_actions` and `replay_actions` for the feature-layer `FUNCTIONS`. |
 | 0.30.0 | 2026-12-07 | Phase 6, chain 5a (protocol 0.26): `ObservationUI.selection`; `pyvera`'s feature-layer `FUNCTIONS` (pinned general block, rules-hash-keyed generated block), `feature_screen`, `available_actions` as a projection of the server's answers, and `VeraEnv`'s feature-layer interface. `select_unit` dropped: the game has no multi-select panel. |

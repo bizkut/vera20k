@@ -1,5 +1,6 @@
 """`VeraEnv`'s feature-layer interface end to end (RFC 0002 sections 11, 12
-and 22): screen layers in, `FUNCTIONS` at screen points out."""
+and 22): screen and minimap layers in, `FUNCTIONS` at screen and minimap
+points out."""
 from __future__ import annotations
 
 import json
@@ -15,9 +16,10 @@ from pyvera.env.gym import VeraFeatureGymEnv
 from pyvera.env.vera_env import VeraEnv
 from pyvera.lib import actions, features
 from pyvera.run_configs import lib as run_config_lib
-from vera20k_api import raw_pb2
+from vera20k_api import api_pb2 as pb, raw_pb2
 
 _PLANES = {feature.name: feature.index for feature in features.SCREEN_FEATURES}
+_MINIMAP = {feature.name: feature.index for feature in features.MINIMAP_FEATURES}
 
 
 @pytest.fixture()
@@ -112,6 +114,82 @@ def test_move_to_beacon_through_the_screen(retail_config):
             env.step([[functions.select_point(0, gi), functions.Stop_quick()]])
 
 
+def test_the_radar_moves_the_gi_from_the_minimap(retail_config, tmp_path):
+    interface = features.AgentInterfaceFormat(action_space=features.FEATURES)
+    with VeraEnv(map_name='MoveToBeacon', random_seed=3, step_mul=8, allow_debug=True,
+                 agent_interface_format=interface, run_config=retail_config) as env:
+        functions = env.action_spec()[0]
+        spec = env.observation_spec()[0]
+        planes = {feature.name: feature for feature in env.minimap_features}
+        # The superweapons whose index the radar keeps launch from the
+        # minimap; Iron Curtain, the Chronosphere and the rest do not.
+        radar = {weapon.name for weapon in env.services.static_data.superweapons
+                 if weapon.radar_launch}
+        assert radar == {'NukeSpecial', 'LightningStormSpecial', 'ParaDropSpecial',
+                         'AmericanParaDropSpecial', 'PsychicDominatorSpecial', 'SpyPlaneSpecial',
+                         'PsychicRevealSpecial'}
+        assert {f.name for f in functions if f.kind == 'launch_minimap'} == {
+            f'Launch_{name}_minimap' for name in radar}
+        timestep = env.reset()[0]
+        seat = int(timestep.observation['player'][features.Player.player_id])
+        assert planes['player_id'].scale > seat + 1
+        minimap = timestep.observation['feature_minimap']
+        assert minimap.shape == spec['feature_minimap'] and minimap.dtype == np.int32
+        assert not minimap.any(), 'no radar, no picture'
+        screen = timestep.observation['feature_screen']
+        gi = _bin(screen, screen[_PLANES['ground_player_relative']] == raw_pb2.ALLIANCE_SELF)
+        timestep = env.step([[functions.select_point(0, gi)]])[0]
+        # Selected, but the radar is offline: no minimap order.
+        assert _available(timestep, functions.Move_screen)
+        assert not _available(timestep, functions.Move_minimap)
+        assert not _available(timestep, functions.Smart_minimap)
+
+        def gi_unit(step):
+            [unit] = [unit for unit in step.observation['_response_observation']()
+                      .observation.raw_data.units if unit.alliance == raw_pb2.ALLIANCE_SELF
+                      and unit.unit_type == 'E1']
+            return unit
+
+        cell = gi_unit(timestep).cell
+        # A power plant and a radar beside the GI bring the radar up.
+        env.controller.debug([
+            pb.DebugCommand(create_unit=pb.DebugCreateUnit(
+                type=kind, player_id=seat, count=1,
+                cell={'x': cell.x + dx + ox, 'y': cell.y + dy}))
+            for dx, dy in ((4, 3), (-9, 3), (4, -7), (-9, -7))
+            for kind, ox in (('GAPOWR', 0), ('GAAIRC', 3))])
+        for _ in range(20):
+            timestep = env.step([[functions.no_op()]])[0]
+            if timestep.observation['player'][features.Player.radar_online]:
+                break
+        assert timestep.observation['player'][features.Player.radar_online], 'the radar is up'
+        assert _available(timestep, functions.Move_minimap)
+        minimap = timestep.observation['feature_minimap']
+        assert minimap[_MINIMAP['camera']].any(), 'the camera window'
+        own = _bin(minimap, minimap[_MINIMAP['player_id']] == seat + 1)
+        assert own is not None, "the seat's own dots"
+        width = minimap.shape[2]
+        target = (own[0] + 6 if own[0] + 6 < width else own[0] - 6, own[1])
+        before = gi_unit(timestep).cell
+        timestep = env.step([[functions.Move_minimap(target)]])[0]
+        assert functions.Move_minimap.id in timestep.observation['last_actions'].tolist()
+        destination = gi_unit(timestep).destination.cell
+        assert (destination.x, destination.y) != (before.x, before.y), \
+            "the radar's Move sends the GI off"
+        controller = env.controller
+        replay = controller.save_replay()
+        controller.leave()
+        [player] = list(controller.start_replay(replay).participant_player_ids)
+        controller.leave()
+        out = tmp_path / 'minimap.jsonl'
+        replay_actions.convert(controller, replay, player, 8, out, feature_labels=True)
+    labels = [label['function'] for line in out.read_text().splitlines()
+              for label in json.loads(line)['labels'] if 'function' in label]
+    # The radar's order reads back as the call that sent it.
+    assert {'name': 'Move_minimap', 'arguments': [list(target)]} in [
+        {'name': label['name'], 'arguments': label['arguments']} for label in labels], labels
+
+
 def test_build_and_place_a_power_plant_through_the_sidebar(retail_config):
     interface = features.AgentInterfaceFormat(
         action_space=features.FEATURES, ensure_available_actions=False)
@@ -199,6 +277,9 @@ def test_the_feature_gym_env_moves_the_gi_with_masked_multi_discrete_actions(ret
         planes = {plane.name: plane for plane in env.screen_features}
         assert env.observation_space['feature_screen'].high[
             planes['ground_unit_type'].index].max() == planes['ground_unit_type'].scale - 1
+        radar = {plane.name: plane for plane in env.minimap_features}
+        assert env.observation_space['feature_minimap'].high[
+            radar['player_id'].index].max() == radar['player_id'].scale - 1
         slot = {(kind, axis): index + 1 for index, (kind, axis, _) in enumerate(env.slots)}
         screen = observation['feature_screen']
         relative = screen[_PLANES['ground_player_relative']]

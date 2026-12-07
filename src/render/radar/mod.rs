@@ -4,23 +4,21 @@
 //!
 //! The seat interface's radar projection, per-viewer visibility predicate and
 //! event admission live in [`crate::sim::seat_radar`] (RFC 0002 E10, phase 5);
-//! this module keeps drawing, colours, hit testing and the retained tracker
-//! cache.
+//! as do the retained object tracker, its object pass and its pick; this
+//! module keeps drawing, colours and the screen-to-radar hit geometry.
 
 pub mod anim;
 pub(super) mod compose;
 mod current_cell;
 mod events;
-mod facts;
-pub(crate) use facts::RadarFacts;
 mod hd;
 mod helpers;
 mod interaction;
-pub(crate) use interaction::{NativeRadarCameraTarget, NativeRadarInputTarget};
+pub(crate) use interaction::NativeRadarCameraTarget;
 pub mod minimap;
 pub(super) mod projection;
 mod terrain;
 mod terrain_updates;
 pub use terrain_updates::RadarTerrainBacklog;
-mod tracker;
+mod dots;
 mod viewport;

@@ -217,6 +217,60 @@ fn minimap_pixels_sample_the_generated_surface_and_use_the_radar_inverse() {
     assert_eq!(projection.minimap_pixel_cell((0, 2), surface), None);
 }
 
+/// The painter's rule (`surface_pixel_minimap_pixel`): each surface pixel
+/// belongs to the layer pixel holding its centre, so the layer pixels own
+/// contiguous half-open runs that tile the surface; and where the surface is
+/// at least as large as the layer, a layer pixel's own sample (the camera
+/// click's) is one of the surface pixels it owns. A 140-pixel surface on a
+/// 64-pixel layer included (a dot at surface x = 10 belongs to layer x = 4,
+/// whose sample is x = 9).
+#[test]
+fn a_layer_pixel_owns_the_surface_pixels_whose_centres_it_holds_and_its_sample() {
+    let camera = SeatCamera::default();
+    for raw in [(140, 108), (100, 100), (64, 64), (333, 97)] {
+        let surface = NativeRadarSurfaceGeometry::from_raw_rect(0, 0, raw.0, raw.1).unwrap();
+        let (generated_w, generated_h) = surface.generated_size();
+        for layer in [(64, 64), (50, 37), (7, 3)] {
+            let setup = SpatialCameraSetup::new((64, 64), layer, DEFAULT_TACTICAL_SIZE).unwrap();
+            let projection = SpatialProjection::new(setup, &camera);
+            let owner = |x: i32, y: i32| projection.surface_pixel_minimap_pixel((x, y), surface);
+            // The runs are contiguous and ascending: the owner never steps
+            // back, and on a surface at least as wide it skips no pixel.
+            let dense = generated_w >= layer.0 as i32;
+            let mut last = 0;
+            for x in 0..generated_w {
+                let (lx, _) = owner(x, 0).expect("on the surface");
+                assert!(lx >= last && lx < layer.0, "{raw:?} {layer:?} x={x}");
+                assert!(!dense || lx <= last + 1, "{raw:?} {layer:?} x={x}");
+                last = lx;
+            }
+            assert!(!dense || last == layer.0 - 1, "{raw:?} {layer:?}");
+            assert_eq!(owner(generated_w, 0), None);
+            assert_eq!(owner(0, generated_h), None);
+            if generated_w >= layer.0 as i32 && generated_h >= layer.1 as i32 {
+                for ly in 0..layer.1 {
+                    for lx in 0..layer.0 {
+                        let sample = projection
+                            .minimap_pixel_surface_pixel((lx, ly), surface)
+                            .expect("in the grid");
+                        assert_eq!(
+                            owner(sample.0, sample.1),
+                            Some((lx, ly)),
+                            "{raw:?} {layer:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+    let surface = NativeRadarSurfaceGeometry::from_raw_rect(0, 0, 140, 108).unwrap();
+    let setup = SpatialCameraSetup::new((64, 64), (64, 64), DEFAULT_TACTICAL_SIZE).unwrap();
+    let projection = SpatialProjection::new(setup, &camera);
+    assert_eq!(surface.generated_size().0, 140);
+    assert_eq!(projection.surface_pixel_minimap_pixel((10, 0), surface), Some((4, 0)));
+    assert_eq!(projection.minimap_pixel_surface_pixel((4, 0), surface).map(|p| p.0), Some(9));
+}
+
 #[test]
 fn a_minimap_camera_pixel_uses_the_radar_click_clamp_and_centres_the_camera() {
     let (sim, _rules, _house) = unit_fixture();

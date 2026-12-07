@@ -316,6 +316,9 @@ struct SeatBook {
     /// InterfaceOptions.raw_affects_selection: the admitted units of a raw
     /// order become this seat's selection (RFC 0002 section 8, "Selection").
     raw_affects_selection: bool,
+    /// InterfaceOptions.minimap_beacons (protocol 0.28): VERA's minimap
+    /// beacon click.
+    minimap_beacons: bool,
     /// The seat's spatial layer grid and tactical viewport (RFC 0002 section
     /// 11). Interface state; it sets the camera's viewport and is reported
     /// with every camera. Cloned by a quick save.
@@ -353,6 +356,12 @@ struct SeatBook {
     /// The seat's cached generated radar surface, rebuilt on the playfield
     /// authority revision.
     radar_geometry: raw::alerts::RadarGeometryCache,
+    /// The seat's radar tracker (`RadarClass+0x1258`, phase 6), its house the
+    /// viewer, passed every frame as `TechnoClass+0x4A0` does: the minimap's
+    /// dots and the radar click's pick. Interface state, never hashed,
+    /// exchanged or replayed; its EnemyObjectSensed events reach only
+    /// `radar`. Cloned by a quick save.
+    seat_radar: vera20k_core::sim::seat_radar::seat::SeatRadar,
     /// The seat's cached screen sampling and terrain bytes for the feature
     /// layers, rebuilt when the camera, the setup or the terrain changes.
     spatial_cache: raw::spatial::SpatialCache,
@@ -1742,6 +1751,10 @@ impl Session {
             .interface
             .as_ref()
             .is_some_and(|interface| interface.raw_affects_selection);
+        game.seats[index].book.minimap_beacons = request
+            .interface
+            .as_ref()
+            .is_some_and(|interface| interface.minimap_beacons);
         // The spatial setup sets the seat's camera viewport (RFC 0002 section
         // 11); the position is kept and re-clamped for the new view.
         let bounds = game.scenario.runtime.view().playfield_authority().0;
@@ -1849,7 +1862,7 @@ impl Session {
             .iter()
             .map(|seat| {
                 (
-                    seat.book.raw_affects_selection,
+                    (seat.book.raw_affects_selection, seat.book.minimap_beacons),
                     seat.book.spatial,
                     seat.book.camera.revision(),
                 )
@@ -1858,10 +1871,11 @@ impl Session {
         let response = match self.load_game(setup, tokens, connections, true) {
             Ok(mut game) => {
                 let bounds = game.scenario.runtime.view().playfield_authority().0;
-                for (seat, (raw_affects_selection, spatial, revision)) in
+                for (seat, ((raw_affects_selection, minimap_beacons), spatial, revision)) in
                     game.seats.iter_mut().zip(interface)
                 {
                     seat.book.raw_affects_selection = raw_affects_selection;
+                    seat.book.minimap_beacons = minimap_beacons;
                     seat.book.spatial = spatial;
                     seat.book.camera.set_view_clamped(spatial.camera_view(), bounds);
                     // A restart is a new interface lifetime for the camera:
@@ -2138,6 +2152,8 @@ impl Session {
                 &mut book.automation,
                 &mut book.radar,
                 book.spatial,
+                Some(&book.seat_radar),
+                book.minimap_beacons,
             )
         } else {
             Ok(Vec::new())
@@ -3638,8 +3654,24 @@ impl Game {
                 seat.book.selection.ordered(),
                 &raw_data.units,
             );
+            let surface = seat.book.radar_geometry.geometry(self.scenario.sim());
+            let minimap = raw::minimap::minimap_layers(
+                &self.scenario,
+                &gate,
+                &raw::minimap::MinimapSeat {
+                    house: seat.house,
+                    camera: &seat.book.camera,
+                    setup,
+                    radar: &seat.book.seat_radar,
+                    events: &seat.book.radar,
+                    beacons: &seat.book.beacons.store,
+                    selected: seat.book.selection.ordered(),
+                    surface,
+                },
+            );
             Some(proto::SpatialObservation {
                 screen: Some(screen),
+                minimap: Some(minimap),
             })
         } else {
             None
@@ -4448,6 +4480,17 @@ fn keep_seat_frame(
         reached,
         &mut book.radar,
         &mut book.radar_geometry,
+    );
+    // The seat's radar tracker pass after the frame's radar requests, as the
+    // client's picture follows its dispatch (`MinimapRenderer::sync`).
+    let surface = book.radar_geometry.geometry(scenario.sim());
+    book.seat_radar.sync(
+        scenario.sim(),
+        rules,
+        sidebar_house,
+        surface,
+        &mut book.radar,
+        reached,
     );
     book.radar.advance_to_frame(
         reached,
@@ -5731,6 +5774,7 @@ mod tests {
                 &mut session,
                 false,
                 join(Some(proto::InterfaceOptions {
+                    minimap_beacons: false,
                     raw_affects_selection: true,
                     spatial: None,
                 })),
@@ -5810,6 +5854,7 @@ mod tests {
                 request::Request::JoinGame(proto::RequestJoinGame {
                     seat_token: token.clone(),
                     interface: Some(proto::InterfaceOptions {
+                        minimap_beacons: false,
                         raw_affects_selection: false,
                         spatial: Some(spatial),
                     }),
@@ -5839,6 +5884,7 @@ mod tests {
                     request: Some(request::Request::JoinGame(proto::RequestJoinGame {
                         seat_token: token,
                         interface: Some(proto::InterfaceOptions {
+                            minimap_beacons: false,
                             raw_affects_selection: false,
                             spatial: Some(absurd),
                         }),
@@ -5934,6 +5980,7 @@ mod tests {
                 request::Request::JoinGame(proto::RequestJoinGame {
                     seat_token: created.seat_tokens[0].clone(),
                     interface: Some(proto::InterfaceOptions {
+                        minimap_beacons: false,
                         raw_affects_selection: true,
                         spatial: Some(proto::SpatialCameraSetup {
                             screen_width: Some(128),
@@ -7209,6 +7256,7 @@ mod tests {
                 act(
                     &mut session,
                     proto::action::Action::PlaceBuilding(proto::ActionPlaceBuilding {
+                        on_minimap: false,
                         point: Some(outside),
                     })
                 ),
@@ -7340,11 +7388,20 @@ mod tests {
     /// join parks until the second starts the match, and its answer is polled
     /// there.
     fn join_two(session: &mut Session, created: &proto::ResponseCreateGame) -> (u32, u32) {
+        join_two_with(session, created, None)
+    }
+
+    /// [`join_two`] with the first seat's `InterfaceOptions`.
+    fn join_two_with(
+        session: &mut Session,
+        created: &proto::ResponseCreateGame,
+        interface: Option<proto::InterfaceOptions>,
+    ) -> (u32, u32) {
         let request = proto::Request {
             id: 21,
             request: Some(request::Request::JoinGame(proto::RequestJoinGame {
                 seat_token: created.seat_tokens[0].clone(),
-                interface: None,
+                interface,
             })),
         };
         let Handled::AwaitJoin {
@@ -11487,6 +11544,949 @@ mod tests {
             };
             assert_eq!(panel(&mut session, SEAT_A), Some(vec![gi, mcv]));
             assert_eq!(panel(&mut session, SEAT_B), Some(Vec::new()));
+        });
+    }
+
+    /// The minimap is the seat's radar picture (protocol 0.28): nothing at
+    /// all while the seat has no working radar; with one, its own objects'
+    /// dots in its own house, its camera window, the radar's shroud, and no
+    /// enemy dot its shroud hides.
+    #[test]
+    #[ignore = "requires the retail install: a stock map and its assets"]
+    fn the_minimap_is_the_seats_radar_picture() {
+        fn layers(session: &mut Session) -> (bool, proto::SpatialMinimapLayers) {
+            let observation = request::Request::Observation(proto::RequestObservation {
+                spatial_layers: true,
+                ..Default::default()
+            });
+            let Some(response::Response::Observation(observation)) =
+                send(session, false, observation).response
+            else {
+                panic!("the observation was refused");
+            };
+            let observation = observation.observation.expect("an observation");
+            let online = observation
+                .player_common
+                .as_ref()
+                .is_some_and(|player| player.radar_online);
+            let minimap = observation
+                .spatial
+                .and_then(|spatial| spatial.minimap)
+                .expect("the minimap layers");
+            (online, minimap)
+        }
+        fn bytes(image: &Option<proto::ImageData>) -> Vec<u8> {
+            image.as_ref().expect("a layer").data.clone()
+        }
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            let seat = start(&mut session, 3);
+            step(&mut session, 5);
+            let (online, minimap) = layers(&mut session);
+            assert!(!online);
+            for plane in [&minimap.player_id, &minimap.camera, &minimap.visibility_map] {
+                assert!(
+                    bytes(plane).iter().all(|&value| value == 0),
+                    "no radar, no picture"
+                );
+            }
+            // A radar building and the power to run it, beside the seat's MCV.
+            let observation = observe(&mut session);
+            let mcv = seat_mcv(&observation, seat);
+            let cell = observation
+                .observation
+                .as_ref()
+                .and_then(|observation| observation.raw_data.as_ref())
+                .and_then(|raw| raw.units.iter().find(|unit| unit.tag == mcv))
+                .and_then(|unit| unit.cell)
+                .expect("the MCV's cell");
+            for (r#type, dx) in [("GAPOWR", 4), ("GAAIRC", 8)] {
+                send(
+                    &mut session,
+                    true,
+                    request::Request::Debug(proto::RequestDebug {
+                        debug: vec![proto::DebugCommand {
+                            command: Some(proto::debug_command::Command::CreateUnit(
+                                proto::DebugCreateUnit {
+                                    r#type: r#type.into(),
+                                    player_id: seat,
+                                    cell: Some(proto::CellPoint {
+                                        x: cell.x + dx,
+                                        y: cell.y,
+                                    }),
+                                    count: 1,
+                                },
+                            )),
+                        }],
+                    }),
+                );
+            }
+            step(&mut session, 120);
+            let (online, minimap) = layers(&mut session);
+            assert!(online, "the radar building brings the radar up");
+            let own = u8::try_from(seat + 1).unwrap();
+            let player_id = bytes(&minimap.player_id);
+            let relative = bytes(&minimap.player_relative);
+            assert!(player_id.contains(&own), "the seat's own dots");
+            assert!(relative.contains(&(proto::Alliance::Self_ as u8)));
+            assert!(
+                !relative.contains(&(proto::Alliance::Enemy as u8)),
+                "the shroud hides the enemy base"
+            );
+            assert!(bytes(&minimap.camera).contains(&1), "the camera window");
+            let visibility = bytes(&minimap.visibility_map);
+            assert!(visibility.contains(&2) && visibility.contains(&0));
+        });
+    }
+
+    /// The radar's order click (protocol 0.28): offline it does nothing; with
+    /// the radar up a minimap point east of the selected MCV's dot is the
+    /// radar's Move there (`RadarClass::Action 0x006539D0` into
+    /// `BandBox_LeftUp`), and the MCV drives off.
+    #[test]
+    #[ignore = "requires the retail install: a stock map and its assets"]
+    fn the_radar_click_orders_through_the_seats_pick() {
+        fn minimap_order(session: &mut Session, action_id: u32, x: u32, y: u32) {
+            let request = proto::Request {
+                id: 25,
+                request: Some(request::Request::Action(proto::RequestAction {
+                    actions: vec![proto::Action {
+                        action_id,
+                        camera_revision: 0,
+                        action: Some(proto::action::Action::SpatialOrder(
+                            proto::ActionSpatialOrder {
+                                point: Some(proto::SpatialPoint { x, y }),
+                                on_minimap: true,
+                                modifiers: None,
+                            },
+                        )),
+                    }],
+                })),
+            };
+            let Handled::Reply(response) = session.handle(ADMIN, false, request) else {
+                panic!("a radar click does not park");
+            };
+            let Some(response::Response::Action(answer)) = response.response else {
+                panic!("no action answer");
+            };
+            assert_eq!(
+                answer.result[0].code,
+                proto::ActionResultCode::ActionResultSuccess as i32,
+                "{}",
+                answer.result[0].details
+            );
+        }
+        fn mcv_cell(session: &mut Session, mcv: u64) -> (u32, u32) {
+            let observation = observe(session);
+            observation
+                .observation
+                .as_ref()
+                .and_then(|observation| observation.raw_data.as_ref())
+                .and_then(|raw| raw.units.iter().find(|unit| unit.tag == mcv))
+                .and_then(|unit| unit.cell)
+                .map(|cell| (cell.x, cell.y))
+                .expect("the MCV's cell")
+        }
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            let seat = start(&mut session, 3);
+            step(&mut session, 5);
+            let mcv = seat_mcv(&observe(&mut session), seat);
+            select_on(&mut session, ADMIN, 1, mcv);
+            let start_cell = mcv_cell(&mut session, mcv);
+            minimap_order(&mut session, 2, 40, 40);
+            step(&mut session, 60);
+            assert_eq!(
+                mcv_cell(&mut session, mcv),
+                start_cell,
+                "no radar, no order"
+            );
+            for (r#type, dx) in [("GAPOWR", 4), ("GAAIRC", 8)] {
+                send(
+                    &mut session,
+                    true,
+                    request::Request::Debug(proto::RequestDebug {
+                        debug: vec![proto::DebugCommand {
+                            command: Some(proto::debug_command::Command::CreateUnit(
+                                proto::DebugCreateUnit {
+                                    r#type: r#type.into(),
+                                    player_id: seat,
+                                    cell: Some(proto::CellPoint {
+                                        x: start_cell.0 + dx,
+                                        y: start_cell.1 + 3,
+                                    }),
+                                    count: 1,
+                                },
+                            )),
+                        }],
+                    }),
+                );
+            }
+            step(&mut session, 120);
+            let observation = request::Request::Observation(proto::RequestObservation {
+                spatial_layers: true,
+                ..Default::default()
+            });
+            let Some(response::Response::Observation(observation)) =
+                send(&mut session, false, observation).response
+            else {
+                panic!("the observation was refused");
+            };
+            let minimap = observation
+                .observation
+                .and_then(|observation| observation.spatial)
+                .and_then(|spatial| spatial.minimap)
+                .expect("the minimap layers");
+            let player_id = minimap.player_id.expect("the player plane");
+            let width = player_id.size.as_ref().expect("a size").x as usize;
+            let own = u8::try_from(seat + 1).unwrap();
+            let dot = player_id
+                .data
+                .iter()
+                .position(|&value| value == own)
+                .expect("the seat's own dots");
+            let (x, y) = ((dot % width) as u32, (dot / width) as u32);
+            let before = mcv_cell(&mut session, mcv);
+            select_on(&mut session, ADMIN, 3, mcv);
+            minimap_order(&mut session, 4, x.saturating_sub(6), y);
+            step(&mut session, 150);
+            assert_ne!(
+                mcv_cell(&mut session, mcv),
+                before,
+                "the radar's Move drives the MCV off"
+            );
+        });
+    }
+
+    /// Debug-build power plants and Allied radars for `player_id` beside
+    /// `cell` at a few offsets: those the map takes stand, and the frames
+    /// after them bring the house's radar up.
+    fn build_radar(session: &mut Session, player_id: u32, cell: (u32, u32)) {
+        let mut debug = Vec::new();
+        for (dx, dy) in [(4i32, 3i32), (-9, 3), (4, -7), (-9, -7)] {
+            for (r#type, ox) in [("GAPOWR", 0), ("GAAIRC", 3)] {
+                let (Some(x), Some(y)) = (
+                    cell.0.checked_add_signed(dx + ox),
+                    cell.1.checked_add_signed(dy),
+                ) else {
+                    continue;
+                };
+                debug.push(proto::DebugCommand {
+                    command: Some(proto::debug_command::Command::CreateUnit(
+                        proto::DebugCreateUnit {
+                            r#type: r#type.into(),
+                            player_id,
+                            cell: Some(proto::CellPoint { x, y }),
+                            count: 1,
+                        },
+                    )),
+                });
+            }
+        }
+        send(
+            session,
+            true,
+            request::Request::Debug(proto::RequestDebug { debug }),
+        );
+    }
+
+    /// Whether seat `index`'s house has a working radar
+    /// (`HouseClass::Has_Radar 0x00508DF0`).
+    fn seat_radar_online(session: &Session, index: usize) -> bool {
+        let game = session.game.as_ref().expect("a match");
+        let sim = game.scenario.sim();
+        vera20k_core::sim::radar::has_radar_for_owner(
+            sim,
+            &game.scenario.runtime.resources.rules,
+            sim.interner().resolve(game.seats[index].house),
+        )
+    }
+
+    /// The cell of the seat object `tag`.
+    fn object_cell(session: &Session, tag: u64) -> (u32, u32) {
+        let entity = session
+            .game
+            .as_ref()
+            .expect("a match")
+            .scenario
+            .sim()
+            .entities()
+            .get(tag)
+            .expect("the object");
+        (
+            u32::from(entity.position.rx()),
+            u32::from(entity.position.ry()),
+        )
+    }
+
+    /// Seat `index`'s radar pick at each of its minimap pixels, as
+    /// `on_minimap` resolves it: the pixel, the pick's Cell and its dot.
+    /// The empty pick (cell (0,0)) is left out.
+    fn minimap_picks(
+        session: &Session,
+        index: usize,
+    ) -> Vec<(proto::SpatialPoint, (u16, u16), Option<u64>)> {
+        let game = session.game.as_ref().expect("a match");
+        let book = &game.seats[index].book;
+        let sim = game.scenario.sim();
+        let rules = &game.scenario.runtime.resources.rules;
+        let surface = vera20k_core::sim::seat_radar::geometry::NativeRadarSurfaceGeometry::from_playfield(
+            sim.resolved_terrain().expect("terrain"),
+            sim.playfield_bounds().expect("a playfield"),
+        )
+        .expect("a radar surface");
+        let projection =
+            vera20k_core::sim::seat_spatial::SpatialProjection::new(book.spatial, &book.camera);
+        let (width, height) = book.spatial.minimap();
+        let mut picks = Vec::new();
+        for y in 0..height {
+            for x in 0..width {
+                let Some(target) = book.seat_radar.pick_minimap_pixel(
+                    sim,
+                    rules,
+                    game.seats[index].house,
+                    surface,
+                    &projection,
+                    (x, y),
+                ) else {
+                    continue;
+                };
+                if target.cell != (0, 0) {
+                    picks.push((proto::SpatialPoint { x, y }, target.cell, target.tracker_hit));
+                }
+            }
+        }
+        picks
+    }
+
+    /// A pick without a dot whose Cell is `near` cells (Chebyshev) from
+    /// `cell`.
+    fn minimap_pick_near(
+        session: &Session,
+        index: usize,
+        cell: (u32, u32),
+        near: std::ops::RangeInclusive<u32>,
+    ) -> (proto::SpatialPoint, (u16, u16)) {
+        minimap_picks(session, index)
+            .into_iter()
+            .find(|(_, pick, hit)| {
+                hit.is_none()
+                    && near.contains(
+                        &u32::from(pick.0)
+                            .abs_diff(cell.0)
+                            .max(u32::from(pick.1).abs_diff(cell.1)),
+                    )
+            })
+            .map(|(point, pick, _)| (point, pick))
+            .expect("a minimap pixel near the cell")
+    }
+
+    fn on_minimap(action_id: u32, action: proto::action::Action) -> proto::Action {
+        proto::Action {
+            action_id,
+            camera_revision: 0,
+            action: Some(action),
+        }
+    }
+
+    fn minimap_order(point: &proto::SpatialPoint) -> proto::action::Action {
+        proto::action::Action::SpatialOrder(proto::ActionSpatialOrder {
+            point: Some(point.clone()),
+            on_minimap: true,
+            modifiers: None,
+        })
+    }
+
+    /// An offline radar (`HouseClass::Has_Radar 0x00508DF0`,
+    /// `0x006539E6..0x00653A0A`) takes no minimap click: with nothing
+    /// selected the press does not recentre the view, and with the MCV
+    /// selected neither the order click nor the Move row orders it.
+    #[test]
+    #[ignore = "requires the retail install: a stock map and its assets"]
+    fn an_offline_radar_takes_no_minimap_click() {
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            let seat = start(&mut session, 3);
+            step(&mut session, 5);
+            assert!(!seat_radar_online(&session, 0));
+            let mcv = seat_mcv(&observe(&mut session), seat);
+            let (point, _) = minimap_pick_near(&session, 0, object_cell(&session, mcv), 6..=12);
+            let revision = |session: &Session| {
+                session.game.as_ref().unwrap().seats[0]
+                    .book
+                    .camera
+                    .revision()
+            };
+            let before = revision(&session);
+            let answer = action_on(&mut session, ADMIN, on_minimap(1, minimap_order(&point)));
+            assert_eq!(
+                answer.result[0].code(),
+                proto::ActionResultCode::ActionResultSuccess,
+                "{}",
+                answer.result[0].details
+            );
+            assert_eq!(revision(&session), before, "no radar, no recentring");
+            select_on(&mut session, ADMIN, 2, mcv);
+            step(&mut session, 1);
+            let staged = |session: &Session| {
+                session.game.as_ref().unwrap().seats[0]
+                    .book
+                    .ledger
+                    .staged_command_count()
+            };
+            let before = staged(&session);
+            for action in [
+                on_minimap(3, minimap_order(&point)),
+                on_minimap(
+                    4,
+                    proto::action::Action::UnitCommand(proto::ActionUnitCommand {
+                        command: 0,
+                        point: Some(point.clone()),
+                        on_minimap: true,
+                    }),
+                ),
+            ] {
+                let answer = action_on(&mut session, ADMIN, action);
+                assert_eq!(
+                    answer.result[0].code(),
+                    proto::ActionResultCode::ActionResultSuccess,
+                    "{}",
+                    answer.result[0].details
+                );
+            }
+            assert_eq!(staged(&session), before, "no radar, no order");
+        });
+    }
+
+    /// The radar's release with a building armed (`BandBox_LeftUp
+    /// 0x004ABA16`): the cameo press arms it and clears the selection, so the
+    /// radar has no action (`0x00653B91..0x00653BD3` exits to `0x00653D62`)
+    /// and the click only recentres; with a tank selected afterwards the
+    /// radar keeps its Move, and the release places the building at the
+    /// pick's Cell instead of moving the tank.
+    #[test]
+    #[ignore = "requires the retail install: builds a power plant on a stock map"]
+    fn a_radar_click_places_the_armed_building_at_its_pick() {
+        use proto::debug_command::Command;
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            let seat = start(&mut session, 3);
+            step(&mut session, 1);
+            let mcv = mcv(&mut session);
+            let base = object_cell(&session, mcv);
+            deploy(&mut session, mcv);
+            step(&mut session, 120);
+            build_radar(&mut session, seat, base);
+            let tank = (0..4)
+                .find_map(|dy| {
+                    let response = send(
+                        &mut session,
+                        true,
+                        request::Request::Debug(proto::RequestDebug {
+                            debug: vec![proto::DebugCommand {
+                                command: Some(Command::CreateUnit(proto::DebugCreateUnit {
+                                    r#type: "MTNK".into(),
+                                    player_id: seat,
+                                    cell: Some(proto::CellPoint {
+                                        x: base.0,
+                                        y: base.1 + 5 + dy,
+                                    }),
+                                    count: 1,
+                                })),
+                            }],
+                        }),
+                    );
+                    match response.response {
+                        Some(response::Response::Debug(debug)) => match &debug.result[0].result {
+                            Some(proto::debug_result::Result::Applied(applied)) => {
+                                applied.created.first().copied()
+                            }
+                            _ => None,
+                        },
+                        _ => None,
+                    }
+                })
+                .expect("a tank beside the base");
+            send(
+                &mut session,
+                true,
+                request::Request::Debug(proto::RequestDebug {
+                    debug: vec![proto::DebugCommand {
+                        command: Some(Command::InstantBuild(proto::DebugHouseSwitch {
+                            player_id: seat,
+                            on: true,
+                        })),
+                    }],
+                }),
+            );
+            step(&mut session, 60);
+            assert!(seat_radar_online(&session, 0), "the radar is up");
+            let act = |session: &mut Session, action_id: u32, action: proto::action::Action| {
+                let answer = action_on(session, ADMIN, on_minimap(action_id, action));
+                (answer.result[0].code(), answer.result[0].details.clone())
+            };
+            let queued = ["GAPOWR", "NAPOWR"].into_iter().find(|kind| {
+                act(
+                    &mut session,
+                    1,
+                    proto::action::Action::Order(proto::ActionRawOrder {
+                        command: 9,
+                        value: Some(proto::action_raw_order::Value::Type((*kind).into())),
+                        ..Default::default()
+                    }),
+                )
+                .0 == proto::ActionResultCode::ActionResultSuccess
+            });
+            let kind = queued.expect("the seat builds a power plant").to_owned();
+            let ui = |session: &mut Session| {
+                observe(session)
+                    .observation
+                    .and_then(|observation| observation.ui)
+                    .expect("the seat's panels")
+            };
+            let mut cameo = None;
+            for _ in 0..60 {
+                step(&mut session, 5);
+                let panel = ui(&mut session).sidebar.expect("the sidebar");
+                cameo = panel.strips.iter().find_map(|strip| {
+                    strip
+                        .cameos
+                        .iter()
+                        .position(|cameo| cameo.r#type == kind && cameo.ready)
+                        .map(|index| (strip.tab, index as u32))
+                });
+                if cameo.is_some() {
+                    break;
+                }
+            }
+            let (tab, index) = cameo.expect("the power plant becomes ready");
+            assert_eq!(
+                act(
+                    &mut session,
+                    2,
+                    proto::action::Action::CameoClick(proto::ActionCameoClick {
+                        tab,
+                        index,
+                        button: proto::CameoButton::Left as i32,
+                    })
+                )
+                .0,
+                proto::ActionResultCode::ActionResultSuccess
+            );
+            let armed_type = |session: &mut Session| {
+                ui(session)
+                    .targeting
+                    .expect("the targeting panel")
+                    .placement_type
+            };
+            assert_eq!(armed_type(&mut session), kind);
+
+            // The minimap pixels whose pick is a Cell the seat may build on.
+            let places: Vec<(proto::SpatialPoint, (u16, u16))> = {
+                let game = session.game.as_ref().expect("a match");
+                assert!(
+                    game.seats[0].book.selection.ordered().is_empty(),
+                    "arming clears the selection"
+                );
+                let sim = game.scenario.sim();
+                let rules = &game.scenario.runtime.resources.rules;
+                let house = game.seats[0].house;
+                let object = rules.object(&kind).expect("the power plant's type");
+                minimap_picks(&session, 0)
+                    .into_iter()
+                    .filter(|(_, cell, hit)| {
+                        let origin = object.foundation.placement_origin_at_cursor(*cell);
+                        hit.is_none()
+                            && vera20k_core::sim::production::placement_preview_for_owner_with_overlays(
+                                sim,
+                                rules,
+                                Some(house),
+                                sim.interner().resolve(house),
+                                &kind,
+                                origin.0,
+                                origin.1,
+                                Some(rules.overlay_registry()),
+                            )
+                            .is_some_and(|preview| {
+                                preview.valid && preview.in_build_area && preview.foundation_visible
+                            })
+                    })
+                    .map(|(point, cell, _)| (point, cell))
+                    .collect()
+            };
+            let (point, cell) = places.first().cloned().expect("a minimap pixel to build on");
+            let place = |point: &proto::SpatialPoint| {
+                proto::action::Action::PlaceBuilding(proto::ActionPlaceBuilding {
+                    point: Some(point.clone()),
+                    on_minimap: true,
+                })
+            };
+            let revision = |session: &Session| {
+                session.game.as_ref().unwrap().seats[0]
+                    .book
+                    .camera
+                    .revision()
+            };
+            let before = revision(&session);
+            let (code, details) = act(&mut session, 3, place(&point));
+            assert_eq!(
+                code,
+                proto::ActionResultCode::ActionResultSuccess,
+                "{details}"
+            );
+            assert_eq!(armed_type(&mut session), kind, "alone, the click places nothing");
+            assert_ne!(revision(&session), before, "it recentres the view");
+
+            select_on(&mut session, ADMIN, 4, tank);
+            step(&mut session, 1);
+            let count = |session: &mut Session| {
+                observe(session)
+                    .observation
+                    .and_then(|observation| observation.raw_data)
+                    .map(|raw| {
+                        raw.units
+                            .into_iter()
+                            .filter(|unit| unit.owner == seat && unit.unit_type == kind)
+                            .filter_map(|unit| unit.cell)
+                            .map(|cell| (cell.x, cell.y))
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default()
+            };
+            let standing = count(&mut session);
+            let (code, details) = act(&mut session, 5, place(&point));
+            assert_eq!(
+                code,
+                proto::ActionResultCode::ActionResultSuccess,
+                "{details}"
+            );
+            assert_eq!(armed_type(&mut session), "", "the release places it");
+            step(&mut session, 5);
+            let placed: Vec<_> = count(&mut session)
+                .into_iter()
+                .filter(|at| !standing.contains(at))
+                .collect();
+            assert_eq!(placed.len(), 1, "one new power plant: {placed:?}");
+            let at = placed[0];
+            assert!(
+                at.0.abs_diff(u32::from(cell.0)) <= 2 && at.1.abs_diff(u32::from(cell.1)) <= 2,
+                "the power plant stands at the pick {cell:?}: {at:?}"
+            );
+        });
+    }
+
+    /// The radar's release with a superweapon selected and nothing else
+    /// (`0x00653B3A..0x00653C63` into SPECIAL_PLACE `0x004AC20C`): the
+    /// Nuke's index keeps its action and the release launches it at the
+    /// pick's Cell; the Iron Curtain's index keeps none, so its minimap
+    /// target is refused.
+    #[test]
+    #[ignore = "requires the retail install: a stock map and its assets"]
+    fn a_radar_click_launches_a_superweapon_the_radar_keeps() {
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            let seat = start(&mut session, 3);
+            step(&mut session, 5);
+            let mcv = seat_mcv(&observe(&mut session), seat);
+            let base = object_cell(&session, mcv);
+            build_radar(&mut session, seat, base);
+            step(&mut session, 120);
+            assert!(seat_radar_online(&session, 0), "the radar is up");
+            let (point, cell) = minimap_pick_near(&session, 0, base, 6..=12);
+            let arm = |session: &mut Session, section: &str| {
+                let book = &mut session.game.as_mut().unwrap().seats[0].book;
+                assert!(book.selection.ordered().is_empty(), "nothing is selected");
+                book.targeting.select_super_weapon(section.into());
+            };
+            let target = |action_id: u32| {
+                on_minimap(
+                    action_id,
+                    proto::action::Action::SuperWeaponTarget(proto::ActionSuperWeaponTarget {
+                        point: Some(point.clone()),
+                        on_minimap: true,
+                    }),
+                )
+            };
+            arm(&mut session, "NukeSpecial");
+            let answer = action_on(&mut session, ADMIN, target(1));
+            assert_eq!(
+                answer.result[0].code(),
+                proto::ActionResultCode::ActionResultSuccess,
+                "{}",
+                answer.result[0].details
+            );
+            let game = session.game.as_ref().unwrap();
+            let nuke = game
+                .scenario
+                .sim()
+                .interner()
+                .get("NukeSpecial")
+                .expect("retail's Nuke");
+            let launch = vera20k_core::sim::command::Command::LaunchSuperWeapon {
+                sw_type_id: nuke,
+                target_rx: cell.0,
+                target_ry: cell.1,
+            };
+            assert!(
+                game.seats[0]
+                    .book
+                    .ledger
+                    .staged_commands()
+                    .any(|command| *command == launch),
+                "the release launches the Nuke at the pick: {:?}",
+                game.seats[0].book.ledger.staged_commands().collect::<Vec<_>>()
+            );
+
+            arm(&mut session, "IronCurtainSpecial");
+            let answer = action_on(&mut session, ADMIN, target(2));
+            assert_eq!(
+                answer.result[0].code(),
+                proto::ActionResultCode::ActionResultInvalidArgument,
+                "{}",
+                answer.result[0].details
+            );
+        });
+    }
+
+    /// VERA's minimap beacons (`InterfaceOptions.minimap_beacons`): a
+    /// lockstep seat that joined with them, in beacon mode with nothing
+    /// selected, places its beacon at the radar's pick and leaves the mode.
+    #[test]
+    #[ignore = "requires the retail install: a stock map and its assets"]
+    fn a_minimap_beacon_lands_at_the_radars_pick() {
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            let created = create_lockstep(&mut session, 8, 0, None);
+            let (first, _second) = join_two_with(
+                &mut session,
+                &created,
+                Some(proto::InterfaceOptions {
+                    minimap_beacons: true,
+                    ..Default::default()
+                }),
+            );
+            let mcv = seat_mcv(&observe_on(&mut session, SEAT_A), first);
+            let base = object_cell(&session, mcv);
+            build_radar(&mut session, first, base);
+            step_both(&mut session, 120);
+            assert!(seat_radar_online(&session, 0), "the radar is up");
+            let answer = action_on(&mut session, SEAT_A, beacon_action(1));
+            assert_eq!(
+                answer.result[0].code(),
+                proto::ActionResultCode::ActionResultSuccess,
+                "{}",
+                answer.result[0].details
+            );
+            let (point, cell) = minimap_pick_near(&session, 0, base, 6..=12);
+            let answer = action_on(&mut session, SEAT_A, on_minimap(2, minimap_order(&point)));
+            assert_eq!(
+                answer.result[0].code(),
+                proto::ActionResultCode::ActionResultSuccess,
+                "{}",
+                answer.result[0].details
+            );
+            assert!(
+                !session.game.as_ref().unwrap().seats[0]
+                    .book
+                    .order_modes
+                    .beacon(),
+                "the placement leaves the mode"
+            );
+            let raw = observe_on(&mut session, SEAT_A)
+                .observation
+                .and_then(|observation| observation.raw_data)
+                .expect("the seat's raw data");
+            assert_eq!(raw.beacons.len(), 1, "{:?}", raw.beacons);
+            assert_eq!(
+                raw.beacons[0].cell,
+                Some(proto::CellPoint {
+                    x: u32::from(cell.0),
+                    y: u32::from(cell.1),
+                }),
+                "the beacon stands at the pick"
+            );
+        });
+    }
+
+    /// The radar's order click picks the dot the minimap draws at the pixel
+    /// (protocol 0.28). The radar surface is wider than the 64-pixel grid, so
+    /// a layer pixel covers several surface pixels; an enemy tank whose dot
+    /// falls on one the pixel's own sample misses is still the target of the
+    /// radar Attack there.
+    #[test]
+    #[ignore = "requires the retail install: a stock map and its assets"]
+    fn a_radar_click_targets_the_dot_the_minimap_draws_there() {
+        fn create(session: &mut Session, kind: &str, player_id: u32, cell: (u32, u32)) -> Option<u64> {
+            let response = send(
+                session,
+                true,
+                request::Request::Debug(proto::RequestDebug {
+                    debug: vec![proto::DebugCommand {
+                        command: Some(proto::debug_command::Command::CreateUnit(
+                            proto::DebugCreateUnit {
+                                r#type: kind.into(),
+                                player_id,
+                                cell: Some(proto::CellPoint {
+                                    x: cell.0,
+                                    y: cell.1,
+                                }),
+                                count: 1,
+                            },
+                        )),
+                    }],
+                }),
+            );
+            match response.response {
+                Some(response::Response::Debug(debug)) => match &debug.result[0].result {
+                    Some(proto::debug_result::Result::Applied(applied)) => {
+                        applied.created.first().copied()
+                    }
+                    _ => None,
+                },
+                _ => None,
+            }
+        }
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            let seat = start(&mut session, 3);
+            step(&mut session, 5);
+            let mcv = seat_mcv(&observe(&mut session), seat);
+            let base = object_cell(&session, mcv);
+            build_radar(&mut session, seat, base);
+            let tank = (5..9)
+                .find_map(|dy| create(&mut session, "MTNK", seat, (base.0, base.1 + dy)))
+                .expect("a tank beside the base");
+            step(&mut session, 60);
+            assert!(seat_radar_online(&session, 0), "the radar is up");
+            select_on(&mut session, ADMIN, 1, tank);
+            step(&mut session, 1);
+            let at = object_cell(&session, tank);
+            // Enemy tanks in the tank's sight, until one's dot is alone in its
+            // layer pixel and off that pixel's sample, where no object is.
+            let enemy_player = 1 - seat;
+            let mut found = None;
+            for (dx, dy) in [(3, 0), (4, 0), (3, 1), (4, 1), (5, 0), (5, 1), (3, 2), (4, 2)]
+                .into_iter()
+                .chain([(5, 2), (2, 3), (3, 3), (4, 3), (-3, 0), (-4, 0), (-3, 1), (-4, 1)])
+            {
+                let (Some(x), Some(y)) = (at.0.checked_add_signed(dx), at.1.checked_add_signed(dy))
+                else {
+                    continue;
+                };
+                let Some(enemy) = create(&mut session, "MTNK", enemy_player, (x, y)) else {
+                    continue;
+                };
+                step(&mut session, 1);
+                let shown = {
+                    let game = session.game.as_ref().unwrap();
+                    let book = &game.seats[0].book;
+                    let sim = game.scenario.sim();
+                    let rules = &game.scenario.runtime.resources.rules;
+                    let surface = vera20k_core::sim::seat_radar::geometry::NativeRadarSurfaceGeometry::from_playfield(
+                        sim.resolved_terrain().expect("terrain"),
+                        sim.playfield_bounds().expect("a playfield"),
+                    )
+                    .expect("a radar surface");
+                    assert!(
+                        surface.generated_size().0 > book.spatial.minimap().0 as i32,
+                        "the surface is wider than the grid"
+                    );
+                    let projection = vera20k_core::sim::seat_spatial::SpatialProjection::new(
+                        book.spatial,
+                        &book.camera,
+                    );
+                    let dots = book.seat_radar.dots(sim, rules, game.seats[0].house, surface);
+                    dots.iter()
+                        .find(|dot| dot.stable_id == enemy)
+                        .and_then(|dot| {
+                            let layer = projection.surface_pixel_minimap_pixel(dot.pixel, surface)?;
+                            let sample = projection.minimap_pixel_surface_pixel(layer, surface)?;
+                            let alone = dots
+                                .iter()
+                                .filter(|other| {
+                                    projection.surface_pixel_minimap_pixel(other.pixel, surface)
+                                        == Some(layer)
+                                })
+                                .count()
+                                == 1;
+                            let missed = sample != dot.pixel
+                                && book
+                                    .seat_radar
+                                    .tracker()
+                                    .object_at_pixel(sample.0, sample.1)
+                                    .is_none();
+                            (alone && missed).then_some(layer)
+                        })
+                };
+                if let Some(layer) = shown {
+                    found = Some((layer, enemy));
+                    break;
+                }
+                send(
+                    &mut session,
+                    true,
+                    request::Request::Debug(proto::RequestDebug {
+                        debug: vec![proto::DebugCommand {
+                            command: Some(proto::debug_command::Command::KillUnit(
+                                proto::DebugKillUnit { tags: vec![enemy] },
+                            )),
+                        }],
+                    }),
+                );
+                step(&mut session, 1);
+            }
+            let ((x, y), enemy) = found.expect("an enemy dot off its pixel's sample");
+            // The minimap draws the enemy at that pixel.
+            let observation = request::Request::Observation(proto::RequestObservation {
+                spatial_layers: true,
+                ..Default::default()
+            });
+            let Some(response::Response::Observation(observation)) =
+                send(&mut session, false, observation).response
+            else {
+                panic!("the observation was refused");
+            };
+            let player_id = observation
+                .observation
+                .and_then(|observation| observation.spatial)
+                .and_then(|spatial| spatial.minimap)
+                .and_then(|minimap| minimap.player_id)
+                .expect("the player plane");
+            let width = player_id.size.as_ref().expect("a size").x;
+            assert_eq!(
+                player_id.data[(y * width + x) as usize],
+                u8::try_from(enemy_player + 1).unwrap(),
+                "the minimap draws the enemy at ({x}, {y})"
+            );
+            // The radar Attack there targets it.
+            let answer = action_on(
+                &mut session,
+                ADMIN,
+                on_minimap(
+                    2,
+                    proto::action::Action::UnitCommand(proto::ActionUnitCommand {
+                        command: 3,
+                        point: Some(proto::SpatialPoint { x, y }),
+                        on_minimap: true,
+                    }),
+                ),
+            );
+            assert_eq!(
+                answer.result[0].code(),
+                proto::ActionResultCode::ActionResultSuccess,
+                "{}",
+                answer.result[0].details
+            );
+            let game = session.game.as_ref().unwrap();
+            assert!(
+                game.seats[0].book.ledger.staged_commands().any(|command| matches!(
+                    command,
+                    vera20k_core::sim::command::Command::Attack { attacker_id, target_id }
+                        if *attacker_id == tank && *target_id == enemy
+                )),
+                "the tank attacks the enemy the minimap draws there: {:?}",
+                game.seats[0].book.ledger.staged_commands().collect::<Vec<_>>()
+            );
         });
     }
 

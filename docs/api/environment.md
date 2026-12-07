@@ -51,27 +51,37 @@ with VeraEnv(map_name='MoveToBeacon', random_seed=1) as env:
 ## The feature-layer interface
 
 `VeraEnv(agent_interface_format=features.AgentInterfaceFormat(action_space=features.FEATURES))`
-plays through the screen instead of the raw rows, as `pysc2`'s feature layers do
+plays through the screen and the minimap instead of the raw rows, as `pysc2`'s feature layers do
 ([RFC 0002](../rfcs/0002-machine-api-and-rl-environment.md) sections 11, 12 and 22). The seat
 joins with the format's layer sizes (`screen`, `minimap`, default 64 × 64), `viewport` and
-`speed_type`, and each observation asks for the screen layers.
+`speed_type`, and each observation asks for the screen and minimap layers.
 
 - **Observation:** everything the raw interface gives, plus `feature_screen` (int32
   [plane, y, x], the planes `VeraEnv.screen_features` lists with their layer, type and the
   match's scale: ten terrain planes, then the ground, bridge-deck and air object planes; the
   type, owner and health planes are scaled by the match's types, houses and largest
-  strength, `features.SCREEN_FEATURES` is the order alone),
+  strength, `features.SCREEN_FEATURES` is the order alone), `feature_minimap` (int32
+  [plane, y, x], the seat's radar picture in the planes `VeraEnv.minimap_features` lists:
+  height, visibility, the camera window, the dots' owner, alliance and selection, resources,
+  the radar's alerts, buildable and pathable; the owner plane is scaled by the match's houses,
+  `features.MINIMAP_FEATURES` is the order alone; all zero while the radar is offline),
   `available_actions`, `camera_position` and `camera_size`, `control_groups` (10 × leading type
   and count), and `single_select` / `multi_select` (the selection from `ObservationUI.selection`).
-  Minimap layers and `feature_units` are later chains.
+  `feature_units` is a later chain.
 - **Actions:** `actions.feature_functions`: a general block whose ids are pinned
-  (`actions.GENERAL_FUNCTIONS`: camera, selection, sidebar, modes and keys), then functions
-  generated from the match's abilities in ability order: `<Row>_screen` (the row for the
-  selection at a screen point, `ActionUnitCommand`), `<Row>_quick` (the row for the selection's
-  tags), `Build_`/`Hold_`/`Cancel_`/`CancelAll_<Type>_quick`, and `Place_<Type>_screen` /
+  (`actions.GENERAL_FUNCTIONS`: camera, selection, sidebar, modes and keys, and last
+  `Smart_minimap`, the radar's order click), then functions generated from the match's
+  abilities in ability order: `<Row>_screen` (the row for the selection at a screen point,
+  `ActionUnitCommand`), `<Row>_minimap` (the same at the radar's pick, for a row whose target
+  takes a cell), `<Row>_quick` (the row for the selection's tags),
+  `Build_`/`Hold_`/`Cancel_`/`CancelAll_<Type>_quick`, and `Place_<Type>_screen` /
   `Launch_<SuperWeapon>_screen`, which press the type's ready cameo and release at the point in
-  one batch; a superweapon whose press fires it (`SuperWeaponData.fires_on_press`) is
-  `Launch_<SuperWeapon>_quick`, the press alone. The generated ids hold for the match's rules
+  one batch, with `Launch_<SuperWeapon>_minimap` for a superweapon the radar launches
+  (`SuperWeaponData.radar_launch`); a superweapon whose press fires it
+  (`SuperWeaponData.fires_on_press`) is `Launch_<SuperWeapon>_quick`, the press alone. There
+  is no `Place_<Type>_minimap`: the cameo press that arms a building clears the selection, and
+  with nothing selected and no superweapon armed the radar answers no action. The minimap
+  forms carry no camera stamp. The generated ids hold for the match's rules
   hash: `action_spec()[0].rules_hash` is it, and an agent that kept ids from another match
   compares it first. `action_spec()[0].sizes()` sizes every argument (a point by its layer,
   `argument_sizes` the others), with `player_id` and `cameo_id` sized by the match's houses and
@@ -81,17 +91,19 @@ joins with the format's layer sizes (`screen`, `minimap`, default 64 × 64), `vi
   step. A call whose lowering reads what an earlier call of the step changes is refused before
   anything is sent (`actions.check_step`, one table `actions.STATE_EFFECTS`): a `_quick` order
   (the selection's tags) after a selection change, a `Place_`/`Launch_` (whether the pointer is
-  armed) after a pointer change, a screen call (the camera revision) after a camera move.
+  armed) after a pointer change, a screen call (the camera revision) after a camera move or a
+  `Smart_minimap` (whose press may recentre the view).
 - **`available_actions`:** a projection of the server's answers in the observation, never a
   copy of its rules: the general block, the rows the selection's `abilities` list (both forms
   of a row whose target may be a point or none, as Guard's), the production rows the sidebar's
-  cameos allow and the launches of ready superweapons. The server stays the judge: an available
+  cameos allow and the launches of ready superweapons; the minimap forms only while the seat's
+  radar is online (`PlayerCommon.radar_online`). The server stays the judge: an available
   function may still be refused when it is issued, and the refusal arrives in `action_result`
   (with the row an order named, -1 for an interface action). A call after a state-changing call
   of the same step skips `ensure_available_actions`: the observation no longer describes it, so
   the server decides. `ensure_available_actions` (on by default) refuses a call
   the last observation did not list before it is sent.
-- **Not offered:** the minimap forms of the orders (the radar's order click is a later chain),
+- **Not offered:** `feature_units`, placement from the minimap (above),
   `select_unit` (the game has no multi-select panel to click), `queued` (queuing is Planning
   Mode).
 
@@ -150,8 +162,9 @@ Needs the `gym` extra (`pip install -e "sdk/python[gym]"`).
     `match_info`.
 - **`pyvera.env.gym.VeraFeatureGymEnv(map_name, agent_interface_format=None, **VeraEnv
   arguments)`**: the feature-layer interface.
-  - The observation is a `Dict`: `feature_screen` (int32, each plane bounded by the match's
-    scale, `screen_features`), `available_actions` (`MultiBinary` over the match's `FUNCTIONS`)
+  - The observation is a `Dict`: `feature_screen` and `feature_minimap` (int32, each plane
+    bounded by the match's scale, `screen_features` and `minimap_features`), `available_actions`
+    (`MultiBinary` over the match's `FUNCTIONS`)
     and the fixed-size keys `FEATURE_KEYS` (`player`, `game_loop`, `score_cumulative`,
     `camera_position`, `camera_size`, `control_groups`, `single_select` padded to one row).
   - The action is `MultiDiscrete([function, the argument slots…])`, the slots
@@ -196,7 +209,7 @@ fast on the CPU; measure.
 | `pyvera.bin.valid_actions` | The action spec for a map and window, with the flattened action count; `--action-space features` counts `FUNCTIONS` over their arguments' sizes |
 | `pyvera.bin.map_list`, `installed_maps` | The registry's maps; the installation's maps |
 | `pyvera.bin.replay_info` | What a replay holds: map, seed, players, results, length, the build that recorded it |
-| `pyvera.bin.replay_actions` | Replays converted to raw samples: one JSON-lines file per replay and human player. Tracked labels contain the original action and decision frame; labels without one use execution-frame alignment ([replays](protocol.md#replays)). `--action-space features` names each label's feature function (`function`, `actions.label_functions`, the inverse of the lowering, read against the sample's observation), or why it has none (`function_unrepresentable`: a raw order with a cell or unit target, chat, resign, Planning Mode nodes, minimap forms); a placement's or launch's cameo press is `function_merged` into the release's `Place_`/`Launch_` call, its type from the recording seat's strip |
+| `pyvera.bin.replay_actions` | Replays converted to raw samples: one JSON-lines file per replay and human player. Tracked labels contain the original action and decision frame; labels without one use execution-frame alignment ([replays](protocol.md#replays)). `--action-space features` names each label's feature function (`function`, `actions.label_functions`, the inverse of the lowering, read against the sample's observation, the minimap forms included), or why it has none (`function_unrepresentable`: a raw order with a cell or unit target, chat, resign, Planning Mode nodes, a minimap placement); a placement's or launch's cameo press is `function_merged` into the release's `Place_`/`Launch_` call, its type from the recording seat's strip |
 
 `RemoteController.save_replay`, `replay_info` and `start_replay` are the [replay
 requests](protocol.md#replays): a match's replay is the game's own, and a replay plays back as

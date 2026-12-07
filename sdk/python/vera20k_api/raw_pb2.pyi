@@ -503,10 +503,36 @@ class PlayerCommon(_message.Message):
     def __init__(self, player_id: _Optional[int] = ..., credits: _Optional[int] = ..., power_output: _Optional[int] = ..., power_drain: _Optional[int] = ..., low_power: _Optional[bool] = ..., tech_level: _Optional[int] = ..., kills: _Optional[int] = ..., losses: _Optional[int] = ..., country: _Optional[str] = ..., side: _Optional[str] = ..., color: _Optional[str] = ..., spent_credits: _Optional[int] = ..., radar_online: _Optional[bool] = ..., units_lost: _Optional[int] = ..., buildings_lost: _Optional[int] = ..., built: _Optional[int] = ..., units_killed: _Optional[int] = ..., buildings_killed: _Optional[int] = ...) -> None: ...
 
 class SpatialObservation(_message.Message):
-    __slots__ = ("screen",)
+    __slots__ = ("screen", "minimap")
     SCREEN_FIELD_NUMBER: _ClassVar[int]
+    MINIMAP_FIELD_NUMBER: _ClassVar[int]
     screen: SpatialScreenLayers
-    def __init__(self, screen: _Optional[_Union[SpatialScreenLayers, _Mapping]] = ...) -> None: ...
+    minimap: SpatialMinimapLayers
+    def __init__(self, screen: _Optional[_Union[SpatialScreenLayers, _Mapping]] = ..., minimap: _Optional[_Union[SpatialMinimapLayers, _Mapping]] = ...) -> None: ...
+
+class SpatialMinimapLayers(_message.Message):
+    __slots__ = ("height_map", "visibility_map", "camera", "player_id", "player_relative", "selected", "resources", "alerts", "buildable", "pathable")
+    HEIGHT_MAP_FIELD_NUMBER: _ClassVar[int]
+    VISIBILITY_MAP_FIELD_NUMBER: _ClassVar[int]
+    CAMERA_FIELD_NUMBER: _ClassVar[int]
+    PLAYER_ID_FIELD_NUMBER: _ClassVar[int]
+    PLAYER_RELATIVE_FIELD_NUMBER: _ClassVar[int]
+    SELECTED_FIELD_NUMBER: _ClassVar[int]
+    RESOURCES_FIELD_NUMBER: _ClassVar[int]
+    ALERTS_FIELD_NUMBER: _ClassVar[int]
+    BUILDABLE_FIELD_NUMBER: _ClassVar[int]
+    PATHABLE_FIELD_NUMBER: _ClassVar[int]
+    height_map: ImageData
+    visibility_map: ImageData
+    camera: ImageData
+    player_id: ImageData
+    player_relative: ImageData
+    selected: ImageData
+    resources: ImageData
+    alerts: ImageData
+    buildable: ImageData
+    pathable: ImageData
+    def __init__(self, height_map: _Optional[_Union[ImageData, _Mapping]] = ..., visibility_map: _Optional[_Union[ImageData, _Mapping]] = ..., camera: _Optional[_Union[ImageData, _Mapping]] = ..., player_id: _Optional[_Union[ImageData, _Mapping]] = ..., player_relative: _Optional[_Union[ImageData, _Mapping]] = ..., selected: _Optional[_Union[ImageData, _Mapping]] = ..., resources: _Optional[_Union[ImageData, _Mapping]] = ..., alerts: _Optional[_Union[ImageData, _Mapping]] = ..., buildable: _Optional[_Union[ImageData, _Mapping]] = ..., pathable: _Optional[_Union[ImageData, _Mapping]] = ...) -> None: ...
 
 class SpatialObjectBundle(_message.Message):
     __slots__ = ("unit_type", "player_id", "player_relative", "unit_category", "unit_hit_points", "unit_hit_points_ratio", "rank", "timed_state", "selected", "cloaked", "unit_density", "build_progress", "active", "powered")
@@ -1291,16 +1317,20 @@ class ActionUnitCommand(_message.Message):
     def __init__(self, command: _Optional[int] = ..., point: _Optional[_Union[SpatialPoint, _Mapping]] = ..., on_minimap: _Optional[bool] = ...) -> None: ...
 
 class ActionPlaceBuilding(_message.Message):
-    __slots__ = ("point",)
+    __slots__ = ("point", "on_minimap")
     POINT_FIELD_NUMBER: _ClassVar[int]
+    ON_MINIMAP_FIELD_NUMBER: _ClassVar[int]
     point: SpatialPoint
-    def __init__(self, point: _Optional[_Union[SpatialPoint, _Mapping]] = ...) -> None: ...
+    on_minimap: bool
+    def __init__(self, point: _Optional[_Union[SpatialPoint, _Mapping]] = ..., on_minimap: _Optional[bool] = ...) -> None: ...
 
 class ActionSuperWeaponTarget(_message.Message):
-    __slots__ = ("point",)
+    __slots__ = ("point", "on_minimap")
     POINT_FIELD_NUMBER: _ClassVar[int]
+    ON_MINIMAP_FIELD_NUMBER: _ClassVar[int]
     point: SpatialPoint
-    def __init__(self, point: _Optional[_Union[SpatialPoint, _Mapping]] = ...) -> None: ...
+    on_minimap: bool
+    def __init__(self, point: _Optional[_Union[SpatialPoint, _Mapping]] = ..., on_minimap: _Optional[bool] = ...) -> None: ...
 
 class ActionRightClick(_message.Message):
     __slots__ = ()
@@ -1763,7 +1793,7 @@ class WarheadData(_message.Message):
     def __init__(self, warhead_id: _Optional[int] = ..., name: _Optional[str] = ..., verses_percent: _Optional[_Iterable[int]] = ..., cell_spread: _Optional[int] = ..., percent_at_max: _Optional[int] = ..., can_fire: _Optional[_Iterable[bool]] = ..., can_retaliate: _Optional[_Iterable[bool]] = ..., can_passively_acquire: _Optional[_Iterable[bool]] = ...) -> None: ...
 
 class SuperWeaponData(_message.Message):
-    __slots__ = ("superweapon_id", "name", "kind", "recharge_time", "is_powered", "shows_timer", "fires_on_press")
+    __slots__ = ("superweapon_id", "name", "kind", "recharge_time", "is_powered", "shows_timer", "fires_on_press", "radar_launch")
     SUPERWEAPON_ID_FIELD_NUMBER: _ClassVar[int]
     NAME_FIELD_NUMBER: _ClassVar[int]
     KIND_FIELD_NUMBER: _ClassVar[int]
@@ -1771,6 +1801,7 @@ class SuperWeaponData(_message.Message):
     IS_POWERED_FIELD_NUMBER: _ClassVar[int]
     SHOWS_TIMER_FIELD_NUMBER: _ClassVar[int]
     FIRES_ON_PRESS_FIELD_NUMBER: _ClassVar[int]
+    RADAR_LAUNCH_FIELD_NUMBER: _ClassVar[int]
     superweapon_id: int
     name: str
     kind: str
@@ -1778,7 +1809,8 @@ class SuperWeaponData(_message.Message):
     is_powered: bool
     shows_timer: bool
     fires_on_press: bool
-    def __init__(self, superweapon_id: _Optional[int] = ..., name: _Optional[str] = ..., kind: _Optional[str] = ..., recharge_time: _Optional[int] = ..., is_powered: _Optional[bool] = ..., shows_timer: _Optional[bool] = ..., fires_on_press: _Optional[bool] = ...) -> None: ...
+    radar_launch: bool
+    def __init__(self, superweapon_id: _Optional[int] = ..., name: _Optional[str] = ..., kind: _Optional[str] = ..., recharge_time: _Optional[int] = ..., is_powered: _Optional[bool] = ..., shows_timer: _Optional[bool] = ..., fires_on_press: _Optional[bool] = ..., radar_launch: _Optional[bool] = ...) -> None: ...
 
 class NameTable(_message.Message):
     __slots__ = ("table", "names")
