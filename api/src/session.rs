@@ -358,10 +358,11 @@ struct SeatBook {
     input_modes: vera20k_core::sim::seat_input_modes::SeatInputModes,
     /// The seat's formation locks (VERA): the places a locked selection keeps.
     formation_locks: vera20k_core::sim::seat_formation::FormationLocks,
-    /// The seat's VERA ferry routes (`sim::seat_ferry`, `docs/ferry.md`):
-    /// input state whose orders the seat's frames send for its house. Never
-    /// hashed or exchanged; a quick save carries it with the seat's book.
-    ferry: vera20k_core::sim::seat_ferry::FerryRoutes,
+    /// The seat's VERA ferry routes and guard zones (`sim::seat_ferry`,
+    /// `sim::seat_guard_zone`): input state whose orders the seat's frames
+    /// send for its house. Never hashed or exchanged; a quick save carries it
+    /// with the seat's book.
+    automation: raw::act::SeatAutomation,
     /// Sealed offline commands the frame applies at its ingress, waiting for
     /// the frame their `execute_tick` names. `advance_offline` passes them on
     /// that frame only; a step may end before they are due, and a quick save
@@ -2127,7 +2128,7 @@ impl Session {
                 &mut book.camera,
                 &mut book.input_modes,
                 &mut book.formation_locks,
-                &mut book.ferry,
+                &mut book.automation,
                 &mut book.radar,
                 book.spatial,
             )
@@ -3563,7 +3564,22 @@ impl Game {
         {
             raw_data.beacons =
                 raw::beacons::observed(&seat.book.beacons.store, self.scenario.sim(), seat.house);
-            raw_data.ferry_routes = seat.book.ferry.routes().iter().map(ferry_route).collect();
+            raw_data.ferry_routes = seat
+                .book
+                .automation
+                .ferry
+                .routes()
+                .iter()
+                .map(ferry_route)
+                .collect();
+            raw_data.guard_zones = seat
+                .book
+                .automation
+                .guard_zones
+                .zones()
+                .into_iter()
+                .map(guard_zone)
+                .collect();
         }
         // A live seat's camera. A whole-map reader owns none, and a replay
         // records no per-seat interface state (RFC 0002 section 7, "camera").
@@ -4159,19 +4175,51 @@ fn ferry_route(route: &vera20k_core::sim::seat_ferry::FerryRoute) -> proto::Ferr
     }
 }
 
-/// VERA's ferry frame pass for an API seat (`FerryRoutes::frame_pass`), once
-/// per frame after the frame's events as the windowed client's
-/// `app::input::ferry::frame_pass` runs it: every eighth game loop the
-/// routes' orders for the seat's own house, with the seat's control.
-/// Replay playback runs none.
-fn ferry_frame_pass(scenario: &HeadlessScenario, seat: &mut Seat) -> Vec<Command> {
+/// One guard zone as the observation reports it.
+fn guard_zone(zone: vera20k_core::sim::seat_guard_zone::GuardZoneView) -> proto::GuardZone {
+    use vera20k_core::sim::seat_guard_zone::GuardZoneKind;
+    proto::GuardZone {
+        tag: zone.entity_id,
+        center: Some(proto::CellPoint {
+            x: u32::from(zone.center.0),
+            y: u32::from(zone.center.1),
+        }),
+        kind: match zone.kind {
+            GuardZoneKind::Ground => proto::guard_zone::Kind::Ground,
+            GuardZoneKind::Air => proto::guard_zone::Kind::Air,
+            GuardZoneKind::FactoryGround => proto::guard_zone::Kind::FactoryGround,
+            GuardZoneKind::FactoryAir => proto::guard_zone::Kind::FactoryAir,
+            GuardZoneKind::Support => proto::guard_zone::Kind::Support,
+        } as i32,
+    }
+}
+
+/// VERA's automation frame passes for an API seat, once per frame after the
+/// frame's events as the windowed client runs them (`app::input::ferry::
+/// frame_pass`, then `app::input::guard_zone::frame_pass`): every eighth
+/// game loop the ferry routes' orders ([`FerryRoutes::frame_pass`]), every
+/// fourth the guard zones' ([`GuardZones::frame_pass`]), for the seat's own
+/// house with the seat's control; the zones aim with the seat's own sight,
+/// never another house's. In issue order. Replay playback runs none.
+///
+/// [`FerryRoutes::frame_pass`]: vera20k_core::sim::seat_ferry::FerryRoutes::frame_pass
+/// [`GuardZones::frame_pass`]: vera20k_core::sim::seat_guard_zone::GuardZones::frame_pass
+fn automation_frame_pass(scenario: &HeadlessScenario, seat: &mut Seat) -> Vec<Command> {
     let sim = scenario.sim();
     let Some(control) = raw::click::control(sim, seat.player_id, seat.house) else {
         return Vec::new();
     };
-    seat.book
+    let rules = &scenario.runtime.resources.rules;
+    let automation = &mut seat.book.automation;
+    let mut orders = automation
         .ferry
-        .frame_pass(sim, &scenario.runtime.resources.rules, &control, seat.house)
+        .frame_pass(sim, rules, &control, seat.house);
+    orders.extend(
+        automation
+            .guard_zones
+            .frame_pass(sim, rules, &control, seat.house, seat.house),
+    );
+    orders
 }
 
 /// The windowed client's `reconcile_paid_super_weapon_cursor` for an API
@@ -4497,7 +4545,7 @@ fn advance_offline(game: &mut Game, frames: u64) -> Result<u64, String> {
         planning_frame_pass(&game.scenario, seat, &output);
         // The offline client schedules the routes' orders straight into the
         // next frame (`try_schedule_command`), mid-step too.
-        for command in ferry_frame_pass(&game.scenario, seat) {
+        for command in automation_frame_pass(&game.scenario, seat) {
             seat.book.pending_frame_ingress.push(CommandEnvelope::new(
                 seat.house,
                 reached + 1,
@@ -4629,7 +4677,7 @@ fn advance_lockstep(game: &mut Game, frames: u64) -> Result<u64, String> {
             if !seat.detached {
                 // A lockstep client sends its routes' orders with its input;
                 // a seat's go out with its next step.
-                for command in ferry_frame_pass(&game.scenario, seat) {
+                for command in automation_frame_pass(&game.scenario, seat) {
                     seat.book.ledger.stage_interface_command(command);
                 }
                 reconcile_paid_pointer(&game.scenario, seat);
@@ -10736,6 +10784,375 @@ mod tests {
         });
     }
 
+    /// VERA's guard zone for an offline seat (protocol 0.25): the zone click
+    /// gives the zone, whose own first look does not end it; a Stop ends it;
+    /// a Stop, the key again and a zone click in one batch end the old zone
+    /// where the Stop stands and keep the new one.
+    #[test]
+    #[ignore = "requires the retail install: a stock map and its assets"]
+    fn a_seats_guard_zone_ends_at_its_manual_order_in_the_batch() {
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            let seat = start(&mut session, 3);
+            step(&mut session, 1);
+            let mcv = seat_mcv(&observe(&mut session), seat);
+            let (tank, zone_cell) = {
+                let game = session.game.as_mut().unwrap();
+                let owner = game
+                    .scenario
+                    .sim()
+                    .interner()
+                    .resolve(game.seats[0].house)
+                    .to_owned();
+                let entity = game.scenario.sim().entities().get(mcv).unwrap();
+                let (mx, my) = (entity.position.rx(), entity.position.ry());
+                let runtime = &mut game.scenario.runtime;
+                let rules = &runtime.resources.rules;
+                let tank = runtime
+                    .simulation
+                    .spawn_object("E1", &owner, mx + 2, my, 0, rules)
+                    .expect("an armed unit");
+                (tank, (mx + 6, my))
+            };
+            step(&mut session, 1);
+            select_on(&mut session, ADMIN, 1, tank);
+            let batch = |session: &mut Session, actions: Vec<proto::Action>| {
+                let request = proto::Request {
+                    id: 33,
+                    request: Some(request::Request::Action(proto::RequestAction { actions })),
+                };
+                let Handled::Reply(response) = session.handle(ADMIN, false, request) else {
+                    panic!("an action batch does not park");
+                };
+                let Some(response::Response::Action(answer)) = response.response else {
+                    panic!("no action answer");
+                };
+                assert!(
+                    answer.result.iter().all(|result| {
+                        result.code() == proto::ActionResultCode::ActionResultSuccess
+                    }),
+                    "{:?}",
+                    answer.result
+                );
+            };
+            let action = |action_id: u32, revision: u64, action| proto::Action {
+                action_id,
+                camera_revision: revision,
+                action: Some(action),
+            };
+            batch(
+                &mut session,
+                vec![action(
+                    2,
+                    0,
+                    proto::action::Action::CameraMove(proto::ActionCameraMove {
+                        target: Some(proto::action_camera_move::Target::Center(proto::Point {
+                            x: i32::from(zone_cell.0) * 256 + 128,
+                            y: i32::from(zone_cell.1) * 256 + 128,
+                            z: 0,
+                        })),
+                    }),
+                )],
+            );
+            let view = observe(&mut session)
+                .observation
+                .and_then(|observation| observation.raw_data)
+                .and_then(|raw| raw.player)
+                .and_then(|player| player.camera)
+                .expect("the seat's camera");
+            let key = |action_id| {
+                action(
+                    action_id,
+                    0,
+                    proto::action::Action::UiMode(proto::ActionUiMode {
+                        mode: proto::action_ui_mode::Mode::GuardZone as i32,
+                        on: true,
+                    }),
+                )
+            };
+            let click = |action_id| {
+                action(
+                    action_id,
+                    view.revision,
+                    proto::action::Action::SpatialOrder(proto::ActionSpatialOrder {
+                        point: Some(proto::SpatialPoint {
+                            x: view.screen_width / 2,
+                            y: view.screen_height / 2,
+                        }),
+                        ..Default::default()
+                    }),
+                )
+            };
+            let stop = |action_id| {
+                action(
+                    action_id,
+                    0,
+                    proto::action::Action::Order(proto::ActionRawOrder {
+                        command: 2,
+                        unit_tags: vec![tank],
+                        target: None,
+                        value: None,
+                    }),
+                )
+            };
+            let zones = |session: &mut Session| {
+                observe(session)
+                    .observation
+                    .and_then(|observation| observation.raw_data)
+                    .map(|raw| raw.guard_zones)
+                    .unwrap_or_default()
+            };
+            batch(&mut session, vec![key(3), click(4)]);
+            let given = zones(&mut session);
+            assert_eq!(given.len(), 1, "the zone click gives the zone");
+            assert_eq!(given[0].tag, tank);
+            assert!(
+                !session.game.as_ref().unwrap().seats[0]
+                    .book
+                    .input_modes
+                    .guard_zone(),
+                "the click disarms the key"
+            );
+            batch(&mut session, vec![stop(5)]);
+            assert!(zones(&mut session).is_empty(), "Stop ends the zone");
+            batch(&mut session, vec![stop(6), key(7), click(8)]);
+            assert_eq!(
+                zones(&mut session).len(),
+                1,
+                "the zone clicked after the Stop stays"
+            );
+        });
+    }
+
+    /// A lockstep seat's guard zone (protocol 0.25) aims with its own house's
+    /// sight. Its zone beside the other seat's base holds that base's MCV and
+    /// a later intruder, both under the guard's shroud and seen by the other
+    /// house (the session's current house): no look aims at them, neither
+    /// the click's own first look nor the seat's frames'. An intruder in the
+    /// guard's sight is attacked.
+    #[test]
+    #[ignore = "requires the retail install: a stock map and its assets"]
+    fn a_lockstep_seats_guard_zone_aims_with_its_own_sight() {
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            let created = create_lockstep(&mut session, 7, 0, None);
+            let (first, second) = join_two(&mut session, &created);
+            step_both(&mut session, 1);
+            // The seat whose house is not the session's current house guards,
+            // so another house's sight would be the current house's.
+            let (guard_index, guard_conn, other_conn, other_player) = {
+                let game = session.game.as_ref().unwrap();
+                let current = game.scenario.sim().session().current_house();
+                assert!(current.is_some(), "a lockstep match has a current house");
+                if current == Some(game.seats[0].house) {
+                    (1, SEAT_B, SEAT_A, first)
+                } else {
+                    (0, SEAT_A, SEAT_B, second)
+                }
+            };
+            let mcv = seat_mcv(&observe_on(&mut session, other_conn), other_player);
+            let spawn = |session: &mut Session, owner: &str, cell: (u16, u16)| {
+                let game = session.game.as_mut().unwrap();
+                let runtime = &mut game.scenario.runtime;
+                runtime
+                    .simulation
+                    .spawn_object("E1", owner, cell.0, cell.1, 0, &runtime.resources.rules)
+                    .expect("an infantry")
+            };
+            let (guard_owner, other_owner, mcv_cell, sight) = {
+                let game = session.game.as_ref().unwrap();
+                let sim = game.scenario.sim();
+                let entity = sim.entities().get(mcv).unwrap();
+                let sight = game
+                    .scenario
+                    .runtime
+                    .resources
+                    .rules
+                    .object("E1")
+                    .map(|object| i64::from(object.sight))
+                    .unwrap_or(0);
+                (
+                    sim.interner()
+                        .resolve(game.seats[guard_index].house)
+                        .to_owned(),
+                    sim.interner().resolve(entity.owner()).to_owned(),
+                    (entity.position.rx(), entity.position.ry()),
+                    sight,
+                )
+            };
+            // Ten cells out: the MCV is beyond the guard's sight.
+            let post = (mcv_cell.0 + 10, mcv_cell.1);
+            let guard = spawn(&mut session, &guard_owner, post);
+            step_both(&mut session, 1);
+            let send = |session: &mut Session, action_id: u32, revision: u64, action| {
+                let answer = action_on(
+                    session,
+                    guard_conn,
+                    proto::Action {
+                        action_id,
+                        camera_revision: revision,
+                        action: Some(action),
+                    },
+                );
+                assert_eq!(
+                    answer.result[0].code(),
+                    proto::ActionResultCode::ActionResultSuccess,
+                    "{}",
+                    answer.result[0].details
+                );
+            };
+            send(
+                &mut session,
+                1,
+                0,
+                proto::action::Action::Selection(proto::ActionSelection {
+                    kind: proto::action_selection::Kind::Tags as i32,
+                    unit_tags: vec![guard],
+                    additive: false,
+                    group: 0,
+                }),
+            );
+            // Aimed between the guard and the MCV.
+            let aim = (mcv_cell.0 + 5, mcv_cell.1);
+            send(
+                &mut session,
+                2,
+                0,
+                proto::action::Action::CameraMove(proto::ActionCameraMove {
+                    target: Some(proto::action_camera_move::Target::Center(proto::Point {
+                        x: i32::from(aim.0) * 256 + 128,
+                        y: i32::from(aim.1) * 256 + 128,
+                        z: 0,
+                    })),
+                }),
+            );
+            send(
+                &mut session,
+                3,
+                0,
+                proto::action::Action::UiMode(proto::ActionUiMode {
+                    mode: proto::action_ui_mode::Mode::GuardZone as i32,
+                    on: true,
+                }),
+            );
+            let view = observe_on(&mut session, guard_conn)
+                .observation
+                .and_then(|observation| observation.raw_data)
+                .and_then(|raw| raw.player)
+                .and_then(|player| player.camera)
+                .expect("the seat's camera");
+            send(
+                &mut session,
+                4,
+                view.revision,
+                proto::action::Action::SpatialOrder(proto::ActionSpatialOrder {
+                    point: Some(proto::SpatialPoint {
+                        x: view.screen_width / 2,
+                        y: view.screen_height / 2,
+                    }),
+                    ..Default::default()
+                }),
+            );
+            let zones = observe_on(&mut session, guard_conn)
+                .observation
+                .and_then(|observation| observation.raw_data)
+                .map(|raw| raw.guard_zones)
+                .unwrap_or_default();
+            assert_eq!(zones.len(), 1, "the zone click gives the zone");
+            assert_eq!(zones[0].tag, guard);
+            assert_eq!(zones[0].kind(), proto::guard_zone::Kind::Ground);
+            let centre = zones[0].center.clone().expect("the zone's centre");
+            let centre = (centre.x as i64, centre.y as i64);
+            let distance_sq = |cell: (u16, u16)| {
+                (i64::from(cell.0) - centre.0).pow(2) + (i64::from(cell.1) - centre.1).pow(2)
+            };
+            assert!(distance_sq(mcv_cell) <= 64, "the MCV stands in the zone");
+            let attacks = |session: &Session| -> Vec<u64> {
+                session.game.as_ref().unwrap().seats[guard_index]
+                    .book
+                    .ledger
+                    .staged_commands()
+                    .filter_map(|command| match command {
+                        Command::Attack {
+                            attacker_id,
+                            target_id,
+                        } if *attacker_id == guard => Some(*target_id),
+                        _ => None,
+                    })
+                    .collect()
+            };
+            // The targets aimed at that the guard's house does not see.
+            let unseen = |session: &Session| -> Vec<u64> {
+                let game = session.game.as_ref().unwrap();
+                let sim = game.scenario.sim();
+                let house = game.seats[guard_index].house;
+                attacks(session)
+                    .into_iter()
+                    .filter(|&target| {
+                        sim.entities().get(target).is_some_and(|entity| {
+                            sim.clicked_cell_is_shrouded(
+                                house,
+                                (entity.position.rx(), entity.position.ry()),
+                            ) == Ok(true)
+                        })
+                    })
+                    .collect()
+            };
+            assert_eq!(
+                unseen(&session),
+                Vec::<u64>::new(),
+                "the first look aims at nothing only the other house sees"
+            );
+            // A second intruder in the zone, on the MCV's side, out of sight.
+            let hidden_cell = (mcv_cell.0 + 2, mcv_cell.1);
+            assert!(distance_sq(hidden_cell) <= 64);
+            let hidden = spawn(&mut session, &other_owner, hidden_cell);
+            for _ in 0..4 {
+                step_both(&mut session, 4);
+                let aimed = unseen(&session);
+                assert_eq!(
+                    aimed,
+                    Vec::<u64>::new(),
+                    "no look aims at an intruder only the other house sees ({mcv}, {hidden})"
+                );
+            }
+            // An intruder beside the guard, in its sight and in the zone.
+            let guard_cell = {
+                let sim = session.game.as_ref().unwrap().scenario.sim();
+                let entity = sim.entities().get(guard).unwrap();
+                (entity.position.rx(), entity.position.ry())
+            };
+            let seen = [(-1i32, 0i32), (0, -1), (-1, -1), (1, 0), (0, 1)]
+                .into_iter()
+                .map(|(dx, dy)| {
+                    (
+                        (i32::from(guard_cell.0) + dx) as u16,
+                        (i32::from(guard_cell.1) + dy) as u16,
+                    )
+                })
+                .filter(|&cell| distance_sq(cell) <= 64 && sight >= 1)
+                .find_map(|cell| {
+                    let game = session.game.as_mut().unwrap();
+                    let runtime = &mut game.scenario.runtime;
+                    runtime.simulation.spawn_object(
+                        "E1",
+                        &other_owner,
+                        cell.0,
+                        cell.1,
+                        0,
+                        &runtime.resources.rules,
+                    )
+                })
+                .expect("an intruder beside the guard");
+            let mut attacked = false;
+            for _ in 0..4 {
+                step_both(&mut session, 4);
+                attacked |= attacks(&session).contains(&seen);
+            }
+            assert!(attacked, "a look attacks the intruder in sight");
+        });
+    }
+
     /// A lockstep seat's ferry (protocol 0.24): its frames run the route's
     /// look for its own house, and the orders go out with the seat's next
     /// step as the seat's own interface commands.
@@ -10841,6 +11258,7 @@ mod tests {
             assert_eq!(
                 session.game.as_ref().unwrap().seats[0]
                     .book
+                    .automation
                     .ferry
                     .routes()
                     .len(),

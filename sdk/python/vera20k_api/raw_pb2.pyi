@@ -571,7 +571,7 @@ class SpatialScreenLayers(_message.Message):
     def __init__(self, height_map: _Optional[_Union[ImageData, _Mapping]] = ..., visibility_map: _Optional[_Union[ImageData, _Mapping]] = ..., land_type: _Optional[_Union[ImageData, _Mapping]] = ..., resources: _Optional[_Union[ImageData, _Mapping]] = ..., overlay: _Optional[_Union[ImageData, _Mapping]] = ..., radiation: _Optional[_Union[ImageData, _Mapping]] = ..., effects: _Optional[_Union[ImageData, _Mapping]] = ..., buildable: _Optional[_Union[ImageData, _Mapping]] = ..., pathable: _Optional[_Union[ImageData, _Mapping]] = ..., placement: _Optional[_Union[ImageData, _Mapping]] = ..., ground_objects: _Optional[_Union[SpatialObjectBundle, _Mapping]] = ..., bridge_objects: _Optional[_Union[SpatialObjectBundle, _Mapping]] = ..., air_objects: _Optional[_Union[SpatialObjectBundle, _Mapping]] = ...) -> None: ...
 
 class ObservationRaw(_message.Message):
-    __slots__ = ("player", "units", "map_state", "snapshots", "events", "alerts", "effects", "projectiles", "control_groups", "beacons", "ferry_routes")
+    __slots__ = ("player", "units", "map_state", "snapshots", "events", "alerts", "effects", "projectiles", "control_groups", "beacons", "ferry_routes", "guard_zones")
     PLAYER_FIELD_NUMBER: _ClassVar[int]
     UNITS_FIELD_NUMBER: _ClassVar[int]
     MAP_STATE_FIELD_NUMBER: _ClassVar[int]
@@ -583,6 +583,7 @@ class ObservationRaw(_message.Message):
     CONTROL_GROUPS_FIELD_NUMBER: _ClassVar[int]
     BEACONS_FIELD_NUMBER: _ClassVar[int]
     FERRY_ROUTES_FIELD_NUMBER: _ClassVar[int]
+    GUARD_ZONES_FIELD_NUMBER: _ClassVar[int]
     player: PlayerRaw
     units: _containers.RepeatedCompositeFieldContainer[Unit]
     map_state: MapState
@@ -594,7 +595,32 @@ class ObservationRaw(_message.Message):
     control_groups: _containers.RepeatedCompositeFieldContainer[ControlGroup]
     beacons: _containers.RepeatedCompositeFieldContainer[BeaconMarker]
     ferry_routes: _containers.RepeatedCompositeFieldContainer[FerryRoute]
-    def __init__(self, player: _Optional[_Union[PlayerRaw, _Mapping]] = ..., units: _Optional[_Iterable[_Union[Unit, _Mapping]]] = ..., map_state: _Optional[_Union[MapState, _Mapping]] = ..., snapshots: _Optional[_Iterable[_Union[Snapshot, _Mapping]]] = ..., events: _Optional[_Iterable[_Union[Event, _Mapping]]] = ..., alerts: _Optional[_Iterable[_Union[Alert, _Mapping]]] = ..., effects: _Optional[_Iterable[_Union[Effect, _Mapping]]] = ..., projectiles: _Optional[_Iterable[_Union[Projectile, _Mapping]]] = ..., control_groups: _Optional[_Iterable[_Union[ControlGroup, _Mapping]]] = ..., beacons: _Optional[_Iterable[_Union[BeaconMarker, _Mapping]]] = ..., ferry_routes: _Optional[_Iterable[_Union[FerryRoute, _Mapping]]] = ...) -> None: ...
+    guard_zones: _containers.RepeatedCompositeFieldContainer[GuardZone]
+    def __init__(self, player: _Optional[_Union[PlayerRaw, _Mapping]] = ..., units: _Optional[_Iterable[_Union[Unit, _Mapping]]] = ..., map_state: _Optional[_Union[MapState, _Mapping]] = ..., snapshots: _Optional[_Iterable[_Union[Snapshot, _Mapping]]] = ..., events: _Optional[_Iterable[_Union[Event, _Mapping]]] = ..., alerts: _Optional[_Iterable[_Union[Alert, _Mapping]]] = ..., effects: _Optional[_Iterable[_Union[Effect, _Mapping]]] = ..., projectiles: _Optional[_Iterable[_Union[Projectile, _Mapping]]] = ..., control_groups: _Optional[_Iterable[_Union[ControlGroup, _Mapping]]] = ..., beacons: _Optional[_Iterable[_Union[BeaconMarker, _Mapping]]] = ..., ferry_routes: _Optional[_Iterable[_Union[FerryRoute, _Mapping]]] = ..., guard_zones: _Optional[_Iterable[_Union[GuardZone, _Mapping]]] = ...) -> None: ...
+
+class GuardZone(_message.Message):
+    __slots__ = ("tag", "center", "kind")
+    class Kind(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+        __slots__ = ()
+        KIND_UNSPECIFIED: _ClassVar[GuardZone.Kind]
+        KIND_GROUND: _ClassVar[GuardZone.Kind]
+        KIND_AIR: _ClassVar[GuardZone.Kind]
+        KIND_FACTORY_GROUND: _ClassVar[GuardZone.Kind]
+        KIND_FACTORY_AIR: _ClassVar[GuardZone.Kind]
+        KIND_SUPPORT: _ClassVar[GuardZone.Kind]
+    KIND_UNSPECIFIED: GuardZone.Kind
+    KIND_GROUND: GuardZone.Kind
+    KIND_AIR: GuardZone.Kind
+    KIND_FACTORY_GROUND: GuardZone.Kind
+    KIND_FACTORY_AIR: GuardZone.Kind
+    KIND_SUPPORT: GuardZone.Kind
+    TAG_FIELD_NUMBER: _ClassVar[int]
+    CENTER_FIELD_NUMBER: _ClassVar[int]
+    KIND_FIELD_NUMBER: _ClassVar[int]
+    tag: int
+    center: CellPoint
+    kind: GuardZone.Kind
+    def __init__(self, tag: _Optional[int] = ..., center: _Optional[_Union[CellPoint, _Mapping]] = ..., kind: _Optional[_Union[GuardZone.Kind, str]] = ...) -> None: ...
 
 class FerryRoute(_message.Message):
     __slots__ = ("transport_tag", "pickup", "drop", "via", "leg")
@@ -1164,12 +1190,14 @@ class ActionUiMode(_message.Message):
         MODE_FERRY: _ClassVar[ActionUiMode.Mode]
         MODE_GUARD_ZONE: _ClassVar[ActionUiMode.Mode]
         MODE_FERRY_WAYPOINT: _ClassVar[ActionUiMode.Mode]
+        MODE_GUARD_SUPPORT: _ClassVar[ActionUiMode.Mode]
     MODE_UNSPECIFIED: ActionUiMode.Mode
     MODE_FORMATION_LINE: ActionUiMode.Mode
     MODE_FORMATION_LOCK: ActionUiMode.Mode
     MODE_FERRY: ActionUiMode.Mode
     MODE_GUARD_ZONE: ActionUiMode.Mode
     MODE_FERRY_WAYPOINT: ActionUiMode.Mode
+    MODE_GUARD_SUPPORT: ActionUiMode.Mode
     MODE_FIELD_NUMBER: _ClassVar[int]
     ON_FIELD_NUMBER: _ClassVar[int]
     mode: ActionUiMode.Mode

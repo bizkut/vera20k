@@ -92,7 +92,9 @@ impl ActionLedger {
 
     /// Every staged command, the actions' and the interface's, in issue
     /// order.
-    fn staged_commands(&self) -> impl Iterator<Item = &vera20k_core::sim::command::Command> {
+    pub(crate) fn staged_commands(
+        &self,
+    ) -> impl Iterator<Item = &vera20k_core::sim::command::Command> {
         self.staged.iter().flat_map(|entry| match entry {
             Staged::Action(action, _) => action.commands.as_slice(),
             Staged::Interface(command) => std::slice::from_ref(command),

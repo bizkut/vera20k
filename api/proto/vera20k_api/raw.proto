@@ -314,6 +314,34 @@ message ObservationRaw {
   // order they were given. Empty for a whole-map reader, an observer and a
   // replay, which hold no routes.
   repeated FerryRoute ferry_routes = 11;
+  // The seat's VERA guard zones (protocol 0.25, `docs/guard-zone.md`):
+  // guarding units, then production building bindings, then support
+  // building deployment zones. Empty for a whole-map reader, an observer and
+  // a replay, which hold none.
+  repeated GuardZone guard_zones = 12;
+}
+
+// One guard zone (`sim::seat_guard_zone::GuardZoneView`): a unit, production
+// building or support building and the cell its zone is centred on (radius
+// eight cells). Its orders are the seat's ordinary commands, sent from the
+// seat's frames every fourth game loop.
+message GuardZone {
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    // A ground unit's area defense.
+    KIND_GROUND = 1;
+    // An aircraft's patrol.
+    KIND_AIR = 2;
+    // A production building enrolling its new ground units.
+    KIND_FACTORY_GROUND = 3;
+    // A production building enrolling its new aircraft.
+    KIND_FACTORY_AIR = 4;
+    // A support building's superweapon deployment zone.
+    KIND_SUPPORT = 5;
+  }
+  uint64 tag = 1;
+  CellPoint center = 2;
+  Kind kind = 3;
 }
 
 // One ferry route (`sim::seat_ferry::FerryRoute`): a transport carrying units
@@ -840,7 +868,10 @@ message ActionUiMode {
     // armed only with a transport selected. The `ActionSpatialOrder` that
     // follows is the drop click (protocol 0.24).
     MODE_FERRY = 3;
-    // The Guard Zone key: arm or clear the zone click (VERA; phase 6).
+    // The Guard Zone key (VERA, `docs/guard-zone.md`): arm or clear the zone
+    // click, armed only with an armed, orderable unit or a production
+    // building selected. The `ActionSpatialOrder` that follows is the zone
+    // click (protocol 0.25).
     MODE_GUARD_ZONE = 4;
     // The Planning Mode key held while the Ferry click is armed (protocol
     // 0.24): `on` holds it, `off` lets go. While held, each spatial order is
@@ -848,6 +879,13 @@ message ActionUiMode {
     // joins the route (eight at most) and the drop click stays armed. It
     // holds only while the Ferry click is armed; dropping the click lets go.
     MODE_FERRY_WAYPOINT = 5;
+    // The Guard key on support buildings (VERA, `docs/guard-zone.md`,
+    // protocol 0.25): `on` arms the Support click when no selected object
+    // takes the retail Guard key's AreaGuard (only buildings are selected)
+    // and a selected building has a guard-compatible superweapon; it disarms
+    // the Ferry click. Otherwise nothing changes (the retail Guard key is
+    // the `order` row). `off` drops an armed Support click.
+    MODE_GUARD_SUPPORT = 6;
   }
   Mode mode = 1;
   bool on = 2;
@@ -965,8 +1003,12 @@ message ActionSelectRect {
 // route through the waypoints clicked so far, the click is disarmed and
 // nothing is sent then; the routes' orders follow from the seat's frames
 // (`ObservationRaw.ferry_routes`). With no transport left selected the click
-// is an ordinary one. The guard-zone click answers NOT_SUPPORTED until its
-// chain. `on_minimap` (the radar's order
+// is an ordinary one. With a Guard click armed (protocol 0.25) the click is
+// its zone click: it is disarmed, the selected objects the armed mode takes
+// guard the clicked cell (`ObservationRaw.guard_zones`), their ferry routes
+// end, and the zones' first look, aimed with the seat's own sight, is the
+// action's commands; with nothing selected the mode takes the click is an
+// ordinary one. `on_minimap` (the radar's order
 // click) is refused NOT_SUPPORTED until the radar's object pick reaches the
 // seat.
 message ActionSpatialOrder {

@@ -64,28 +64,6 @@ pub fn ferry_candidate(
     ferry_transport(sim, control, rules, id, owner).is_some()
 }
 
-/// Whether one selected object arms the Guard Zone key: a live, armed,
-/// orderable mobile unit of the seat's, as the client's Guard candidates
-/// admit it.
-pub fn guard_candidate(
-    sim: &Simulation,
-    control: &ControlProjection<'_>,
-    rules: &RuleSet,
-    id: u64,
-    owner: InternedId,
-) -> bool {
-    if let Some((entity, _)) =
-        crate::sim::seat_interface::guard_unit_alive(sim, control, rules, id, owner)
-    {
-        return crate::sim::seat_interface::guard_unit_orderable_now(
-            sim, control, rules, id, entity,
-        );
-    }
-    // `find_selected_guard_candidates` admits a selected factory too
-    // (`unit_kind || factory_kind`).
-    crate::sim::seat_interface::guard_factory_alive(sim, control, rules, id, owner).is_some()
-}
-
 /// One seat's armed input modes. Interface state: never hashed, exchanged or
 /// replayed, and carried by a quick save with the seat's book.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -98,7 +76,9 @@ pub struct SeatInputModes {
     /// The waypoints clicked so far for the armed Ferry click.
     ferry_via: [(u16, u16); crate::sim::seat_ferry::MAX_VIA],
     ferry_via_len: u8,
-    guard_zone: bool,
+    /// The armed Guard click: the Guard Zone key's, or the Guard key's on
+    /// support buildings (`app::input::guard_zone`, VERA).
+    guard_zone: Option<crate::sim::seat_guard_zone::GuardMode>,
 }
 
 impl SeatInputModes {
@@ -161,11 +141,22 @@ impl SeatInputModes {
     /// The Guard Zone key (`app::input::guard_zone`, VERA): the next left
     /// click names the circle.
     pub const fn guard_zone(&self) -> bool {
+        self.guard_zone.is_some()
+    }
+
+    /// The armed Guard click's mode.
+    pub const fn guard_mode(&self) -> Option<crate::sim::seat_guard_zone::GuardMode> {
         self.guard_zone
     }
 
+    /// Arm the Guard Zone key's click, or drop whichever Guard click is armed.
     pub fn set_guard_zone(&mut self, on: bool) {
-        self.guard_zone = on;
+        self.guard_zone = on.then_some(crate::sim::seat_guard_zone::GuardMode::Guard);
+    }
+
+    /// Arm the Guard key's Support click (`try_support_hotkey_pressed`).
+    pub fn set_guard_support(&mut self) {
+        self.guard_zone = Some(crate::sim::seat_guard_zone::GuardMode::Support);
     }
 
     /// A new scenario or a quick load starts with no mode armed.
