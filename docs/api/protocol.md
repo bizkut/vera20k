@@ -564,7 +564,9 @@ last raw order in a batch that names units become its own selection, as if the p
 option raw orders leave selection alone. The option is per seat and is fixed by its join. Like a
 selection action it changes only that seat's selection owner, never the shared local byte or a
 command list. `InterfaceOptions.spatial` is the seat's spatial grid and viewport (see
-[the spatial setup](#the-spatial-setup)).
+[the spatial setup](#the-spatial-setup)). `InterfaceOptions.minimap_beacons` (0.28, default off)
+is VERA's minimap beacon option (`[VERA] MinimapBeacons=`, see
+[the radar's order click](#the-radars-order-click)); a restart carries it with the seat.
 
 `smart` is a context click for an explicit list of seat-owned unit tags. Its target is exactly
 one cell or unit tag, and `modifiers` carries the Ctrl, Shift and Alt key states. The same inputs
@@ -689,13 +691,48 @@ whole, so a selection and the order that uses it may share a batch.
   the radar inverse, its viewport clamp and the cell's centre, doing nothing while the seat's
   radar is offline or on the empty Cell (0,0), as the click does.
 
-The minimap forms of `spatial_order` and `unit_command` (`on_minimap`) answer
-`ACTION_RESULT_NOT_SUPPORTED`: the radar's order click needs the radar's object pick
-(`GetObjectAtRadarPixel 0x00656750`, the dot tracker) and its keep table, which the windowed
-client still owns, so the minimap's placement and superweapon releases are not offered either.
 Raw `order` row 12 (`PlaceReadyBuilding`) is held to the same local refusal as
 `place_building`: outside the build area or over unexplored cells it answers
 `ACTION_RESULT_CANNOT_PLACE` and is never sent.
+
+### The radar's order click
+
+Version 0.28 gives the minimap forms of the spatial actions (`on_minimap`; `point` is a minimap
+layer pixel) the radar's left click, `RadarClass::Action 0x006539D0`, through the seat's own radar
+(`sim::seat_radar`): the click's pick is `GetObjectAtRadarPixel 0x00656750` over the seat's dot
+tracker (the cell the pixel names and the dot there, as the seat sees it), and its action is the
+one core decision the windowed client's radar also asks (`seat_radar::action`): the armed
+superweapon's index map (`0x00653B3A..0x00653C63`: Nuke, Lightning Storm, both paradrops, the
+Psychic Dominator, the spy plane and the Psychic Reveal keep an action; Iron Curtain and the
+Genetic Mutator are dropped; any other index leaves the click to the selection), else the
+selection's What_Action on the pick through the radar's keep table (Move, NoMove, Enter,
+Attack, Harvest, Capture, Sabotage, GuardArea), with Ares' `AllowMinimap` and custom
+superweapon gates and the Planning gate. While the seat's radar is offline
+(`HouseClass::Has_Radar 0x00508DF0`), or on the empty pick (cell (0,0)), the click does nothing.
+
+- `spatial_order{on_minimap}` (`modifiers` as for the screen): without an action the press
+  recentres the view on the pick, as `camera_move.minimap_point` does; with one its release is
+  `BandBox_LeftUp`'s at the pick (`0x00653D58`): an armed building's placement at the pick's cell
+  whatever the action (`0x004ABA16`), else the selection's context dispatch at the pick, which
+  never selects, and for a superweapon action its SPECIAL_PLACE (`0x004AC20C`). An Ares
+  superweapon's NoCursor action does nothing (hook `0x4D7524`). With
+  `InterfaceOptions.minimap_beacons`, in beacon mode with nothing selected and no superweapon
+  armed, where the radar answers no action, the click places the seat's beacon at the pick
+  instead and leaves the mode (VERA's minimap beacon; [Beacons](#beacons)).
+- `unit_command{on_minimap}`: the row at the radar's pick: the dot's object for a row that takes
+  an object, else the pick's cell, checked as the screen form is.
+- `place_building{on_minimap}`: the radar's release with a building armed. It places at the
+  pick's cell only where the radar answers an action, so only with a selection the keep table
+  keeps there; with nothing selected (and the cameo press that arms a building clears the
+  selection) the radar answers none (`0x00653B91..0x00653BD3` exits to `0x00653D62`) and the
+  press only recentres. No armed building is `ACTION_RESULT_INVALID_ARGUMENT`.
+- `super_weapon_target{on_minimap}`: the radar's release with the superweapon selected and nothing
+  else: the armed index's action launches the type its SPECIAL_PLACE names at the pick's cell.
+  A type the radar keeps no action for is refused `ACTION_RESULT_INVALID_ARGUMENT`, as are a
+  selection and no superweapon selected. `SuperWeaponData.radar_launch` names the types whose
+  minimap launch fires the type itself.
+
+The minimap forms carry no camera stamp: a minimap point is the radar's, whatever the view.
 
 ### Beacons
 
@@ -712,7 +749,10 @@ in a network match, so an offline seat never has one.
   manager once the batch is admitted, as a received record (`0x0048D7CB`). A seat that may see
   the beacon (`BeaconClass::VisibleToPlayer 0x004308B0`: its house and the beacon's allied both
   ways, the beacon's house not defeated) gets radar event `0xB` at the beacon's cell and, when
-  its radar array admits it, `ALERT_KIND_BEACON` with `EVA_BeaconDetected`.
+  its radar array admits it, `ALERT_KIND_BEACON` with `EVA_BeaconDetected`. A seat that joined
+  with `InterfaceOptions.minimap_beacons` (0.28) also places it from the minimap:
+  `spatial_order{on_minimap}` puts it at the radar's pick ([the radar's order
+  click](#the-radars-order-click)).
 - **Select.** With nothing selected, `spatial_order` or `select_point` (any mode) over a beacon,
   within 128 leptons of it, selects that beacon (`SelectBeacon 0x00430F70`, 0x3D). Every
   Unselect_All the seat's selection runs clears it again (`0x0048DCB8`).
@@ -970,7 +1010,9 @@ minimap layers (`SpatialMinimapLayers`, the seat's radar picture) and the radar'
 click: `on_minimap` on `ActionSpatialOrder`, `ActionUnitCommand`, `ActionPlaceBuilding` and
 `ActionSuperWeaponTarget` picks through the seat's radar dot tracker and acts as the radar does
 (no action recentres the view; offline radar or the empty pick does nothing), with the
-`InterfaceOptions.minimap_beacons` join option for VERA's minimap beacon. Version 0.27 shows a
+`InterfaceOptions.minimap_beacons` join option for VERA's minimap beacon, and
+`SuperWeaponData.radar_launch` for the superweapons a minimap target launches
+([the radar's order click](#the-radars-order-click)). Version 0.27 shows a
 replay observed as its recording house that seat's own sidebar strip (`ui.sidebar`): the strip
 the played frames lend, reconciled and following each played frame's House and Sidebar facts as
 the live seat's did, so a cameo's index is the one the player pressed. It is the seat's own

@@ -17,7 +17,7 @@ environment over it ([environment](../../docs/api/environment.md)) and seven
 | `pyvera.lib.server_process` | Starts `vera20k-server` and holds the administrator's connection |
 | `pyvera.run_configs` | Finds the server program and the game folder |
 | `pyvera.env` | `VeraEnv`, `run_loop`, the Gymnasium adapters (`gym`, the `gym` extra: `VeraGymEnv` raw, `VeraFeatureGymEnv` feature-layer) and `SubprocVecEnv` with its watchdog |
-| `pyvera.lib.features`, `actions` | The observation arrays, the screen feature layers and `available_actions`; the raw function table and the feature-layer `FUNCTIONS` |
+| `pyvera.lib.features`, `actions` | The observation arrays, the screen and minimap feature layers and `available_actions`; the raw function table and the feature-layer `FUNCTIONS` (screen points and the radar's minimap clicks) |
 | `pyvera.lib.matchups` | Target choice by the game's own threat scan (`focus_fire`), and the rules' Verses both ways |
 | `pyvera.maps` | The map registry: the seven mini-games (shipped in `pyvera/maps/mini_games/`) and installed maps |
 | `pyvera.agents` | `base_agent`, `no_op_agent`, `random_agent` (raw and `RandomFeatureAgent`), the mini-games' `scripted_agent`s (and `MoveToBeaconFeatures` through the screen) and the PPO learner (`ppo`, the `learn` extra) |
