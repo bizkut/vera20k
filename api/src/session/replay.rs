@@ -629,8 +629,11 @@ impl Session {
             rules_digest: startup.rules_digest().unwrap_or_default().to_owned(),
         };
         let interface_labels = tracked_labels(&log);
+        // The live seat's string table: tied cameos sort by their CSF
+        // names, so the recording seat's strip keeps the pressed indices.
+        let csf = self.string_table();
         Ok(Game {
-            csf: None,
+            csf,
             scenario,
             setup,
             seats: vec![Seat {

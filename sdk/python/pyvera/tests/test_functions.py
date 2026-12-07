@@ -345,3 +345,10 @@ def test_a_label_reads_back_as_the_call_that_lowered_it():
     # A kind no function sends says so.
     [chat] = actions.label_functions(table, [raw_pb2.Action(chat=raw_pb2.ActionChat())])
     assert chat.call is None and chat.reason.startswith('chat:')
+    # The additive selection keys have no function; an unnamed kind says so.
+    additive, unnamed = actions.label_functions(table, [
+        raw_pb2.Action(selection=raw_pb2.ActionSelection(
+            kind=raw_pb2.ActionSelection.KIND_COMBATANTS, additive=True)),
+        raw_pb2.Action(selection=raw_pb2.ActionSelection())])
+    assert additive.call is None and 'additive select_combatants' in additive.reason
+    assert unnamed.call is None and 'names no selection' in unnamed.reason

@@ -132,6 +132,13 @@ impl Drop for Ra2Selection {
 /// Yuri's Revenge's string table, which holds the official maps' titles.
 const STRING_TABLE: &str = "ra2md.csf";
 
+/// `assets`' string table (`ra2md.csf`), if it reads.
+fn string_table(assets: &mut AssetManager) -> Option<CsfFile> {
+    assets
+        .get_with_source(STRING_TABLE)
+        .and_then(|(bytes, _)| CsfFile::from_bytes(&bytes).ok())
+}
+
 /// Where a server reads the game and keeps what clients send it.
 #[derive(Debug, Clone)]
 pub struct SessionConfig {
@@ -982,6 +989,12 @@ impl Session {
     // --- maps ------------------------------------------------------------
 
     /// The game's archives, opened once.
+    /// The game's string table (`ra2md.csf`), which names and orders a
+    /// seat's cameos; none when the archives cannot be opened.
+    fn string_table(&mut self) -> Option<CsfFile> {
+        self.assets().ok().and_then(string_table)
+    }
+
     fn assets(&mut self) -> Result<&mut AssetManager, String> {
         if self.assets.is_none() {
             let mut sources = vera20k_core::process_assets::ProcessAssetSources::new(
@@ -1114,9 +1127,7 @@ impl Session {
         data_dir: &Path,
         assets: &mut AssetManager,
     ) -> Result<Vec<proto::MapEntry>, String> {
-        let strings = assets
-            .get_with_source(STRING_TABLE)
-            .and_then(|(bytes, _)| CsfFile::from_bytes(&bytes).ok());
+        let strings = string_table(assets);
         let records =
             list_skirmish_scenario_records_with_assets(data_dir, assets, strings.as_ref())
                 .map_err(|error| format!("list the game's maps: {error:#}"))?;
@@ -1585,11 +1596,7 @@ impl Session {
             .lockstep_timing
             .map(|timing| SeatExchange::new(timing.policy, timing.max_ahead_frames));
         let frame = raw::start::cell_frame(&scenario);
-        let csf = self
-            .assets()
-            .ok()
-            .and_then(|assets| assets.get_with_source(STRING_TABLE))
-            .and_then(|(bytes, _)| CsfFile::from_bytes(&bytes).ok());
+        let csf = self.string_table();
         let mut start_raw = raw::start::start_raw(&scenario, frame);
         if let Some(listing) = &setup.listing {
             start_raw.map_name = listing.display_name.clone();
@@ -6710,6 +6717,9 @@ mod tests {
             let other = 1 - seat;
             for observed in [Some(seat), Some(other), None] {
                 start_replay(&mut session, saved.data.clone(), observed);
+                // The live seat's string table, whose names break the
+                // cameos' sort ties.
+                assert!(session.game.as_ref().expect("a replay").csf.is_some());
                 step(&mut session, 310);
                 let shown = strips(&observe(&mut session));
                 if observed == Some(seat) {

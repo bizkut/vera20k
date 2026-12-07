@@ -2216,8 +2216,9 @@ The learner's side of the feature-layer interface, all in `pyvera`:
   the minimap forms and FireTacticalSW have none, each with its reason.
 - Protocol 0.27: a replay observed as its recording house shows that seat's sidebar strip, the
   one owner the played frames lend (the replay's own `SeatSidebar`, reconciled before each
-  played frame and following its House and Sidebar facts as `keep_seat_frame` does for a live
-  seat; it was the factories' bare visits before), and no one else's view gets it. The pointer
+  played frame with the live seat's string table, whose names break the cameos' sort ties, and
+  following its House and Sidebar facts as `keep_seat_frame` does for a live seat; it was the
+  factories' bare visits before), and no one else's view gets it. The pointer
   is not replayed, so no targeting panel.
 - `actions.match_feature_functions` builds one match's table (abilities, rules hash,
   superweapons, houses, layer sizes) for `VeraEnv` and the replay tool alike.

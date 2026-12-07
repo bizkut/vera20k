@@ -742,8 +742,14 @@ def _inverse_selection(functions: Functions, selection: Any, context: Any) -> La
     act = _unenum(_CONTROL_GROUP_KINDS, selection.kind)
     if act is not None:
         return LabelFunction(functions.select_control_group(act, int(selection.group)))
-    return _call(_general_by(functions, 'selection', selection.kind),
-                 why='selection: selecting by tags; the screen selects by point or rectangle')
+    if selection.kind == raw_pb2.ActionSelection.KIND_TAGS:
+        return _no('selection: selecting by tags; the screen selects by point or rectangle')
+    function = _general_by(functions, 'selection', selection.kind)
+    if function is None:
+        return _no(f'selection: kind {selection.kind} names no selection')
+    if selection.additive:
+        return _no(f'selection: the additive {function.name}, which no feature function sends')
+    return LabelFunction(function())
 
 
 def _inverse_spatial_order(functions: Functions, order: Any, context: Any) -> LabelFunction:

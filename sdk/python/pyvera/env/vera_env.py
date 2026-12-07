@@ -135,7 +135,9 @@ class VeraEnv(environment.Base):
         self._episode = 0
         self._last: environment.TimeStep | None = None
         self._last_score: np.ndarray | None = None
-        self._next_action_id = 0
+        # From 1: an action id of 0 is a label's unset one (an untracked
+        # row label), never an issued action.
+        self._next_action_id = 1
         self._action_functions: dict[int, int] = {}
         self._features: features.Features | None = None
         self._functions: actions_lib.Functions | None = None

@@ -2,6 +2,8 @@
 and 22): screen layers in, `FUNCTIONS` at screen points out."""
 from __future__ import annotations
 
+import json
+
 import numpy as np
 import pytest
 
@@ -69,6 +71,12 @@ def test_move_to_beacon_through_the_screen(retail_config):
         # order the server gives to it share a step.
         assert not _available(timestep, functions.Move_screen)
         timestep = env.step([[functions.select_point(0, gi), functions.Move_screen(beacon)]])[0]
+        # Issued ids start at 1 (0 is a label's unset id): each executed
+        # action names the call it came from.
+        executed = timestep.observation['_response_observation']().actions
+        assert executed and all(action.action_id > 0 for action in executed)
+        assert set(timestep.observation['last_actions'].tolist()) <= {
+            functions.select_point.id, functions.Move_screen.id}
         assert timestep.observation['single_select'].shape == (1, len(features.SelectUnit))
         assert _available(timestep, functions.Move_screen)
         # The beacon's bin sends the GI to the beacon's own cell.
@@ -256,21 +264,19 @@ def test_a_feature_sessions_replay_labels_read_back_as_its_functions(retail_conf
         env.step([[functions.no_op()]])
         controller = env._controller
         replay = controller.save_replay()
-        seat = controller.game_info().player_info
         controller.leave()
         [player] = list(controller.start_replay(replay).participant_player_ids)
         controller.leave()
         out = tmp_path / 'features.jsonl'
         replay_actions.convert(controller, replay, player, 16, out, feature_labels=True)
-    del seat
-    import json
     labels = [label for line in out.read_text().splitlines()
               for label in json.loads(line)['labels']]
     named = [label['function']['name'] if 'function' in label else
              'merged' if 'function_merged' in label else label['function_unrepresentable']
              for label in labels]
-    # The arming press and its right click are their own functions; the
-    # placement's press is merged into the release, named by its strip.
+    # The arming press is its own function (its right click executes no
+    # command, so it has no label); the placement's press is merged into the
+    # release, named by its strip.
     assert named == ['select_point', 'Move_screen', 'Build_GAPOWR_quick', 'cameo_click',
                      'merged', 'Place_GAPOWR_screen'], named
     place = labels[-1]['function']
