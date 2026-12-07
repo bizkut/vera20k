@@ -1174,8 +1174,10 @@ fn radar_click(
     }))
 }
 
-/// The radar's pick at a minimap point: its Cell and the Techno its dot
-/// tracker hit, as the seat sees it; `None` as [`radar_click`].
+/// The radar's pick at a minimap point: the object the seat's minimap draws
+/// there and its Cell, else the pixel's Cell
+/// ([`vera20k_core::sim::seat_radar::seat::SeatRadar::pick_minimap_pixel`]);
+/// `None` as [`radar_click`].
 fn radar_pick(
     context: &Context<'_>,
     point: Option<&proto::SpatialPoint>,
@@ -1214,12 +1216,12 @@ fn radar_pick(
     let Some(surface) = NativeRadarSurfaceGeometry::from_playfield(terrain, bounds) else {
         return Ok(None);
     };
-    let Some(surface_pixel) =
-        SpatialProjection::new(context.spatial, camera).minimap_pixel_surface_pixel(pixel, surface)
+    let projection = SpatialProjection::new(context.spatial, camera);
+    let Some(target) =
+        radar.pick_minimap_pixel(sim, rules, house, surface, &projection, pixel)
     else {
         return Ok(None);
     };
-    let target = radar.pick(sim, rules, surface, surface_pixel);
     if target.cell == (0, 0) {
         return Ok(None);
     }

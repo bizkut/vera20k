@@ -2243,7 +2243,12 @@ client's radar now shares.
 - **`Observation.spatial.minimap`** (`SpatialMinimapLayers`): the radar picture in the seat's
   minimap grid (terrain, the radar's shroud, the camera window, the dots by the house their
   colour shows, alliance and selection, the radar's event outlines and beacons), all zero while
-  the radar is offline (`HouseClass::Has_Radar 0x00508DF0`).
+  the radar is offline (`HouseClass::Has_Radar 0x00508DF0`). One rule places a dot, event or
+  beacon and picks: a surface pixel belongs to the layer pixel holding its centre
+  (`SpatialProjection::surface_pixel_minimap_pixel`), a layer pixel shows its first dot, and the
+  radar's order click there picks that dot (`SeatRadar::pick_minimap_pixel`), else the cell of
+  the pixel's sample, which on a surface at least as large as the grid is one of the pixel's own
+  (the camera click's sample, so the camera window and the click agree).
 - **The radar's click decision in core** (`sim::seat_radar::action`, `RadarClass::Action
   0x006539D0`): the armed superweapon's index map (`0x00653B3A..0x00653C63`), the selection's
   What_Action through the keep table, Ares' `AllowMinimap` (`100583F0`) and custom superweapon

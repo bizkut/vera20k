@@ -472,8 +472,9 @@ inverse). `height_map` and `buildable` are the public terrain; `visibility_map` 
 radar's shroud test hides the cell, 1 explored, 2 in sight; `resources` and `pathable` only in
 current sight. `camera` marks the radar's camera window for the seat's camera. The dots are the
 seat's radar tracker's (`sim::seat_radar`, passed every frame as `TechnoClass+0x4A0` does): the
-objects the seat's own radar draws (its shroud, cloak, `RadarInvisible`, sensors), each layer
-pixel showing the first dot in it: `player_id` (the house the dot's colour shows + 1, a
+objects the seat's own radar draws (its shroud, cloak, `RadarInvisible`, sensors), each dot in the
+layer pixel holding its surface pixel's centre (`SpatialProjection::surface_pixel_minimap_pixel`),
+each layer pixel showing the first dot in it: `player_id` (the house the dot's colour shows + 1, a
 disguised object's disguise house), `player_relative` and `selected`. `alerts` is what the radar
 draws over the dots: 1 an attack outline, 2 an enemy sensed, 3 another notice (the seat's own
 radar events), 4 a beacon the seat sees. There is no type layer: the radar shows no types.
@@ -699,8 +700,10 @@ Raw `order` row 12 (`PlaceReadyBuilding`) is held to the same local refusal as
 
 Version 0.28 gives the minimap forms of the spatial actions (`on_minimap`; `point` is a minimap
 layer pixel) the radar's left click, `RadarClass::Action 0x006539D0`, through the seat's own radar
-(`sim::seat_radar`): the click's pick is `GetObjectAtRadarPixel 0x00656750` over the seat's dot
-tracker (the cell the pixel names and the dot there, as the seat sees it), and its action is the
+(`sim::seat_radar`): the click's pick (`GetObjectAtRadarPixel 0x00656750`,
+`SeatRadar::pick_minimap_pixel`) is the dot the minimap draws at the pixel, with the cell its
+navigation words give, else no object and the cell of the pixel's sample (the camera click's);
+and its action is the
 one core decision the windowed client's radar also asks (`seat_radar::action`): the armed
 superweapon's index map (`0x00653B3A..0x00653C63`: Nuke, Lightning Storm, both paradrops, the
 Psychic Dominator, the spy plane and the Psychic Reveal keep an action; Iron Curtain and the

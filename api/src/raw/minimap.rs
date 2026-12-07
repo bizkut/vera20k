@@ -2,15 +2,19 @@
 //! picture, `RadarClass` with the seat's house as the viewer, resampled onto
 //! the seat's minimap grid.
 //!
-//! A layer pixel stands for the generated radar-surface pixel holding its
-//! centre (`SpatialProjection::minimap_pixel_surface_pixel`), and that
-//! pixel's cell is the radar's own inverse (`RenderCellPixel 0x00655CB8`).
-//! The terrain layers read that cell through the seat's read gate, as the
-//! screen's do; `visibility_map` is the radar's shroud test. The dots are the
-//! seat's tracker's (`sim::seat_radar::seat`): exactly the objects the seat's
-//! own radar draws, in the colour of the house it shows. While the seat's
-//! radar is offline (`HouseClass::Has_Radar 0x00508DF0`) every layer is
-//! zero: the radar shows nothing then.
+//! A layer pixel's terrain stands for the generated radar-surface pixel
+//! holding its centre (`SpatialProjection::minimap_pixel_surface_pixel`, the
+//! camera click's sample), and that pixel's cell is the radar's own inverse
+//! (`RenderCellPixel 0x00655CB8`). The terrain layers read that cell through
+//! the seat's read gate, as the screen's do; `visibility_map` is the radar's
+//! shroud test. The dots are the seat's tracker's (`sim::seat_radar::seat`):
+//! exactly the objects the seat's own radar draws, in the colour of the house
+//! it shows, each at the layer pixel holding its surface pixel's centre
+//! (`SpatialProjection::surface_pixel_minimap_pixel`), the first in scan
+//! order winning; the radar's order click at a layer pixel picks that dot
+//! (`SeatRadar::pick_minimap_pixel`). While the seat's radar is offline
+//! (`HouseClass::Has_Radar 0x00508DF0`) every layer is zero: the radar shows
+//! nothing then.
 
 use vera20k_core::headless_scenario::HeadlessScenario;
 use vera20k_core::sim::ext_modules::client_reads::{self, ClientView};
@@ -85,15 +89,11 @@ pub(crate) fn minimap_layers(
         let terrain = sim.resolved_terrain();
         let cells = terrain.map(vera20k_core::map::resolved_terrain::NativeCellQuery::isolated);
         let passable = passable_property(seat.setup.speed_type());
-        let (generated_w, generated_h) = surface.generated_size();
-        // The layer pixel holding a generated-surface pixel.
-        let layer_index = |(x, y): (i32, i32)| -> Option<usize> {
-            if !(0..generated_w).contains(&x) || !(0..generated_h).contains(&y) {
-                return None;
-            }
-            let lx = (i64::from(x) * i64::from(size.0) / i64::from(generated_w)) as usize;
-            let ly = (i64::from(y) * i64::from(size.1) / i64::from(generated_h)) as usize;
-            Some(ly * size.0 as usize + lx)
+        // The layer pixel a generated-surface pixel belongs to: one rule for
+        // the painter and the radar click's pick.
+        let layer_index = |pixel: (i32, i32)| -> Option<usize> {
+            let (lx, ly) = projection.surface_pixel_minimap_pixel(pixel, surface)?;
+            Some(ly as usize * size.0 as usize + lx as usize)
         };
         let rect = seat.camera.centre_cell(sim).map(|centre| {
             let (viewport_w, viewport_h) = seat.setup.viewport();

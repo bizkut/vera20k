@@ -41,9 +41,24 @@ pub fn radar_pick(
     cell_pixel: (i32, i32),
     nav_words: impl FnOnce(u64) -> Option<(i16, i16)>,
 ) -> RadarInputTarget {
-    let hit = tracker
-        .object_at_pixel(object_pixel.0, object_pixel.1)
-        .and_then(|stable_id| Some((stable_id, nav_words(stable_id)?)));
+    radar_target(
+        tracker.object_at_pixel(object_pixel.0, object_pixel.1),
+        inverse,
+        cell_pixel,
+        nav_words,
+    )
+}
+
+/// The pick's target for its `hit` object: the hit and its navigation words
+/// (see [`radar_pick`]), or without a hit (or its words) the inverse of
+/// `cell_pixel`.
+pub fn radar_target(
+    hit: Option<u64>,
+    inverse: NativeRadarSurfaceGeometry,
+    cell_pixel: (i32, i32),
+    nav_words: impl FnOnce(u64) -> Option<(i16, i16)>,
+) -> RadarInputTarget {
+    let hit = hit.and_then(|stable_id| Some((stable_id, nav_words(stable_id)?)));
     let signed = hit.map_or_else(
         || inverse.surface_pixel_to_signed_cell(cell_pixel),
         |(_, cell)| cell,

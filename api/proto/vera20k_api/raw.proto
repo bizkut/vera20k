@@ -225,7 +225,9 @@ message SpatialMinimapLayers {
   // as no house). The dots are `RenderCellPixel 0x00655C50`'s: the seat's
   // tracked objects (`TechnoClass+0x4A0`, the seat's shroud, cloak,
   // `RadarInvisible`, sensors), each pixel the first eligible in the
-  // tracker's scan. A layer pixel shows the first dot that falls in it.
+  // tracker's scan. A dot falls in the layer pixel holding its surface
+  // pixel's centre, and a layer pixel shows the first dot that falls in it:
+  // the one the radar's order click there picks.
   ImageData player_id = 4;
   // 8 bits: that house's `Alliance` to the seat.
   ImageData player_relative = 5;

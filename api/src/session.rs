@@ -11841,10 +11841,16 @@ mod tests {
         let mut picks = Vec::new();
         for y in 0..height {
             for x in 0..width {
-                let Some(pixel) = projection.minimap_pixel_surface_pixel((x, y), surface) else {
+                let Some(target) = book.seat_radar.pick_minimap_pixel(
+                    sim,
+                    rules,
+                    game.seats[index].house,
+                    surface,
+                    &projection,
+                    (x, y),
+                ) else {
                     continue;
                 };
-                let target = book.seat_radar.pick(sim, rules, surface, pixel);
                 if target.cell != (0, 0) {
                     picks.push((proto::SpatialPoint { x, y }, target.cell, target.tracker_hit));
                 }
@@ -12298,6 +12304,188 @@ mod tests {
                     y: u32::from(cell.1),
                 }),
                 "the beacon stands at the pick"
+            );
+        });
+    }
+
+    /// The radar's order click picks the dot the minimap draws at the pixel
+    /// (protocol 0.28). The radar surface is wider than the 64-pixel grid, so
+    /// a layer pixel covers several surface pixels; an enemy tank whose dot
+    /// falls on one the pixel's own sample misses is still the target of the
+    /// radar Attack there.
+    #[test]
+    #[ignore = "requires the retail install: a stock map and its assets"]
+    fn a_radar_click_targets_the_dot_the_minimap_draws_there() {
+        fn create(session: &mut Session, kind: &str, player_id: u32, cell: (u32, u32)) -> Option<u64> {
+            let response = send(
+                session,
+                true,
+                request::Request::Debug(proto::RequestDebug {
+                    debug: vec![proto::DebugCommand {
+                        command: Some(proto::debug_command::Command::CreateUnit(
+                            proto::DebugCreateUnit {
+                                r#type: kind.into(),
+                                player_id,
+                                cell: Some(proto::CellPoint {
+                                    x: cell.0,
+                                    y: cell.1,
+                                }),
+                                count: 1,
+                            },
+                        )),
+                    }],
+                }),
+            );
+            match response.response {
+                Some(response::Response::Debug(debug)) => match &debug.result[0].result {
+                    Some(proto::debug_result::Result::Applied(applied)) => {
+                        applied.created.first().copied()
+                    }
+                    _ => None,
+                },
+                _ => None,
+            }
+        }
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            let seat = start(&mut session, 3);
+            step(&mut session, 5);
+            let mcv = seat_mcv(&observe(&mut session), seat);
+            let base = object_cell(&session, mcv);
+            build_radar(&mut session, seat, base);
+            let tank = (5..9)
+                .find_map(|dy| create(&mut session, "MTNK", seat, (base.0, base.1 + dy)))
+                .expect("a tank beside the base");
+            step(&mut session, 60);
+            assert!(seat_radar_online(&session, 0), "the radar is up");
+            select_on(&mut session, ADMIN, 1, tank);
+            step(&mut session, 1);
+            let at = object_cell(&session, tank);
+            // Enemy tanks in the tank's sight, until one's dot is alone in its
+            // layer pixel and off that pixel's sample, where no object is.
+            let enemy_player = 1 - seat;
+            let mut found = None;
+            for (dx, dy) in [(3, 0), (4, 0), (3, 1), (4, 1), (5, 0), (5, 1), (3, 2), (4, 2)]
+                .into_iter()
+                .chain([(5, 2), (2, 3), (3, 3), (4, 3), (-3, 0), (-4, 0), (-3, 1), (-4, 1)])
+            {
+                let (Some(x), Some(y)) = (at.0.checked_add_signed(dx), at.1.checked_add_signed(dy))
+                else {
+                    continue;
+                };
+                let Some(enemy) = create(&mut session, "MTNK", enemy_player, (x, y)) else {
+                    continue;
+                };
+                step(&mut session, 1);
+                let shown = {
+                    let game = session.game.as_ref().unwrap();
+                    let book = &game.seats[0].book;
+                    let sim = game.scenario.sim();
+                    let rules = &game.scenario.runtime.resources.rules;
+                    let surface = vera20k_core::sim::seat_radar::geometry::NativeRadarSurfaceGeometry::from_playfield(
+                        sim.resolved_terrain().expect("terrain"),
+                        sim.playfield_bounds().expect("a playfield"),
+                    )
+                    .expect("a radar surface");
+                    assert!(
+                        surface.generated_size().0 > book.spatial.minimap().0 as i32,
+                        "the surface is wider than the grid"
+                    );
+                    let projection = vera20k_core::sim::seat_spatial::SpatialProjection::new(
+                        book.spatial,
+                        &book.camera,
+                    );
+                    let dots = book.seat_radar.dots(sim, rules, game.seats[0].house, surface);
+                    dots.iter()
+                        .find(|dot| dot.stable_id == enemy)
+                        .and_then(|dot| {
+                            let layer = projection.surface_pixel_minimap_pixel(dot.pixel, surface)?;
+                            let sample = projection.minimap_pixel_surface_pixel(layer, surface)?;
+                            let alone = dots
+                                .iter()
+                                .filter(|other| {
+                                    projection.surface_pixel_minimap_pixel(other.pixel, surface)
+                                        == Some(layer)
+                                })
+                                .count()
+                                == 1;
+                            let missed = sample != dot.pixel
+                                && book
+                                    .seat_radar
+                                    .tracker()
+                                    .object_at_pixel(sample.0, sample.1)
+                                    .is_none();
+                            (alone && missed).then_some(layer)
+                        })
+                };
+                if let Some(layer) = shown {
+                    found = Some((layer, enemy));
+                    break;
+                }
+                send(
+                    &mut session,
+                    true,
+                    request::Request::Debug(proto::RequestDebug {
+                        debug: vec![proto::DebugCommand {
+                            command: Some(proto::debug_command::Command::KillUnit(
+                                proto::DebugKillUnit { tags: vec![enemy] },
+                            )),
+                        }],
+                    }),
+                );
+                step(&mut session, 1);
+            }
+            let ((x, y), enemy) = found.expect("an enemy dot off its pixel's sample");
+            // The minimap draws the enemy at that pixel.
+            let observation = request::Request::Observation(proto::RequestObservation {
+                spatial_layers: true,
+                ..Default::default()
+            });
+            let Some(response::Response::Observation(observation)) =
+                send(&mut session, false, observation).response
+            else {
+                panic!("the observation was refused");
+            };
+            let player_id = observation
+                .observation
+                .and_then(|observation| observation.spatial)
+                .and_then(|spatial| spatial.minimap)
+                .and_then(|minimap| minimap.player_id)
+                .expect("the player plane");
+            let width = player_id.size.as_ref().expect("a size").x;
+            assert_eq!(
+                player_id.data[(y * width + x) as usize],
+                u8::try_from(enemy_player + 1).unwrap(),
+                "the minimap draws the enemy at ({x}, {y})"
+            );
+            // The radar Attack there targets it.
+            let answer = action_on(
+                &mut session,
+                ADMIN,
+                on_minimap(
+                    2,
+                    proto::action::Action::UnitCommand(proto::ActionUnitCommand {
+                        command: 3,
+                        point: Some(proto::SpatialPoint { x, y }),
+                        on_minimap: true,
+                    }),
+                ),
+            );
+            assert_eq!(
+                answer.result[0].code(),
+                proto::ActionResultCode::ActionResultSuccess,
+                "{}",
+                answer.result[0].details
+            );
+            let game = session.game.as_ref().unwrap();
+            assert!(
+                game.seats[0].book.ledger.staged_commands().any(|command| matches!(
+                    command,
+                    vera20k_core::sim::command::Command::Attack { attacker_id, target_id }
+                        if *attacker_id == tank && *target_id == enemy
+                )),
+                "the tank attacks the enemy the minimap draws there: {:?}",
+                game.seats[0].book.ledger.staged_commands().collect::<Vec<_>>()
             );
         });
     }

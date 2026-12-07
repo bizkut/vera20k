@@ -26,12 +26,13 @@ use crate::map::playfield::PlayfieldBounds;
 use crate::rules::ruleset::RuleSet;
 use crate::sim::game_entity::GameEntity;
 use crate::sim::intern::InternedId;
+use crate::sim::seat_spatial::SpatialProjection;
 use crate::sim::world::Simulation;
 
 use super::events::{RadarEventSource, RadarEvents};
 use super::facts::RadarFacts;
 use super::geometry::NativeRadarSurfaceGeometry;
-use super::pick::{RadarInputTarget, radar_pick};
+use super::pick::{RadarInputTarget, radar_target};
 use super::tracker::{RadarObjects, RadarSyncView, RadarTrackerEntry, RetainedRadarTracker};
 use super::visibility::{RadarProjectionFacts, RadarSubject, radar_pixel_candidate_eligible};
 
@@ -272,29 +273,47 @@ impl SeatRadar {
         events.finish_baseline();
     }
 
-    /// `GetObjectAtRadarPixel @ 0x00656750` at a generated-surface `pixel`:
-    /// the hit's navigation words come from the live simulation
-    /// (`0x006567EF..0x00656828`).
-    pub fn pick(
+    /// The radar's order-click pick (`GetObjectAtRadarPixel @ 0x00656750`)
+    /// at minimap layer `pixel` of `projection`: the object the layer draws
+    /// there, the first of [`Self::dots`] whose surface pixel belongs to it
+    /// ([`SpatialProjection::surface_pixel_minimap_pixel`], the minimap
+    /// painter's rule), with its cell from its navigation words
+    /// (`0x006567EF..0x00656828`); without a dot there, the cell of the
+    /// surface pixel the layer pixel samples (the camera click's,
+    /// [`SpatialProjection::minimap_pixel_surface_pixel`]) and no object.
+    /// `None` off the grid or the surface.
+    pub fn pick_minimap_pixel(
         &self,
         sim: &Simulation,
         rules: &RuleSet,
+        viewer: InternedId,
         surface: NativeRadarSurfaceGeometry,
-        pixel: (i32, i32),
-    ) -> RadarInputTarget {
-        radar_pick(&self.tracker, surface, pixel, pixel, |stable_id| {
-            let point = sim
-                .navigation_target_coordinate(
-                    crate::sim::components::NavTargetRef::object(stable_id),
-                    None,
-                    rules,
-                )
-                .ok()?;
-            Some((
-                crate::util::lepton::lepton_to_cell_packed(point.x),
-                crate::util::lepton::lepton_to_cell_packed(point.y),
-            ))
-        })
+        projection: &SpatialProjection,
+        pixel: (u32, u32),
+    ) -> Option<RadarInputTarget> {
+        let sample = projection.minimap_pixel_surface_pixel(pixel, surface)?;
+        let shown = self
+            .dots(sim, rules, viewer, surface)
+            .into_iter()
+            .find(|dot| projection.surface_pixel_minimap_pixel(dot.pixel, surface) == Some(pixel));
+        Some(radar_target(
+            shown.map(|dot| dot.stable_id),
+            surface,
+            sample,
+            |stable_id| {
+                let point = sim
+                    .navigation_target_coordinate(
+                        crate::sim::components::NavTargetRef::object(stable_id),
+                        None,
+                        rules,
+                    )
+                    .ok()?;
+                Some((
+                    crate::util::lepton::lepton_to_cell_packed(point.x),
+                    crate::util::lepton::lepton_to_cell_packed(point.y),
+                ))
+            },
+        ))
     }
 
     /// The dots the seat's radar draws (`RenderCellPixel @ 0x00655C50`): each
