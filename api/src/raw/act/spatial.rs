@@ -22,7 +22,7 @@ use vera20k_core::sim::command::Command;
 use vera20k_core::sim::ext_modules::client_reads;
 use vera20k_core::sim::seat_beacons::{self, BeaconRelay, PlacementFeedback};
 use vera20k_core::sim::seat_click::{self, ClickMode, ClickModifiers, ClickTarget, LeftRelease};
-use vera20k_core::sim::seat_cursor::{HoverObject, OrderMode};
+use vera20k_core::sim::seat_cursor::{self, HoverObject, OrderMode};
 use vera20k_core::sim::seat_ferry;
 use vera20k_core::sim::seat_formation_line::{
     FormationPath, LeftPress, LeftPressState, formation_line_orders, left_press,
@@ -34,6 +34,7 @@ use vera20k_core::sim::seat_order_modes::BeaconModeRequest;
 use vera20k_core::sim::seat_pick::{self, SeatWorld};
 use vera20k_core::sim::seat_planning;
 use vera20k_core::sim::seat_radar::geometry::NativeRadarSurfaceGeometry;
+use vera20k_core::sim::seat_radar::{self, action::RadarAction};
 use vera20k_core::sim::seat_spatial::{self, SpatialProjection};
 use vera20k_core::sim::seat_targeting::{
     self, PlaceAction, PlacementClick, SeatTargeting, TacticalPointerMode,
@@ -342,7 +343,7 @@ pub(super) fn check_select_rect(
 /// The seat interface an `ActionSpatialOrder` reads and writes.
 pub(super) struct OrderInterface<'a> {
     pub selection: &'a mut SeatSelection,
-    pub camera: &'a SeatCamera,
+    pub camera: &'a mut SeatCamera,
     pub order_modes: &'a mut SeatOrderModes,
     pub sidebar: &'a mut SeatSidebar,
     pub targeting: &'a mut SeatTargeting,
@@ -370,7 +371,13 @@ pub(super) fn check_spatial_order(
     seat: OrderInterface<'_>,
 ) -> Result<CheckedAction, Failure> {
     if order.on_minimap {
-        return Err(minimap_order_refusal());
+        return radar_release(
+            context,
+            action,
+            order.point.as_ref(),
+            order.modifiers.as_ref(),
+            seat,
+        );
     }
     // In Planning Mode PlanMgr's press (`0x0063A5A0`, run before the press
     // takes the capture at `0x00693187`) may refuse it: the press arms
@@ -755,9 +762,6 @@ pub(super) fn check_unit_command(
     camera: &SeatCamera,
 ) -> Result<CheckedAction, Failure> {
     use proto::action_raw_order::Target;
-    if command.on_minimap {
-        return Err(minimap_order_refusal());
-    }
     let target_spec = match row_spec(command.command) {
         // Unknown rows answer as the raw order does.
         None => None,
@@ -772,7 +776,17 @@ pub(super) fn check_unit_command(
             ));
         }
     };
-    let world = screen_world_point(context, camera, command.point.as_ref())?;
+    // The pick: the seat's at a screen point, or its radar's at a minimap
+    // point (`GetObjectAtRadarPixel 0x00656750`).
+    let (clicked, picked) = if command.on_minimap {
+        let Some(pick) = radar_pick(context, command.point.as_ref(), camera)? else {
+            return Ok(no_change(action));
+        };
+        pick
+    } else {
+        let world = screen_world_point(context, camera, command.point.as_ref())?;
+        (clicked_cell(context, world), picked_object(context, world))
+    };
     let control = seat_control(context)?;
     let sim = context.sim;
     // The row's units are the selection's own objects: the command table
@@ -794,13 +808,13 @@ pub(super) fn check_unit_command(
     }
     // `Selection__DispatchMultiUnitOrder` clamps the shared Cell
     // (`0x004AE77E`, `Clamp_To_Playfield @ 0x00586E50`).
-    let cell = sim.clamped_click_cell(clicked_cell(context, world));
+    let cell = sim.clamped_click_cell(clicked);
     let cell = Target::Cell(proto::CellPoint {
         x: u32::from(cell.0),
         y: u32::from(cell.1),
     });
     let object = || {
-        picked_object(context, world)
+        picked
             .and_then(HoverObject::techno)
             .map(|target| Target::UnitTag(target.stable_id))
     };
@@ -845,6 +859,76 @@ pub(super) fn check_place_building(
 ) -> Result<CheckedAction, Failure> {
     let world = screen_world_point(context, camera, point)?;
     let cell = clicked_cell(context, world);
+    place_at_cell(context, action, cell, targeting, sidebar)
+}
+
+/// `ActionPlaceBuilding{on_minimap}`: the radar's click with a building
+/// armed ([`radar_release`]). Its release places at the pick's Cell
+/// (`0x004ABA16`) only where the radar answers an action: with nothing
+/// selected it answers none (`0x00653B91..0x00653BD3` exits to
+/// `0x00653D62`) and the press recentres the view instead.
+pub(super) fn check_place_building_on_minimap(
+    context: &Context<'_>,
+    action: &proto::Action,
+    point: Option<&proto::SpatialPoint>,
+    seat: OrderInterface<'_>,
+) -> Result<CheckedAction, Failure> {
+    if seat.targeting.armed_building_type().is_none() {
+        return Err(failure(
+            proto::ActionResultCode::ActionResultInvalidArgument,
+            "no building is armed for placement",
+        ));
+    }
+    radar_release(context, action, point, None, seat)
+}
+
+/// `ActionSuperWeaponTarget{on_minimap}`: the radar's click with the
+/// selected Super and nothing selected ([`radar_release`]): the armed
+/// type's index answers the action (`0x00653B3A..0x00653C63`, Ares
+/// `10034D00`), whose release launches at the pick's Cell (`0x004AC20C`). A
+/// type the radar keeps no action for is refused.
+pub(super) fn check_super_weapon_target_on_minimap(
+    context: &Context<'_>,
+    action: &proto::Action,
+    point: Option<&proto::SpatialPoint>,
+    seat: OrderInterface<'_>,
+) -> Result<CheckedAction, Failure> {
+    let armed = seat.targeting.armed_super_weapon_type().ok_or_else(|| {
+        failure(
+            proto::ActionResultCode::ActionResultInvalidArgument,
+            "no superweapon is selected",
+        )
+    })?;
+    let control = seat_control(context)?;
+    if !seat
+        .selection
+        .members(context.sim, context.house, &control)
+        .is_empty()
+    {
+        return Err(failure(
+            proto::ActionResultCode::ActionResultInvalidArgument,
+            "the seat has a selection: its release is the selection's Order",
+        ));
+    }
+    if let Some(click) = radar_click(context, point, None, &seat)?
+        && click.action.and_then(RadarAction::place_action).is_none()
+    {
+        return Err(failure(
+            proto::ActionResultCode::ActionResultInvalidArgument,
+            format!("the radar keeps no targeting action for {armed}"),
+        ));
+    }
+    radar_release(context, action, point, None, seat)
+}
+
+/// `BandBox_LeftUp`'s placement branch at `cell` (`0x004ABA16..0x004ABC67`).
+fn place_at_cell(
+    context: &Context<'_>,
+    action: &proto::Action,
+    cell: (u16, u16),
+    targeting: &mut SeatTargeting,
+    sidebar: &mut SeatSidebar,
+) -> Result<CheckedAction, Failure> {
     let (sim, rules, seat) = (context.sim, context.rules, context.house);
     let click = targeting
         .click_placement(
@@ -1012,15 +1096,245 @@ pub(super) fn move_camera_to_minimap_point(
     Ok(())
 }
 
-/// The minimap's order click (`RadarClass::Action`'s release into
-/// `BandBox_LeftUp`) needs the radar's object pick (`GetObjectAtRadarPixel
-/// @ 0x00656750`, the dot tracker) and keep table, which the windowed client
-/// still owns; they reach the seat with the minimap chain.
-fn minimap_order_refusal() -> Failure {
-    failure(
-        proto::ActionResultCode::ActionResultNotSupported,
-        "the minimap order click needs the radar's object pick, a later spatial chain",
-    )
+/// A radar click at a minimap point (`RadarClass::Action @ 0x006539D0`):
+/// the pick (`GetObjectAtRadarPixel @ 0x00656750` over the seat's dot
+/// tracker) and the action the radar answers there
+/// ([`seat_radar::action::radar_action`]). `None` while the seat's radar is
+/// offline (`HouseClass::Has_Radar @ 0x00508DF0`, `0x006539E6..0x00653A0A`),
+/// without a radar picture, or on the empty Cell (0,0) the pick starts from
+/// (`0x00653AC6`).
+struct RadarClick {
+    cell: (u16, u16),
+    object: Option<HoverObject>,
+    action: Option<RadarAction>,
+}
+
+fn radar_click(
+    context: &Context<'_>,
+    point: Option<&proto::SpatialPoint>,
+    keys: Option<&proto::CursorModifiers>,
+    seat: &OrderInterface<'_>,
+) -> Result<Option<RadarClick>, Failure> {
+    let Some((cell, object)) = radar_pick(context, point, seat.camera)? else {
+        return Ok(None);
+    };
+    let (sim, rules, house) = (context.sim, context.rules, context.house);
+    let control = seat_control(context)?;
+    let current = seat.selection.members(sim, house, &control);
+    // Radar653C6A asks the projected order selection's What_Action for the
+    // tracker identity, without mouse-over (`0x00653C9A`).
+    let selected = vera20k_core::sim::seat_interface::projected_order_selection(
+        sim,
+        Some(rules),
+        &current,
+        object
+            .and_then(HoverObject::techno)
+            .map(|target| target.stable_id),
+    );
+    let modifier = vera20k_core::sim::seat_interface::resolve_order_modifiers_for_selection(
+        sim,
+        Some(rules),
+        &selected,
+        keys.is_some_and(|keys| keys.ctrl),
+        keys.is_some_and(|keys| keys.shift),
+        keys.is_some_and(|keys| keys.alt),
+    );
+    let query = seat_cursor::ActionQuery {
+        sim,
+        rules: Some(rules),
+        overlays: Some(rules.overlay_registry()),
+        control,
+        viewer: Some(house),
+        selected: &selected,
+        modifier,
+        force_move_key: keys.is_some_and(|keys| keys.alt),
+        force_fire_key: keys.is_some_and(|keys| keys.ctrl),
+        order_mode: OrderMode::Move,
+        planning: seat.planning.active(),
+        mouse_over: false,
+        full_visibility: false,
+    };
+    let armed_super_weapon = seat.targeting.armed_super_weapon_type();
+    let action = seat_radar::action::with_minimap_beacon(
+        seat_radar::action::radar_action(
+            &query,
+            armed_super_weapon.and_then(|section| rules.super_weapon_index(section)),
+            cell,
+            object,
+        ),
+        context.minimap_beacons,
+        seat.order_modes.beacon(),
+        selected.is_empty(),
+        armed_super_weapon.is_some(),
+    );
+    Ok(Some(RadarClick {
+        cell,
+        object,
+        action,
+    }))
+}
+
+/// The radar's pick at a minimap point: its Cell and the Techno its dot
+/// tracker hit, as the seat sees it; `None` as [`radar_click`].
+fn radar_pick(
+    context: &Context<'_>,
+    point: Option<&proto::SpatialPoint>,
+    camera: &SeatCamera,
+) -> Result<Option<((u16, u16), Option<HoverObject>)>, Failure> {
+    let point = point.ok_or_else(|| {
+        failure(
+            proto::ActionResultCode::ActionResultInvalidArgument,
+            "the action names no minimap point",
+        )
+    })?;
+    let pixel = (point.x, point.y);
+    let (width, height) = context.spatial.minimap();
+    if pixel.0 >= width || pixel.1 >= height {
+        return Err(failure(
+            proto::ActionResultCode::ActionResultInvalidArgument,
+            format!(
+                "({}, {}) is outside the seat's {:?} minimap grid",
+                point.x,
+                point.y,
+                context.spatial.minimap()
+            ),
+        ));
+    }
+    let (sim, rules, house) = (context.sim, context.rules, context.house);
+    if !vera20k_core::sim::radar::has_radar_for_owner(sim, rules, sim.interner().resolve(house)) {
+        return Ok(None);
+    }
+    let (Some(radar), Some(terrain), Some(bounds)) = (
+        context.seat_radar,
+        sim.resolved_terrain(),
+        sim.playfield_bounds(),
+    ) else {
+        return Ok(None);
+    };
+    let Some(surface) = NativeRadarSurfaceGeometry::from_playfield(terrain, bounds) else {
+        return Ok(None);
+    };
+    let Some(surface_pixel) =
+        SpatialProjection::new(context.spatial, camera).minimap_pixel_surface_pixel(pixel, surface)
+    else {
+        return Ok(None);
+    };
+    let target = radar.pick(sim, rules, surface, surface_pixel);
+    if target.cell == (0, 0) {
+        return Ok(None);
+    }
+    let object = target
+        .tracker_hit
+        .and_then(|id| seat_cursor::hover_object_by_id(sim, id, house));
+    Ok(Some((target.cell, object)))
+}
+
+/// The radar's left click (`RadarClass::Action @ 0x006539D0`), the
+/// windowed client's `app/input/radar.rs` press and release. Without an
+/// action the press recentres the view on the pick
+/// (`0x00653D7A..0x00653EA0`, [`move_camera_to_minimap_point`]); with one
+/// the release hands the pick to `BandBox_LeftUp @ 0x004AB9B0`
+/// (`0x00653D58`): an armed building's placement at the pick's Cell
+/// whatever the action (`0x004ABA16`), VERA's minimap beacon, else the
+/// selection's context dispatch at the pick, which never selects, and for a
+/// superweapon action its SPECIAL_PLACE (`0x004AC20C`). An Ares superweapon's
+/// NoCursor action does nothing (hook `0x4D7524`).
+fn radar_release(
+    context: &Context<'_>,
+    action: &proto::Action,
+    point: Option<&proto::SpatialPoint>,
+    keys: Option<&proto::CursorModifiers>,
+    seat: OrderInterface<'_>,
+) -> Result<CheckedAction, Failure> {
+    let Some(click) = radar_click(context, point, keys, &seat)? else {
+        return Ok(no_change(action));
+    };
+    let Some(radar_action) = click.action else {
+        let point = point.expect("radar_click needs a point");
+        move_camera_to_minimap_point(context, point, seat.camera)?;
+        return Ok(no_change(action));
+    };
+    if !radar_action.releases() {
+        return Ok(no_change(action));
+    }
+    let (sim, rules, house) = (context.sim, context.rules, context.house);
+    if seat.targeting.armed_building_type().is_some() {
+        return place_at_cell(context, action, click.cell, seat.targeting, seat.sidebar);
+    }
+    if radar_action == RadarAction::PlaceBeacon {
+        place_beacon(context, click.cell, seat.order_modes, seat.beacons);
+        return Ok(no_change(action));
+    }
+    let control = seat_control(context)?;
+    let current = seat.selection.members(sim, house, &control);
+    let mut commands = Vec::new();
+    let mut units = Vec::new();
+    if !current.is_empty() {
+        let modifiers = ClickModifiers {
+            ctrl: keys.is_some_and(|keys| keys.ctrl),
+            shift: keys.is_some_and(|keys| keys.shift),
+            alt: keys.is_some_and(|keys| keys.alt),
+        };
+        let resolution = seat_click::resolve_click(
+            sim,
+            rules,
+            &control,
+            &current,
+            ClickTarget {
+                cell: click.cell,
+                object: click.object,
+                cell_visible: client_reads::cell_in_sight(
+                    &context.view,
+                    click.cell.0,
+                    click.cell.1,
+                ),
+            },
+            modifiers,
+            // The client's radar release: `try_queue_context_order(..,
+            // ContextOrderTarget::Radar(..), true)`.
+            ClickMode::Tactical {
+                owner: house,
+                order_mode: OrderMode::Move,
+                planning: seat.planning.active(),
+                formation_locks: seat.formation_locks,
+                select_friendly_clicks: true,
+                full_visibility: false,
+            },
+        );
+        if !resolution.pick && resolution.release == LeftRelease::Dispatch {
+            let checked = dispatch_click(
+                context,
+                action,
+                current,
+                resolution,
+                seat.planning.active(),
+                seat.plan_reservation,
+            )?;
+            commands = checked.commands;
+            units = checked.units;
+        }
+    }
+    if let Some(place) = radar_action.place_action()
+        && let Some(armed) = seat.targeting.armed_super_weapon_type()
+        && let Some((_, command)) = seat_targeting::special_place_command(
+            sim,
+            rules,
+            house,
+            armed,
+            place,
+            click.cell,
+            context.paid,
+        )
+    {
+        commands.push(command);
+    }
+    Ok(CheckedAction {
+        action: action.clone(),
+        units,
+        no_commands_ok: commands.is_empty(),
+        commands,
+        selection_command: None,
+    })
 }
 
 /// BandBox_LeftUp's action 0x3C (`0x004AC033..0x004AC0B9`): PlaceBeacon for
@@ -1513,6 +1827,7 @@ mod tests {
                     id,
                     0,
                     proto::action::Action::SuperWeaponTarget(proto::ActionSuperWeaponTarget {
+                        on_minimap: false,
                         point: Some(at_mcv.clone()),
                     }),
                 )
@@ -1555,6 +1870,8 @@ mod tests {
                     &mut super::super::SeatAutomation::default(),
                     &mut vera20k_core::sim::seat_radar::events::RadarEvents::default(),
                     SpatialCameraSetup::stock(),
+                    None,
+                    false,
                 )
                 .expect("the batch is admitted");
                 checked
@@ -1648,12 +1965,15 @@ mod tests {
                     &mut super::super::SeatAutomation::default(),
                     &mut vera20k_core::sim::seat_radar::events::RadarEvents::default(),
                     SpatialCameraSetup::stock(),
+                    None,
+                    false,
                 )
             };
             let target = spatial(
                 1,
                 0,
                 proto::action::Action::SuperWeaponTarget(proto::ActionSuperWeaponTarget {
+                    on_minimap: false,
                     point: Some(at_mcv.clone()),
                 }),
             );

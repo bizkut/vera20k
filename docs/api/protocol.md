@@ -966,7 +966,11 @@ recording (E12) is not built.
 Field numbers and enum values never change meaning. A later version adds fields, enum values and
 request kinds; the numbers of the kinds the RFC plans are reserved in `Request` and `Response`
 now. A server answers a kind it does not know with `Response.error`. Version 0.28 adds the
-minimap layers (`SpatialMinimapLayers`, the seat's radar picture). Version 0.27 shows a
+minimap layers (`SpatialMinimapLayers`, the seat's radar picture) and the radar's order
+click: `on_minimap` on `ActionSpatialOrder`, `ActionUnitCommand`, `ActionPlaceBuilding` and
+`ActionSuperWeaponTarget` picks through the seat's radar dot tracker and acts as the radar does
+(no action recentres the view; offline radar or the empty pick does nothing), with the
+`InterfaceOptions.minimap_beacons` join option for VERA's minimap beacon. Version 0.27 shows a
 replay observed as its recording house that seat's own sidebar strip (`ui.sidebar`): the strip
 the played frames lend, reconciled and following each played frame's House and Sidebar facts as
 the live seat's did, so a cameo's index is the one the player pressed. It is the seat's own

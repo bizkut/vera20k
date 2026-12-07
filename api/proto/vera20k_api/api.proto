@@ -334,6 +334,12 @@ message InterfaceOptions {
   // 11). Absent: the stock setup. A join with a refused setup is answered
   // INVALID_INTERFACE.
   SpatialCameraSetup spatial = 2;
+  // VERA's minimap beacons (`[VERA] MinimapBeacons=`, the windowed client's
+  // option): in Place Beacon mode, with nothing selected and no superweapon
+  // armed, a minimap order click places the beacon at the radar's pick.
+  // Off (gamemd's radar, which answers no action there) by default
+  // (protocol 0.28).
+  bool minimap_beacons = 3;
 }
 
 // A seat's spatial layer grid (RFC 0002 section 11). Each dimension is in

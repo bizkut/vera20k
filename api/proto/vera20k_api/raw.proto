@@ -1052,9 +1052,16 @@ message ActionSelectRect {
 // guard the clicked cell (`ObservationRaw.guard_zones`), their ferry routes
 // end, and the zones' first look, aimed with the seat's own sight, is the
 // action's commands; with nothing selected the mode takes the click is an
-// ordinary one. `on_minimap` (the radar's order
-// click) is refused NOT_SUPPORTED until the radar's object pick reaches the
-// seat.
+// ordinary one. With `on_minimap` (protocol 0.28) `point` is a minimap point
+// and the click is the radar's (`RadarClass::Action 0x006539D0`): the pick is
+// the seat's radar dot tracker's (`GetObjectAtRadarPixel 0x00656750`) and the
+// action the radar answers there (its keep table, the armed superweapon's
+// index, Ares `AllowMinimap`, Planning Mode). Without an action the click
+// recentres the camera, as `CameraMove{minimap_point}`; with one its release
+// is `BandBox_LeftUp`'s at the pick: an armed building's placement, a
+// minimap beacon (`InterfaceOptions.minimap_beacons`), the selection's
+// dispatch (the radar never selects) and a superweapon's launch. Offline
+// radar or the empty pick (cell (0,0)) does nothing.
 message ActionSpatialOrder {
   SpatialPoint point = 1;
   bool on_minimap = 2;
@@ -1066,8 +1073,9 @@ message ActionSpatialOrder {
 // point. The target is the seat's pick there: its object for a row that
 // takes one (Guard takes the object, else the cell), the clicked cell for a
 // row that takes a cell. Rows that take no target, a type or no units are
-// the raw or interface actions; `on_minimap` is refused NOT_SUPPORTED as for
-// `ActionSpatialOrder`.
+// the raw or interface actions. With `on_minimap` (protocol 0.28) the
+// target is the seat's radar pick at a minimap point: its dot's object, or
+// its cell; offline radar or the empty pick does nothing.
 message ActionUnitCommand {
   uint32 command = 1;
   SpatialPoint point = 2;
@@ -1087,6 +1095,9 @@ message ActionUnitCommand {
 // armed. Spatial: a stale `Action.camera_revision` refuses it.
 message ActionPlaceBuilding {
   SpatialPoint point = 1;
+  // The radar's release at a minimap point (`RadarClass::Action 0x006539D0`
+  // into `BandBox_LeftUp`): the pick's cell (protocol 0.28).
+  bool on_minimap = 2;
 }
 
 // `SuperWeaponTarget` (RFC 0002 section 11): the tactical left release at a
@@ -1100,6 +1111,10 @@ message ActionPlaceBuilding {
 // the seat has a selection (then the click is the selection's `Order`).
 message ActionSuperWeaponTarget {
   SpatialPoint point = 1;
+  // The radar's release at a minimap point: its action is the armed
+  // superweapon's (`0x00653B3A..0x00653C63`, Ares `10034D00`); a type the
+  // radar keeps no action for is refused INVALID_ARGUMENT (protocol 0.28).
+  bool on_minimap = 2;
 }
 
 // The right button's release on the tactical view (`DisplayClass::RightUp

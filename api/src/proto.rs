@@ -1528,9 +1528,16 @@ pub struct ActionSelectRect {
 /// guard the clicked cell (`ObservationRaw.guard_zones`), their ferry routes
 /// end, and the zones' first look, aimed with the seat's own sight, is the
 /// action's commands; with nothing selected the mode takes the click is an
-/// ordinary one. `on_minimap` (the radar's order
-/// click) is refused NOT_SUPPORTED until the radar's object pick reaches the
-/// seat.
+/// ordinary one. With `on_minimap` (protocol 0.28) `point` is a minimap point
+/// and the click is the radar's (`RadarClass::Action 0x006539D0`): the pick is
+/// the seat's radar dot tracker's (`GetObjectAtRadarPixel 0x00656750`) and the
+/// action the radar answers there (its keep table, the armed superweapon's
+/// index, Ares `AllowMinimap`, Planning Mode). Without an action the click
+/// recentres the camera, as `CameraMove{minimap_point}`; with one its release
+/// is `BandBox_LeftUp`'s at the pick: an armed building's placement, a
+/// minimap beacon (`InterfaceOptions.minimap_beacons`), the selection's
+/// dispatch (the radar never selects) and a superweapon's launch. Offline
+/// radar or the empty pick (cell (0,0)) does nothing.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ActionSpatialOrder {
     #[prost(message, optional, tag = "1")]
@@ -1545,8 +1552,9 @@ pub struct ActionSpatialOrder {
 /// point. The target is the seat's pick there: its object for a row that
 /// takes one (Guard takes the object, else the cell), the clicked cell for a
 /// row that takes a cell. Rows that take no target, a type or no units are
-/// the raw or interface actions; `on_minimap` is refused NOT_SUPPORTED as for
-/// `ActionSpatialOrder`.
+/// the raw or interface actions. With `on_minimap` (protocol 0.28) the
+/// target is the seat's radar pick at a minimap point: its dot's object, or
+/// its cell; offline radar or the empty pick does nothing.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ActionUnitCommand {
     #[prost(uint32, tag = "1")]
@@ -1571,6 +1579,10 @@ pub struct ActionUnitCommand {
 pub struct ActionPlaceBuilding {
     #[prost(message, optional, tag = "1")]
     pub point: ::core::option::Option<SpatialPoint>,
+    /// The radar's release at a minimap point (`RadarClass::Action 0x006539D0`
+    /// into `BandBox_LeftUp`): the pick's cell (protocol 0.28).
+    #[prost(bool, tag = "2")]
+    pub on_minimap: bool,
 }
 /// `SuperWeaponTarget` (RFC 0002 section 11): the tactical left release at a
 /// screen point with nothing selected while a superweapon is selected
@@ -1585,6 +1597,11 @@ pub struct ActionPlaceBuilding {
 pub struct ActionSuperWeaponTarget {
     #[prost(message, optional, tag = "1")]
     pub point: ::core::option::Option<SpatialPoint>,
+    /// The radar's release at a minimap point: its action is the armed
+    /// superweapon's (`0x00653B3A..0x00653C63`, Ares `10034D00`); a type the
+    /// radar keeps no action for is refused INVALID_ARGUMENT (protocol 0.28).
+    #[prost(bool, tag = "2")]
+    pub on_minimap: bool,
 }
 /// The right button's release on the tactical view (`DisplayClass::RightUp
 /// 0x004AAE47`, native defaults): it consumes one armed mode, in the game's
@@ -3806,6 +3823,13 @@ pub struct InterfaceOptions {
     /// INVALID_INTERFACE.
     #[prost(message, optional, tag = "2")]
     pub spatial: ::core::option::Option<SpatialCameraSetup>,
+    /// VERA's minimap beacons (`\[VERA\] MinimapBeacons=`, the windowed client's
+    /// option): in Place Beacon mode, with nothing selected and no superweapon
+    /// armed, a minimap order click places the beacon at the radar's pick.
+    /// Off (gamemd's radar, which answers no action there) by default
+    /// (protocol 0.28).
+    #[prost(bool, tag = "3")]
+    pub minimap_beacons: bool,
 }
 /// A seat's spatial layer grid (RFC 0002 section 11). Each dimension is in
 /// layer pixels; the viewport is in tactical pixels. A field left out keeps

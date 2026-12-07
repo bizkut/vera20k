@@ -316,6 +316,9 @@ struct SeatBook {
     /// InterfaceOptions.raw_affects_selection: the admitted units of a raw
     /// order become this seat's selection (RFC 0002 section 8, "Selection").
     raw_affects_selection: bool,
+    /// InterfaceOptions.minimap_beacons (protocol 0.28): VERA's minimap
+    /// beacon click.
+    minimap_beacons: bool,
     /// The seat's spatial layer grid and tactical viewport (RFC 0002 section
     /// 11). Interface state; it sets the camera's viewport and is reported
     /// with every camera. Cloned by a quick save.
@@ -1748,6 +1751,10 @@ impl Session {
             .interface
             .as_ref()
             .is_some_and(|interface| interface.raw_affects_selection);
+        game.seats[index].book.minimap_beacons = request
+            .interface
+            .as_ref()
+            .is_some_and(|interface| interface.minimap_beacons);
         // The spatial setup sets the seat's camera viewport (RFC 0002 section
         // 11); the position is kept and re-clamped for the new view.
         let bounds = game.scenario.runtime.view().playfield_authority().0;
@@ -1855,7 +1862,7 @@ impl Session {
             .iter()
             .map(|seat| {
                 (
-                    seat.book.raw_affects_selection,
+                    (seat.book.raw_affects_selection, seat.book.minimap_beacons),
                     seat.book.spatial,
                     seat.book.camera.revision(),
                 )
@@ -1864,10 +1871,11 @@ impl Session {
         let response = match self.load_game(setup, tokens, connections, true) {
             Ok(mut game) => {
                 let bounds = game.scenario.runtime.view().playfield_authority().0;
-                for (seat, (raw_affects_selection, spatial, revision)) in
+                for (seat, ((raw_affects_selection, minimap_beacons), spatial, revision)) in
                     game.seats.iter_mut().zip(interface)
                 {
                     seat.book.raw_affects_selection = raw_affects_selection;
+                    seat.book.minimap_beacons = minimap_beacons;
                     seat.book.spatial = spatial;
                     seat.book.camera.set_view_clamped(spatial.camera_view(), bounds);
                     // A restart is a new interface lifetime for the camera:
@@ -2144,6 +2152,8 @@ impl Session {
                 &mut book.automation,
                 &mut book.radar,
                 book.spatial,
+                Some(&book.seat_radar),
+                book.minimap_beacons,
             )
         } else {
             Ok(Vec::new())
@@ -5764,6 +5774,7 @@ mod tests {
                 &mut session,
                 false,
                 join(Some(proto::InterfaceOptions {
+                    minimap_beacons: false,
                     raw_affects_selection: true,
                     spatial: None,
                 })),
@@ -5843,6 +5854,7 @@ mod tests {
                 request::Request::JoinGame(proto::RequestJoinGame {
                     seat_token: token.clone(),
                     interface: Some(proto::InterfaceOptions {
+                        minimap_beacons: false,
                         raw_affects_selection: false,
                         spatial: Some(spatial),
                     }),
@@ -5872,6 +5884,7 @@ mod tests {
                     request: Some(request::Request::JoinGame(proto::RequestJoinGame {
                         seat_token: token,
                         interface: Some(proto::InterfaceOptions {
+                            minimap_beacons: false,
                             raw_affects_selection: false,
                             spatial: Some(absurd),
                         }),
@@ -5967,6 +5980,7 @@ mod tests {
                 request::Request::JoinGame(proto::RequestJoinGame {
                     seat_token: created.seat_tokens[0].clone(),
                     interface: Some(proto::InterfaceOptions {
+                        minimap_beacons: false,
                         raw_affects_selection: true,
                         spatial: Some(proto::SpatialCameraSetup {
                             screen_width: Some(128),
@@ -7242,6 +7256,7 @@ mod tests {
                 act(
                     &mut session,
                     proto::action::Action::PlaceBuilding(proto::ActionPlaceBuilding {
+                        on_minimap: false,
                         point: Some(outside),
                     })
                 ),
@@ -11612,6 +11627,125 @@ mod tests {
             assert!(bytes(&minimap.camera).contains(&1), "the camera window");
             let visibility = bytes(&minimap.visibility_map);
             assert!(visibility.contains(&2) && visibility.contains(&0));
+        });
+    }
+
+    /// The radar's order click (protocol 0.28): offline it does nothing; with
+    /// the radar up a minimap point east of the selected MCV's dot is the
+    /// radar's Move there (`RadarClass::Action 0x006539D0` into
+    /// `BandBox_LeftUp`), and the MCV drives off.
+    #[test]
+    #[ignore = "requires the retail install: a stock map and its assets"]
+    fn the_radar_click_orders_through_the_seats_pick() {
+        fn minimap_order(session: &mut Session, action_id: u32, x: u32, y: u32) {
+            let request = proto::Request {
+                id: 25,
+                request: Some(request::Request::Action(proto::RequestAction {
+                    actions: vec![proto::Action {
+                        action_id,
+                        camera_revision: 0,
+                        action: Some(proto::action::Action::SpatialOrder(
+                            proto::ActionSpatialOrder {
+                                point: Some(proto::SpatialPoint { x, y }),
+                                on_minimap: true,
+                                modifiers: None,
+                            },
+                        )),
+                    }],
+                })),
+            };
+            let Handled::Reply(response) = session.handle(ADMIN, false, request) else {
+                panic!("a radar click does not park");
+            };
+            let Some(response::Response::Action(answer)) = response.response else {
+                panic!("no action answer");
+            };
+            assert_eq!(
+                answer.result[0].code,
+                proto::ActionResultCode::ActionResultSuccess as i32,
+                "{}",
+                answer.result[0].details
+            );
+        }
+        fn mcv_cell(session: &mut Session, mcv: u64) -> (u32, u32) {
+            let observation = observe(session);
+            observation
+                .observation
+                .as_ref()
+                .and_then(|observation| observation.raw_data.as_ref())
+                .and_then(|raw| raw.units.iter().find(|unit| unit.tag == mcv))
+                .and_then(|unit| unit.cell)
+                .map(|cell| (cell.x, cell.y))
+                .expect("the MCV's cell")
+        }
+        on_game_stack(|| {
+            let mut session = session(&retail_dir());
+            let seat = start(&mut session, 3);
+            step(&mut session, 5);
+            let mcv = seat_mcv(&observe(&mut session), seat);
+            select_on(&mut session, ADMIN, 1, mcv);
+            let start_cell = mcv_cell(&mut session, mcv);
+            minimap_order(&mut session, 2, 40, 40);
+            step(&mut session, 60);
+            assert_eq!(
+                mcv_cell(&mut session, mcv),
+                start_cell,
+                "no radar, no order"
+            );
+            for (r#type, dx) in [("GAPOWR", 4), ("GAAIRC", 8)] {
+                send(
+                    &mut session,
+                    true,
+                    request::Request::Debug(proto::RequestDebug {
+                        debug: vec![proto::DebugCommand {
+                            command: Some(proto::debug_command::Command::CreateUnit(
+                                proto::DebugCreateUnit {
+                                    r#type: r#type.into(),
+                                    player_id: seat,
+                                    cell: Some(proto::CellPoint {
+                                        x: start_cell.0 + dx,
+                                        y: start_cell.1 + 3,
+                                    }),
+                                    count: 1,
+                                },
+                            )),
+                        }],
+                    }),
+                );
+            }
+            step(&mut session, 120);
+            let observation = request::Request::Observation(proto::RequestObservation {
+                spatial_layers: true,
+                ..Default::default()
+            });
+            let Some(response::Response::Observation(observation)) =
+                send(&mut session, false, observation).response
+            else {
+                panic!("the observation was refused");
+            };
+            let minimap = observation
+                .observation
+                .and_then(|observation| observation.spatial)
+                .and_then(|spatial| spatial.minimap)
+                .expect("the minimap layers");
+            let player_id = minimap.player_id.expect("the player plane");
+            let width = player_id.size.as_ref().expect("a size").x as usize;
+            let own = u8::try_from(seat + 1).unwrap();
+            let dot = player_id
+                .data
+                .iter()
+                .position(|&value| value == own)
+                .expect("the seat's own dots");
+            let (x, y) = ((dot % width) as u32, (dot / width) as u32);
+            let before = mcv_cell(&mut session, mcv);
+            select_on(&mut session, ADMIN, 3, mcv);
+            minimap_order(&mut session, 4, x.saturating_sub(6), y);
+            step(&mut session, 150);
+            assert_ne!(
+                mcv_cell(&mut session, mcv),
+                before,
+                "the radar's Move drives the MCV off"
+            );
         });
     }
 

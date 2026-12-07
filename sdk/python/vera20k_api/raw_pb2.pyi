@@ -1317,16 +1317,20 @@ class ActionUnitCommand(_message.Message):
     def __init__(self, command: _Optional[int] = ..., point: _Optional[_Union[SpatialPoint, _Mapping]] = ..., on_minimap: _Optional[bool] = ...) -> None: ...
 
 class ActionPlaceBuilding(_message.Message):
-    __slots__ = ("point",)
+    __slots__ = ("point", "on_minimap")
     POINT_FIELD_NUMBER: _ClassVar[int]
+    ON_MINIMAP_FIELD_NUMBER: _ClassVar[int]
     point: SpatialPoint
-    def __init__(self, point: _Optional[_Union[SpatialPoint, _Mapping]] = ...) -> None: ...
+    on_minimap: bool
+    def __init__(self, point: _Optional[_Union[SpatialPoint, _Mapping]] = ..., on_minimap: _Optional[bool] = ...) -> None: ...
 
 class ActionSuperWeaponTarget(_message.Message):
-    __slots__ = ("point",)
+    __slots__ = ("point", "on_minimap")
     POINT_FIELD_NUMBER: _ClassVar[int]
+    ON_MINIMAP_FIELD_NUMBER: _ClassVar[int]
     point: SpatialPoint
-    def __init__(self, point: _Optional[_Union[SpatialPoint, _Mapping]] = ...) -> None: ...
+    on_minimap: bool
+    def __init__(self, point: _Optional[_Union[SpatialPoint, _Mapping]] = ..., on_minimap: _Optional[bool] = ...) -> None: ...
 
 class ActionRightClick(_message.Message):
     __slots__ = ()
